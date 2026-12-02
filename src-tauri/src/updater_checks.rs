@@ -122,6 +122,25 @@ pub async fn update_check(
     .await
 }
 
+/// Decide se a release confirmada pelo `/latest` precisa entrar na fila.
+///
+/// Regra pura (testável): só insere se o `latest` for mais novo que TODAS as
+/// candidatas da lista, e se já não estiver presente. Inserir um `latest` antigo
+/// ou repetido faria o cliente tentar uma versão que não é a mais recente.
+fn latest_deve_entrar(releases: &[GhRelease], latest: &GhRelease) -> bool {
+    if releases
+        .iter()
+        .any(|r| r.tag_name.eq_ignore_ascii_case(&latest.tag_name))
+    {
+        return false;
+    }
+    let latest_v = latest.tag_name.trim_start_matches('v');
+    releases.iter().all(|r| {
+        compare_version_strings(latest_v, r.tag_name.trim_start_matches('v'))
+            == std::cmp::Ordering::Greater
+    })
+}
+
 /// O índice `/releases` pode ficar atrás do `/releases/latest` por minutos.
 /// Quando o `latest` for mais novo que tudo que veio na lista, busca essa
 /// release pelo endpoint da tag e põe na frente da fila de candidatas.
@@ -143,13 +162,58 @@ async fn completar_com_latest(client: &reqwest::Client, releases: &mut Vec<GhRel
     let Ok(latest) = serde_json::from_slice::<GhRelease>(&bytes) else {
         return;
     };
-    if releases
-        .iter()
-        .any(|r| r.tag_name.eq_ignore_ascii_case(&latest.tag_name))
-    {
-        return;
+    if latest_deve_entrar(releases, &latest) {
+        releases.insert(0, latest);
     }
-    releases.insert(0, latest);
+}
+
+#[cfg(test)]
+mod tests_latest {
+    use super::*;
+
+    fn rel(tag: &str) -> GhRelease {
+        GhRelease {
+            tag_name: tag.to_string(),
+            name: String::new(),
+            body: String::new(),
+            html_url: String::new(),
+            draft: false,
+            assets: Vec::new(),
+        }
+    }
+
+    /// O bug real: a lista devolvia até `v1.1.75` enquanto `/latest` já era
+    /// `v1.1.76`. Sem inserir a confirmada, o cliente conclui "nada novo".
+    #[test]
+    fn insere_latest_que_a_lista_nao_trouxe() {
+        let lista = vec![rel("v1.1.75"), rel("v1.1.74")];
+        assert!(latest_deve_entrar(&lista, &rel("v1.1.76")));
+    }
+
+    #[test]
+    fn nao_duplica_release_ja_presente() {
+        let lista = vec![rel("v1.1.76"), rel("v1.1.75")];
+        assert!(!latest_deve_entrar(&lista, &rel("v1.1.76")));
+    }
+
+    /// `/latest` apontando para versão ANTIGA (cache, replica atrasada) não pode
+    /// ser promovido: isso faria o cliente "atualizar" para trás.
+    #[test]
+    fn nao_insere_latest_mais_velho_que_a_lista() {
+        let lista = vec![rel("v1.1.76"), rel("v1.1.75")];
+        assert!(!latest_deve_entrar(&lista, &rel("v1.1.75")));
+    }
+
+    #[test]
+    fn lista_vazia_aceita_latest() {
+        assert!(latest_deve_entrar(&[], &rel("v1.1.76")));
+    }
+
+    #[test]
+    fn comparacao_ignora_prefixo_v() {
+        let lista = vec![rel("1.1.75")];
+        assert!(latest_deve_entrar(&lista, &rel("v1.1.76")));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
