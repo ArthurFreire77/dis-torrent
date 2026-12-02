@@ -3,10 +3,9 @@
 //
 // Uso: node scripts/release-assets.mjs <versao> [--notes <arquivo>]
 //
-// Aborta se: faltar asset, o verificador não der PASS, ou já existir release
-// publicada para a tag (para não republicar por acidente).
+// Aborta se: faltar asset, faltarem as notas ou o verificador não der PASS.
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { homedir } from 'node:os'
 
