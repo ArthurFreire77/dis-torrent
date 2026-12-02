@@ -60,3 +60,11 @@ test('a preferência "iniciar minimizado" vale em qualquer abertura', () => {
 test('o autostart continua passando --minimized', () => {
   assert.match(lib, /"--minimized"/, 'o plugin do autostart mantém o argumento histórico')
 })
+
+test('abrir pelo atalho usa a mesma restauração da bandeja', () => {
+  const i = lib.indexOf('tauri_plugin_single_instance::init')
+  const bloco = lib.slice(i, i + 300)
+  assert.match(bloco, /background::show_window\(app\)/)
+  assert.doesNotMatch(bloco, /w\.unminimize|w\.show|w\.set_focus/)
+  assert.match(bg, /pub\(crate\) fn show_window/)
+})
