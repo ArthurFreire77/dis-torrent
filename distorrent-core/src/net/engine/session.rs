@@ -78,6 +78,7 @@ pub(super) async fn register_and_run(
         drop_notify: Notify::new(),
         via_relay,
         initiator,
+        since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
     });
     let replaced = {
         let mut links = engine.links.lock().unwrap_or_else(|e| e.into_inner());
@@ -103,6 +104,9 @@ pub(super) async fn register_and_run(
             })
             .or_insert(peer_proto_v);
     }
+    // Sessão nova: um túnel anterior pode estar órfão do outro lado. Roda
+    // depois de `peer_proto` existir, senão o pedido de túnel sai cedo demais.
+    engine.tunnel_revalidate(peer_fp);
     {
         // Atestação de build: guarda o transcript desta sessão e desafia o
         // peer (só quem fala proto_v >= 5 entende). Sem isso o peer fica

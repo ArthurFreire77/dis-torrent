@@ -56,6 +56,8 @@ pub const TUNNEL_PROVE_GRACE_MS: i64 = 8_000;
 pub const TUNNEL_PROVE_TTL_MS: i64 = 45_000;
 pub const TUNNEL_PROVE_WINDOW_MS: i64 = 10_000;
 pub const TUNNEL_DEAD_MS: i64 = 120_000;
+/// Espera antes de repetir a oferta de túnel se a resposta não chegar.
+pub const TUNNEL_PENDING_RETRY_MS: i64 = 12_000;
 
 pub const NAT_RENEW_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
@@ -425,6 +427,9 @@ struct PeerLink {
     drop_notify: Notify,
     via_relay: bool,
     initiator: bool,
+    /// Quando esta sessão de transporte subiu. Um túnel mais antigo que ela
+    /// pode estar órfão do outro lado (peer reiniciou) e não deve carregar.
+    since_ms: std::sync::atomic::AtomicI64,
 }
 
 pub fn frame_class(frame: &SecureFrame) -> u8 {
@@ -727,6 +732,8 @@ pub struct NetworkEngine {
     tor_timeouts: StdMutex<HashMap<String, u32>>,
     tunnel_pings: StdMutex<HashMap<(String, u64), i64>>,
     tunnel_meta: StdMutex<HashMap<String, (String, String)>>,
+    /// Último nonce de oferta aceito por peer (anti-replay de TunnelOffer).
+    tunnel_offer_nonce: StdMutex<HashMap<String, [u8; 16]>>,
     tunnel_reasm: StdMutex<TunnelReassembler>,
     tunnel_disabled: AtomicBool,
     spam_flood: StdMutex<HashMap<String, (u32, i64)>>,
@@ -2209,7 +2216,7 @@ fn handle_tunnel_offer(
     nonce_hex: &str,
     sig: &str,
 ) {
-    if !engine.tunnel_enabled() || engine.tunnel_established(peer_fp) {
+    if !engine.tunnel_enabled() {
         return;
     }
     let (eph, nonce) = match NetworkEngine::parse_tunnel_hs(eph_hex, nonce_hex) {
@@ -2227,6 +2234,37 @@ fn handle_tunnel_offer(
     if Keypair::verify(peer_pubkey, &transcript, sig).unwrap_or(false) != true {
         debug!(peer_fp, "tunel: oferta com assinatura inválida — ignora");
         return;
+    }
+    {
+        // Anti-replay: uma oferta já aceita não pode derrubar o túnel que ela
+        // mesma criou. Sem isto, o relay reentregando o offer matava a sessão.
+        let mut vistos = engine
+            .tunnel_offer_nonce
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if vistos.len() > 512 {
+            vistos.clear();
+        }
+        if vistos.get(peer_fp) == Some(&nonce) {
+            debug!(peer_fp, "tunel: oferta repetida — ignora");
+            return;
+        }
+        vistos.insert(peer_fp.to_string(), nonce);
+    }
+    if engine.tunnel_has_pending(peer_fp) {
+        // Glare: os dois pediram túnel ao mesmo tempo e as chaves divergiriam.
+        // Vence a oferta do fingerprint menor; o outro descarta a própria.
+        if peer_fp > engine.identity.fingerprint.as_str() {
+            return;
+        }
+        engine.tunnel_clear_pending(peer_fp);
+    }
+    if engine.tunnel_established(peer_fp) {
+        // Oferta autenticada substitui o túnel antigo: é o peer dizendo que o
+        // dele não vale mais (reiniciou, rotacionou). Recusar por "já tenho
+        // túnel" era o que deixava um lado selando num túnel que o outro já
+        // tinha descartado.
+        engine.tunnel_drop(peer_fp, "oferta nova substitui túnel antigo");
     }
     {
         let mut meta = engine.tunnel_meta.lock().unwrap_or_else(|e| e.into_inner());
@@ -2271,7 +2309,7 @@ fn handle_tunnel_answer(
     for_nonce_hex: &str,
     sig: &str,
 ) {
-    if !engine.tunnel_enabled() || engine.tunnel_established(peer_fp) {
+    if !engine.tunnel_enabled() {
         return;
     }
     let (eph, nonce) = match NetworkEngine::parse_tunnel_hs(eph_hex, nonce_hex) {
@@ -2326,6 +2364,11 @@ fn handle_tunnel_answer(
         Ok(k) => k,
         Err(_) => return,
     };
+    // A resposta autenticada é prova do peer: aqui pode substituir um túnel
+    // antigo, porque é o próprio handshake que estamos aceitando.
+    if engine.tunnel_established(peer_fp) {
+        engine.tunnel_drop(peer_fp, "resposta nova substitui túnel antigo");
+    }
     debug!(peer_fp, "tunel: resposta válida, sessão pronta");
     engine.tunnel_store_session(peer_fp, key);
 }
@@ -2595,6 +2638,7 @@ fn set_link_state(engine: &Arc<NetworkEngine>, fp: &str, state: PeerLinkState) {
                 drop_notify: Notify::new(),
                 via_relay: false,
                 initiator: false,
+                since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
             })
         });
         link.set_state(state);
@@ -2620,3 +2664,7 @@ mod relay_lock_tests;
 #[cfg(test)]
 #[path = "engine/engine_call_queue_tests.rs"]
 mod call_queue_tests;
+
+#[cfg(test)]
+#[path = "engine/engine_relay_message_tests.rs"]
+mod relay_message_tests;

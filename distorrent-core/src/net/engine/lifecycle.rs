@@ -69,6 +69,7 @@ impl NetworkEngine {
             tor_timeouts: StdMutex::new(HashMap::new()),
             tunnel_pings: StdMutex::new(HashMap::new()),
             tunnel_meta: StdMutex::new(HashMap::new()),
+            tunnel_offer_nonce: StdMutex::new(HashMap::new()),
             tunnel_reasm: StdMutex::new(TunnelReassembler::new()),
             tunnel_disabled: AtomicBool::new(matches!(
                 std::env::var("DISTORRENT_NO_TUNNEL")
@@ -162,6 +163,7 @@ impl NetworkEngine {
             tor_timeouts: StdMutex::new(HashMap::new()),
             tunnel_pings: StdMutex::new(HashMap::new()),
             tunnel_meta: StdMutex::new(HashMap::new()),
+            tunnel_offer_nonce: StdMutex::new(HashMap::new()),
             tunnel_reasm: StdMutex::new(TunnelReassembler::new()),
             tunnel_disabled: AtomicBool::new(matches!(
                 std::env::var("DISTORRENT_NO_TUNNEL")

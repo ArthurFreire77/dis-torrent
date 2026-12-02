@@ -216,6 +216,7 @@ async fn peer_relay_intermediario_put_get_data() {
             drop_notify: Notify::new(),
             via_relay: false,
             initiator: false,
+            since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
         }),
     );
 
@@ -302,6 +303,7 @@ async fn peer_relay_backend_post_e_deliver() {
             drop_notify: Notify::new(),
             via_relay: false,
             initiator: false,
+            since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
         }),
     );
 
@@ -357,6 +359,7 @@ fn peer_relay_selecao_respeita_privacidade_e_kill_switch() {
             drop_notify: Notify::new(),
             via_relay: false,
             initiator: false,
+            since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
         }),
     );
 
@@ -393,6 +396,7 @@ async fn peer_relay_data_so_do_intermediario() {
             drop_notify: Notify::new(),
             via_relay: false,
             initiator: false,
+            since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
         }),
     );
     e.refresh_peer_relay();
@@ -448,6 +452,7 @@ fn peer_relay_nao_elege_bloqueado() {
             drop_notify: Notify::new(),
             via_relay: false,
             initiator: false,
+            since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
         }),
     );
     e.store.set_friend("blockedPeer", "", "blocked").unwrap();
@@ -938,6 +943,7 @@ fn profile_query_leva_a_revisao_do_peer_e_nao_a_minha() {
             drop_notify: Notify::new(),
             via_relay: false,
             initiator: false,
+            since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
         }),
     );
 

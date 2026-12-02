@@ -27,6 +27,22 @@ impl NetworkEngine {
         if self.peer_state(peer_fp) != NetworkState::Connected || !self.is_peer_via_relay(peer_fp) {
             return false;
         }
+        // O túnel pode ser mais velho que a sessão de transporte: se o peer
+        // reiniciou, ele perdeu a chave mas este lado continuaria selando
+        // frames nele — Ack e mensagem sumiam em silêncio. Sessão mais nova
+        // manda; o túnel só volta a valer depois de uma prova nova.
+        if let Some(sessao_ms) = self.link_since_ms(peer_fp) {
+            let tunnel_ms = self
+                .tunnel_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(peer_fp)
+                .map(|s| s.created_ms)
+                .unwrap_or(0);
+            if tunnel_ms > 0 && sessao_ms > tunnel_ms {
+                return false;
+            }
+        }
         let agora = crate::identity::now_ms();
         let map = self
             .tunnel_sessions
@@ -41,6 +57,102 @@ impl NetworkEngine {
             ),
             None => false,
         }
+    }
+
+    pub(super) fn link_since_ms(&self, peer_fp: &str) -> Option<i64> {
+        self.links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(peer_fp)
+            .map(|l| l.since_ms.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn tunnel_created_ms(&self, peer_fp: &str) -> Option<i64> {
+        self.tunnel_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(peer_fp)
+            .map(|s| s.created_ms)
+    }
+
+    pub(super) fn tunnel_has_pending(&self, peer_fp: &str) -> bool {
+        self.tunnel_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(peer_fp)
+    }
+
+    pub(super) fn tunnel_clear_pending(&self, peer_fp: &str) {
+        self.tunnel_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(peer_fp);
+    }
+
+    /// Túnel que não serve mais: a sessão de transporte é mais nova (o peer
+    /// pode ter reiniciado e perdido a chave) ou ele ficou mudo no envio.
+    pub(super) fn tunnel_is_stale(&self, peer_fp: &str) -> bool {
+        let tunnel_ms = match self.tunnel_created_ms(peer_fp) {
+            Some(v) => v,
+            None => return false,
+        };
+        if self
+            .link_since_ms(peer_fp)
+            .map(|sessao_ms| sessao_ms > tunnel_ms)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        let agora = crate::identity::now_ms();
+        let map = self
+            .tunnel_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match map.get(peer_fp) {
+            Some(s) => s.is_dead(agora, TUNNEL_PROVE_GRACE_MS, TUNNEL_DEAD_MS),
+            None => false,
+        }
+    }
+
+    /// Chamado quando uma sessão de transporte nova sobe. O túnel antigo não
+    /// pode continuar valendo às cegas: descarta e pede um novo (oferta
+    /// cruzada é resolvida pelo fingerprint menor).
+    pub(super) fn tunnel_revalidate(&self, peer_fp: &str) {
+        if !self.tunnel_established(peer_fp) || !self.tunnel_is_stale(peer_fp) {
+            return;
+        }
+        self.tunnel_drop(peer_fp, "sessão de transporte mais nova que o túnel");
+        self.tunnel_request(peer_fp);
+    }
+
+    /// Manutenção periódica: repõe o túnel perdido, prova o que parou de
+    /// receber e descarta o obsoleto. Sem isso, o lado que reiniciou nunca
+    /// pedia túnel novo e o outro selava mensagens num túnel que ninguém mais
+    /// abria.
+    pub(super) fn tunnel_maintain(&self, peer_fp: &str) {
+        if !self.tunnel_enabled()
+            || self.peer_state(peer_fp) != NetworkState::Connected
+            || !self.is_peer_via_relay(peer_fp)
+        {
+            return;
+        }
+        if !self.tunnel_established(peer_fp) {
+            // Oferta cruzada converge: o handler só aceita oferta de peer com
+            // fingerprint menor (ou de túnel obsoleto), e a resposta sempre
+            // vale. Deixar só um lado pedir travava quando era o outro que
+            // tinha perdido a sessão.
+            self.tunnel_request(peer_fp);
+            return;
+        }
+        if self.tunnel_is_stale(peer_fp) {
+            self.tunnel_drop(peer_fp, "túnel obsoleto (manutenção)");
+            self.tunnel_request(peer_fp);
+            return;
+        }
+        if self.tunnel_should_carry(peer_fp) {
+            return;
+        }
+        let _ = self.tunnel_ping(peer_fp);
     }
 
     pub(super) fn tunnel_drop(&self, peer_fp: &str, motivo: &str) {
@@ -146,6 +258,7 @@ impl NetworkEngine {
                             drop_notify: Notify::new(),
                             via_relay: false,
                             initiator: false,
+                            since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
                         }),
                     );
                 }
@@ -298,7 +411,10 @@ impl NetworkEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(p) = pend.get(peer_fp) {
-                if crate::identity::now_ms() - p.created_ms < 60_000 {
+                // Retry curto: se a resposta do handshake se perder no relay,
+                // 60 s de espera deixavam a mensagem pendurada. Oferta velha é
+                // substituída por uma nova (novo secret/nonce).
+                if crate::identity::now_ms() - p.created_ms < TUNNEL_PENDING_RETRY_MS {
                     return;
                 }
             }

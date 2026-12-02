@@ -566,6 +566,11 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
             _ = flush_tick.tick() => {
                 engine.tunnel_reap_stale();
                 engine.reap_half_open_links();
+                // Prova periódica do túnel: sem isso o lado que reiniciou
+                // nunca renegociava e o outro selava tudo num túnel morto.
+                for fp in engine.online_peer_fps() {
+                    engine.tunnel_maintain(&fp);
+                }
                 let cutoff = crate::identity::now_ms() - 20_000;
                 for fp in engine.online_peer_fps() {
                     if let Ok(ids) = engine.store.revert_stale_sent_to_pending(&fp, cutoff) {

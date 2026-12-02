@@ -210,14 +210,6 @@ impl TunnelSession {
         nonce: u64,
         ct: &[u8],
     ) -> Result<Vec<u8>> {
-        {
-            let mut w = self.recv.lock().unwrap_or_else(|e| e.into_inner());
-            if !w.accept(nonce) {
-                return Err(DistorrentError::Crypto(
-                    "tunel: replay ou nonce velho".into(),
-                ));
-            }
-        }
         let mut nonce_bytes = [0u8; 12];
         nonce_bytes[4..].copy_from_slice(&nonce.to_be_bytes());
         let cipher = ChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&self.key));
@@ -230,6 +222,17 @@ impl TunnelSession {
                 },
             )
             .map_err(|_| DistorrentError::Crypto("tunel: autenticação falhou".into()))?;
+        // Só consome o nonce depois de autenticar: gravar antes deixava um
+        // frame forjado (ou truncado no relay) queimar o contador e o
+        // legítimo seguinte virava "replay", sumindo de vez.
+        {
+            let mut w = self.recv.lock().unwrap_or_else(|e| e.into_inner());
+            if !w.accept(nonce) {
+                return Err(DistorrentError::Crypto(
+                    "tunel: replay ou nonce velho".into(),
+                ));
+            }
+        }
         self.mark_rx(crate::identity::now_ms());
         Ok(pt)
     }

@@ -67,6 +67,7 @@ fn link_online_sem_ack_com_outbox_preso_e_derrubado() {
         drop_notify: Notify::new(),
         via_relay: true,
         initiator: false,
+        since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
     });
     e.links.lock().unwrap().insert(peer.to_string(), link);
 
@@ -106,6 +107,7 @@ fn link_ocioso_sem_ack_nao_e_derrubado() {
         drop_notify: Notify::new(),
         via_relay: true,
         initiator: false,
+        since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
     });
     e.links.lock().unwrap().insert(peer.to_string(), link);
     e.diag_update(peer, |d| {
@@ -129,6 +131,7 @@ fn sessao_nova_com_outbox_nao_e_derrubada_na_hora() {
         drop_notify: Notify::new(),
         via_relay: true,
         initiator: false,
+        since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
     });
     e.links.lock().unwrap().insert(peer.to_string(), link);
     e.diag_update(peer, |d| {
@@ -151,5 +154,55 @@ fn sessao_nova_com_outbox_nao_e_derrubada_na_hora() {
         estado,
         Some(PeerLinkState::Online),
         "sessão nova precisa do prazo completo antes de ser acusada"
+    );
+}
+
+#[test]
+fn tunel_mais_velho_que_a_sessao_nao_carrega_frame() {
+    // O peer reiniciou: a sessão de transporte é nova mas o túnel daqui ficou
+    // do handshake antigo. Se ele carregar, o Ack é selado numa chave que
+    // ninguém mais tem e a mensagem fica "pending" para sempre.
+    let (e, _d) = mk_engine("tunel-orfao");
+    let peer = "peer-tunel-orfao";
+    let agora = crate::identity::now_ms();
+    e.store.set_friend(peer, "Orfao", "accepted").unwrap();
+    e.links.lock().unwrap().insert(
+        peer.to_string(),
+        Arc::new(PeerLink {
+            state: StdMutex::new(PeerLinkState::Online),
+            tx: None,
+            drop_notify: Notify::new(),
+            via_relay: true,
+            initiator: false,
+            since_ms: std::sync::atomic::AtomicI64::new(agora + 1_000),
+        }),
+    );
+    {
+        let mut map = e.tunnel_sessions.lock().unwrap();
+        map.insert(
+            peer.to_string(),
+            TunnelSession::new(peer.to_string(), [21u8; 32]),
+        );
+        // O túnel nasceu antes da sessão de transporte.
+        map.get_mut(peer).unwrap().created_ms = agora - 5_000;
+    }
+    e.diag_update(peer, |d| {
+        d.last_rx_ms = agora;
+        d.tunnel_up = true;
+    });
+
+    assert!(
+        !e.tunnel_should_carry(peer),
+        "túnel mais velho que a sessão não pode carregar frame"
+    );
+    assert!(
+        e.tunnel_is_stale(peer),
+        "e precisa ser descartado na manutenção"
+    );
+
+    e.tunnel_maintain(peer);
+    assert!(
+        !e.tunnel_established(peer),
+        "manutenção obrigatória: o túnel órfão tem de sair"
     );
 }
