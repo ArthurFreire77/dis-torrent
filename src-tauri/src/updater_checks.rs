@@ -85,7 +85,10 @@ pub async fn update_check(
         }
     };
     if res.status().as_u16() == 304 {
-        let cached = releases_all(&store);
+        let mut cached = releases_all(&store);
+        // O 304 confirma que a lista não mudou — mas ela pode estar atrasada
+        // em relação ao `latest`. Confirma pela outra fonte antes de concluir.
+        completar_com_latest(&client, &mut cached).await;
         let _ = store.kv_set(KV_LAST_CHECK, &now.to_string());
         let _ = store.kv_set(KV_BACKOFF, "0");
         return completar(
@@ -104,8 +107,12 @@ pub async fn update_check(
         let _ = store.kv_set(KV_ETAG, etag);
     }
     let bytes = res.bytes().await.map_err(|e| format!("resposta: {e}"))?;
-    let releases: Vec<GhRelease> = serde_json::from_slice(&bytes)
+    let mut releases: Vec<GhRelease> = serde_json::from_slice(&bytes)
         .map_err(|e| format!("resposta do GitHub em formato inesperado: {e}"))?;
+    // O índice de `/releases` pode ficar atrás do `/releases/latest` por
+    // minutos (aconteceu na 1.1.76: latest apontava para ela e a lista não).
+    // Sem isto o app respondia "nada novo" mesmo com versão publicada.
+    completar_com_latest(&client, &mut releases).await;
     cache_releases(&store, &releases);
     let _ = store.kv_set(KV_LAST_CHECK, &now.to_string());
     let _ = store.kv_set(KV_BACKOFF, "0");
@@ -113,6 +120,36 @@ pub async fn update_check(
         &app, &store, &mut trust, releases, &current, platform, arch, false,
     )
     .await
+}
+
+/// O índice `/releases` pode ficar atrás do `/releases/latest` por minutos.
+/// Quando o `latest` for mais novo que tudo que veio na lista, busca essa
+/// release pelo endpoint da tag e põe na frente da fila de candidatas.
+async fn completar_com_latest(client: &reqwest::Client, releases: &mut Vec<GhRelease>) {
+    let Ok(res) = client
+        .get(RELEASES_LATEST)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    else {
+        return;
+    };
+    if !res.status().is_success() {
+        return;
+    }
+    let Ok(bytes) = res.bytes().await else {
+        return;
+    };
+    let Ok(latest) = serde_json::from_slice::<GhRelease>(&bytes) else {
+        return;
+    };
+    if releases
+        .iter()
+        .any(|r| r.tag_name.eq_ignore_ascii_case(&latest.tag_name))
+    {
+        return;
+    }
+    releases.insert(0, latest);
 }
 
 #[allow(clippy::too_many_arguments)]

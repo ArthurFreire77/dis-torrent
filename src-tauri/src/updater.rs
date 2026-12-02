@@ -24,6 +24,12 @@ use distorrent_core::storage::Store;
 
 const RELEASES_API: &str =
     "https://api.github.com/repos/ArthurFreire77/dis-torrent/releases?per_page=20";
+/// Fonte de confirmação: o índice de `/releases` pode ficar atrás do
+/// `/releases/latest` por vários minutos, e aí o app não vê a versão nova.
+/// Na 1.1.76 a lista REST ainda devolvia a 1.1.75 enquanto este endpoint já
+/// apontava para a 1.1.76.
+const RELEASES_LATEST: &str =
+    "https://api.github.com/repos/ArthurFreire77/dis-torrent/releases/latest";
 /// Documental e usado pelos testes; o download real usa a URL do manifesto
 /// verificado, nunca esta constante.
 #[allow(dead_code)]
