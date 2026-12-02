@@ -1,5 +1,9 @@
 export type BootPhase = 'loading' | 'create' | 'lock' | 'app'
 
+export function showBootFallback(phase: string, expired: boolean): boolean {
+  return phase === 'idle' || phase === 'error' || (expired && phase === 'checking')
+}
+
 export interface VaultStatusView {
   has_identity: boolean
   has_vault: boolean

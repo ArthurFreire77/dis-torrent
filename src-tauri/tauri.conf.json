@@ -20,8 +20,9 @@
         "resizable": true,
         "fullscreen": false,
         "visible": false,
+        "backgroundColor": "#1e1f22",
         "useHttpsScheme": false,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-gpu-rasterization --enable-zero-copy"
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
       },
       {
         "label": "bots",
@@ -35,6 +36,7 @@
         "center": true,
         "create": false,
         "visible": false,
+        "backgroundColor": "#1e1f22",
         "useHttpsScheme": false
       }
     ],

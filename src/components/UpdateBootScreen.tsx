@@ -1,6 +1,7 @@
 import React from 'react'
 import type { UpdateGateApi } from './UpdateGate'
 import { formatBytes, isNewer, shortNotes, updateModeFor } from '../services/updateRules'
+import { showBootFallback } from '../services/bootPhase'
 
 const MAX_ESPERA_MS = 12_000
 
@@ -54,7 +55,7 @@ export function UpdateBootScreen({ api, fallback }: { api: UpdateGateApi; fallba
               ? `instalada: ${info.current || '?'}`
               : '')
 
-  if (api.phase === 'idle' && fallback) return <>{fallback}</>
+  if (fallback && showBootFallback(api.phase, expirou)) return <>{fallback}</>
 
   return (
     <div

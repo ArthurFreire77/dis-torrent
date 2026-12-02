@@ -11,6 +11,22 @@ test('a janela nasce invisível para não piscar no boot', () => {
   assert.match(conf, /"visible":\s*false/, 'sem visible:false a janela aparece e recolhe')
 })
 
+test('o fundo nativo já nasce escuro e a GPU não é forçada', () => {
+  const config = JSON.parse(conf)
+  for (const win of config.app.windows) {
+    assert.equal(win.backgroundColor, '#1e1f22')
+  }
+  const args = config.app.windows[0].additionalBrowserArgs ?? ''
+  assert.doesNotMatch(args, /enable-gpu-rasterization|enable-zero-copy/)
+})
+
+test('o setup não antecipa a janela branca e tem saída se o módulo falhar', () => {
+  const init = bg.slice(bg.indexOf('pub fn init('))
+  assert.doesNotMatch(init, /let _ = w\.show\(\)/, 'só app_ui_ready pode mostrar a janela no boot normal')
+  assert.match(init, /Duration::from_secs\(8\)/)
+  assert.match(init, /app_ui_ready\(handle\)/)
+})
+
 test('o comando que mostra a janela existe, está registrado e tem rede de segurança', () => {
   assert.match(bg, /pub fn app_ui_ready/, 'o backend precisa saber quando a UI montou')
   assert.match(lib, /app_ui_ready,/, 'comando fora do generate_handler falha em silêncio')

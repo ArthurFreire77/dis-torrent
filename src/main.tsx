@@ -9,10 +9,7 @@ import { getPrefs } from './shared/prefs'
 // Pinta as variáveis antes do primeiro render: sem isso a janela abriria
 // com as cores padrão e só depois "pularia" para o tema do usuário.
 try {
-  setThemeSource(() => {
-    const p = getPrefs()
-    return { theme: p.theme, customTheme: p.customTheme, customBase: p.customBase }
-  })
+  setThemeSource(getPrefs)
   applyThemeVars()
 } catch {  }
 

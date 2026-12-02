@@ -90,6 +90,19 @@ describe('paleta viva: a cor do tema chega nos módulos', () => {
     assert.equal(themedPalette({ main: '#0' }, 'desktop').main, dark.main)
     assert.equal(activeTokens('mobile').main, mobileDark.main)
   })
+
+  it('mil leituras da mesma preferência calculam os tokens uma única vez', () => {
+    let calculos = 0
+    const prefs = {
+      theme: 'custom' as ThemeName,
+      customBase: 'dark',
+      get customTheme() { calculos++; return {} },
+    }
+    setThemeSource(() => prefs)
+    const pal = themedPalette({ accent: '#5865f2' })
+    for (let i = 0; i < 1000; i++) assert.equal(pal.accent, dark.accent)
+    assert.equal(calculos, 2, 'só o primeiro cálculo lê desktop e mobile')
+  })
 })
 
 describe('cores: validação e contraste', () => {

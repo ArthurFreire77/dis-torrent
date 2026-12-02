@@ -36,7 +36,7 @@ import MobileCallStage from './MobileCallStage'
 import { cameraCycleLabel, shouldShowCameraFlip } from '../services/callCameras'
 import { useCallCameras } from '../services/useCallCameras'
 import { parseVoiceCallId } from '../services/voiceChannelRef'
-import { resolveBootPhase } from '../services/bootPhase'
+import { resolveBootPhase, showBootFallback } from '../services/bootPhase'
 import { isAndroidRuntime, isIOSRuntime } from '../shared/runtime'
 import { windowMembers, LIMITE_MEMBROS } from '../services/memberWindow'
 import { isCallableChannel } from '../app/channels'
@@ -1992,7 +1992,7 @@ export default function MobileShell() {
 
   const updateGate = useUpdateGate(true)
 
-  if (phase === 'loading') return (<><UpdateBootScreen api={updateGate} fallback={<BootScreen />} /><UpdateOverlay api={updateGate} /></>)
+  if (phase === 'loading') return (<><UpdateBootScreen api={updateGate} fallback={<BootScreen />} />{!showBootFallback(updateGate.phase, false) && <UpdateOverlay api={updateGate} />}</>)
   if (phase === 'create') return <CreateAccount palette={authPaletteOf(resolved)} mobile onDone={id => { setIdentity(id); setPhase('app') }} />
   if (phase === 'lock') return <LockScreen palette={authPaletteOf(resolved)} mobile nickname={identity?.nickname ?? ''} onUnlock={id => { setIdentity(id); setPhase('app') }} />
 

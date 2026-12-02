@@ -30,7 +30,7 @@ import {
 } from '../services/voiceLayout'
 import { parseVoiceCallId } from '../services/voiceChannelRef'
 import { faseExibida } from '../services/voiceCallPhase'
-import { resolveBootPhase } from '../services/bootPhase'
+import { resolveBootPhase, showBootFallback } from '../services/bootPhase'
 import { windowMembers, LIMITE_MEMBROS } from '../services/memberWindow'
 import ScreenStage from '../components/calls/ScreenStage'
 import { buildCallTiles, sortTilesForPin } from '../services/callTiles'
@@ -559,11 +559,6 @@ export default function ThemeShell({ designId }: {designId:string}){
       }
     })
     try { diagnoseCallsSupport() } catch {  }
-    try {
-      void services.identityGet()
-        .then(() => console.info('[distorrent-probe] AppState OK — identity_get respondeu'))
-        .catch((e) => console.warn('[distorrent-probe] AppState FALHOU:', String(e)))
-    } catch (e) { console.warn('[distorrent-probe] AppState FALHOU:', String(e)) }
     let stopBots: (() => void) | undefined
     try { stopBots = botRuntime.start() } catch {  }
     try { iniciarEntradaDeBotsNaCall() } catch {  }
@@ -1961,7 +1956,7 @@ export default function ThemeShell({ designId }: {designId:string}){
 
   const updateGate = useUpdateGate(true)
 
-  if (phase === 'loading') return (<><UpdateBootScreen api={updateGate} fallback={<BootScreen />} /><UpdateOverlay api={updateGate} /></>)
+  if (phase === 'loading') return (<><UpdateBootScreen api={updateGate} fallback={<BootScreen />} />{!showBootFallback(updateGate.phase, false) && <UpdateOverlay api={updateGate} />}</>)
   if (phase === 'create') return <CreateAccount palette={authPaletteOf(resolved)} onDone={(id) => { setIdentity(id); setPhase('app'); refreshNet(); refreshFriends() }} />
   if (phase === 'lock') return <LockScreen palette={authPaletteOf(resolved)} nickname={identity?.nickname ?? ''} onUnlock={(id) => { setIdentity(id); setPhase('app'); refreshNet(); refreshFriends() }} />
 

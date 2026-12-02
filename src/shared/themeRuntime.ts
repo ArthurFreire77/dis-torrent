@@ -7,10 +7,7 @@ import {
 
 // O módulo de tema fica puro (sem React/localStorage) para os testes; aqui ele
 // aprende de onde ler as preferências do usuário.
-setThemeSource(() => {
-  const p = getPrefs()
-  return { theme: p.theme as ThemeName, customTheme: p.customTheme, customBase: p.customBase }
-})
+setThemeSource(getPrefs)
 
 /**
  * Fonte única do tema em runtime: grava as variáveis CSS (`--dt-*`) e devolve

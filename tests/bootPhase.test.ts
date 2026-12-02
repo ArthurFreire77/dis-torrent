@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveBootPhase } from '../src/services/bootPhase.ts'
+import { readFileSync } from 'node:fs'
+import { resolveBootPhase, showBootFallback } from '../src/services/bootPhase.ts'
 
 const vault = (has_identity: boolean, has_vault: boolean) => ({ has_identity, has_vault })
 const id = { fingerprint: 'fp-eu', nickname: 'Eu' }
@@ -56,5 +57,23 @@ test('nunca decide app sem identidade nenhuma', () => {
       'app',
       'este é o estado que deixa a tela sem perfil e sem nada',
     )
+  }
+})
+
+test('erro de atualização libera a entrada imediatamente', () => {
+  assert.equal(showBootFallback('error', false), true)
+  assert.equal(showBootFallback('idle', false), true)
+})
+
+test('checagem de rede não segura a entrada depois do tempo limite', () => {
+  assert.equal(showBootFallback('checking', false), false)
+  assert.equal(showBootFallback('checking', true), true)
+  assert.equal(showBootFallback('downloading', true), false)
+})
+
+test('o modal de erro da atualização não cobre a entrada liberada', () => {
+  for (const file of ['src/designs/ThemeShell.tsx', 'src/mobile/MobileShell.tsx']) {
+    const src = readFileSync(file, 'utf8')
+    assert.match(src, /!showBootFallback\(updateGate\.phase, false\) && <UpdateOverlay/, file)
   }
 })

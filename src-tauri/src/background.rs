@@ -705,17 +705,20 @@ pub fn init(app: &AppHandle) {
         .map(|b| tray_available(b.inner()))
         .unwrap_or(false);
     let deve_minimizar = quer_minimizado && tem_bandeja;
-    if let Some(w) = app.get_webview_window("main") {
-        if deve_minimizar {
+    if deve_minimizar {
+        if let Some(w) = app.get_webview_window("main") {
             let _ = w.hide();
-        } else {
-            let _ = w.show();
-            #[cfg(desktop)]
-            {
-                let _ = w.unminimize();
-            }
-            let _ = w.set_focus();
         }
+    }
+
+    // Um módulo quebrado não pode deixar a janela invisível para sempre.
+    #[cfg(desktop)]
+    {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(8));
+            app_ui_ready(handle);
+        });
     }
 
     if let Some(bg) = app.try_state::<Background>() {
