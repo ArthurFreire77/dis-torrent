@@ -44,6 +44,17 @@ try {
 } catch (e) {
   if (!String(e.message).startsWith('404')) throw e
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  // O GitHub recusa (422) `target_commitish` que nao existe LA. HEAD local nao
+  // enviado ja quebrou uma publicacao: confira o remoto antes de criar.
+  const remoto = execFileSync('git', ['ls-remote', 'origin', 'refs/heads/main'], {
+    encoding: 'utf8',
+  }).trim().split(/\s+/)[0]
+  if (remoto !== head) {
+    throw new Error(
+      `HEAD local (${head.slice(0, 8)}) nao esta em origin/main (${(remoto ?? '?').slice(0, 8)}). ` +
+        'Rode `git push origin HEAD` antes de publicar.',
+    )
+  }
   const body = JSON.stringify({
     tag_name: tag,
     target_commitish: head,
