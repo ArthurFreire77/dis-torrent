@@ -164,6 +164,13 @@ Invoke-Sign -target $setup -label "instalador"
 
 $item = Get-Item $setup
 $sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+
+# Deixa o asset em dist-release com o nome que o manifesto espera, para a
+# publicacao nao depender de copiar arquivo a mao.
+$distDir = Join-Path $root "dist-release"
+New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+Copy-Item $setup (Join-Path $distDir $item.Name) -Force
+
 Write-Host ""
 Write-Host "Instalador: $($item.FullName)" -ForegroundColor Green
 Write-Host ("Tamanho: {0:N2} MB" -f ($item.Length / 1MB))

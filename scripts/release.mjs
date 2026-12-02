@@ -13,9 +13,10 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 
-const [version, notesArg] = process.argv.slice(2)
+const args = process.argv.slice(2)
+const version = args[0]
 if (!version || !/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(version)) {
-  console.error('uso: node scripts/release.mjs <versao> <notes.md | --notes-from X.Y.Z>')
+  console.error('uso: node scripts/release.mjs <versao> [notes.md]')
   process.exit(2)
 }
 const core = version.split('-')[0]
@@ -27,22 +28,11 @@ function run(cmd, args, opts = {}) {
   return execFileSync(cmd, args, { stdio: 'inherit', cwd: root, ...opts })
 }
 
-// 1) Notas da release.
-let notesFile = notesArg
-if (!notesArg || notesArg.startsWith('--notes-from')) {
-  const from = notesArg?.split('=')[1] ?? notesArg?.split(' ')[1]
-  if (!from) {
-    console.error('informe o arquivo de notas ou --notes-from <versao anterior>')
-    process.exit(2)
-  }
-  notesFile = `dist-release/notes-${core}.md`
-  if (!existsSync(notesFile)) {
-    console.error(`notas ausentes: crie ${notesFile} (não invento changelog)`)
-    process.exit(2)
-  }
-}
+// 1) Notas da release. Eu não invento changelog: o arquivo precisa existir.
+const notesFile = args[1] ?? `dist-release/notes-${core}.md`
 if (!existsSync(notesFile)) {
   console.error(`notas ausentes: ${notesFile}`)
+  console.error('escreva as notas dessa versão antes de publicar')
   process.exit(2)
 }
 
@@ -94,7 +84,15 @@ for (const file of ['src-tauri/Cargo.toml']) {
 console.log(`\nversão -> ${version}`)
 
 // 3) Commit do bump (o build tem de apontar para um commit publicado).
-run('git', ['add', '-A'])
+// Lista explícita: `git add -A` arrastaria arquivos locais para a release.
+run('git', [
+  'add',
+  'package.json',
+  'package-lock.json',
+  'src-tauri/tauri.conf.json',
+  'src-tauri/Cargo.toml',
+  'src-tauri/Cargo.lock',
+])
 run('git', ['commit', '-m', `chore(release): ${version}`])
 run('git', ['push', 'origin', 'HEAD'])
 
@@ -113,10 +111,8 @@ if (!existsSync(setup)) {
   console.error(`instalador não gerado: ${setup}`)
   process.exit(1)
 }
-// Copia para dist-release, onde o manifesto procura os assets.
-const dest = `dist-release/${basename(setup)}`
-writeFileSync(dest, readFileSync(setup))
-console.log(`\nasset: ${dest}`)
+// O build-installer.ps1 já copia o setup para dist-release.
+console.log(`\nasset: dist-release/${basename(setup)}`)
 
 console.log(`
 Build Windows pronto. Para uma release completa, os outros assets precisam

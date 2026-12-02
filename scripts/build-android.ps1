@@ -128,3 +128,10 @@ Write-Host "APK pronto com frontend embutido. Referencias: $($entradas.Count)" -
 Write-Host "  $apk"
 $sha = (Get-FileHash $apk -Algorithm SHA256).Hash
 Write-Host "  SHA256: $sha"
+
+# Deixa o asset em dist-release com o nome que o manifesto espera.
+$destDir = Join-Path $root 'dist-release'
+New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+$destApk = Join-Path $destDir "DisTorrent_${appVersion}_arm64.apk"
+Copy-Item $apk $destApk -Force
+Write-Host "  copiado: $destApk" -ForegroundColor Green

@@ -24,3 +24,11 @@ npm run tauri build -- --bundles deb,appimage
 
 echo "=== artefatos ==="
 find src-tauri/target/release/bundle -maxdepth 2 -name "*${VER}*" -printf '%p  %s bytes\n'
+
+# Deixa os assets prontos em dist-release com o nome que o manifesto espera.
+# Copiar a mao era onde o nome/versao saia errado e a release quebrava.
+mkdir -p dist-release
+cp "src-tauri/target/release/bundle/deb/DisTorrent_${VER}_amd64.deb" dist-release/
+cp "src-tauri/target/release/bundle/appimage/DisTorrent_${VER}_amd64.AppImage" dist-release/
+echo "=== copiados para dist-release ==="
+ls -l "dist-release/DisTorrent_${VER}_amd64.deb" "dist-release/DisTorrent_${VER}_amd64.AppImage"
