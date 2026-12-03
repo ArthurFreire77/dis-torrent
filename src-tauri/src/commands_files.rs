@@ -417,6 +417,136 @@ pub(crate) fn file_send_chunk(
         .map_err(err)
 }
 
+const STREAM_EXIF_STRIP_MAX: u64 = 32 * 1024 * 1024;
+
+fn hash_stream_file(path: &std::path::Path) -> Result<String, String> {
+    let f = std::fs::File::open(path)
+        .map_err(|e| format!("save_file_stream: não consegui reler para conferir o hash: {e}"))?;
+    let mut reader = std::io::BufReader::with_capacity(256 * 1024, f);
+    let mut hasher = distorrent_core::blake3::Hasher::new();
+    hasher
+        .update_reader(&mut reader)
+        .map_err(|e| format!("save_file_stream: não consegui reler para conferir o hash: {e}"))?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn strip_stream_exif(path: &std::path::Path) {
+    use std::io::Read;
+
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return;
+    };
+    if metadata.len() > STREAM_EXIF_STRIP_MAX {
+        return;
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return;
+    };
+    let mut head = [0u8; 512];
+    let n = f.read(&mut head).unwrap_or(0);
+    let sniffed = distorrent_core::media::sniff_mime(&head[..n]);
+    let is_image = matches!(
+        sniffed,
+        distorrent_core::media::SniffedMime::Jpeg
+            | distorrent_core::media::SniffedMime::Png
+            | distorrent_core::media::SniffedMime::Gif
+            | distorrent_core::media::SniffedMime::Webp
+    );
+    if is_image {
+        if let Ok(all) = std::fs::read(path) {
+            if let Ok(clean) = distorrent_core::media::strip_metadata(&all) {
+                let _ = std::fs::write(path, &clean);
+            }
+        }
+    }
+}
+
+fn save_stream_to_dir(
+    downloads: &std::path::Path,
+    safe: &str,
+    job_id: &str,
+    bytes: &[u8],
+    flush: bool,
+    total_bytes: u64,
+    expect_blake3: Option<&str>,
+    load_safety: impl FnOnce() -> MediaSafetyView,
+) -> Result<String, String> {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+
+    fs::create_dir_all(downloads).map_err(|e| format!("save_file_stream travou em mkdir: {e}"))?;
+    let tmp = downloads.join(format!(".{safe}.{job_id}.distorrent-part"));
+    let primeiro_lote = fs::metadata(&tmp).map(|m| m.len() == 0).unwrap_or(true);
+    let safety = (primeiro_lote || flush).then(load_safety);
+
+    if safety.as_ref().is_some_and(|s| s.block_executables)
+        && distorrent_core::media::extension_is_blocked(safe)
+    {
+        return Err("save_file_stream bloqueou: extensão de executável/script recebida por P2P — risco de malware. Desligue o bloqueio em Configurações → Cofre & Backup → Mídia se tiver certeza.".into());
+    }
+    if primeiro_lote && safety.as_ref().is_some_and(|s| s.block_executables) && !bytes.is_empty() {
+        let sniffed = distorrent_core::media::sniff_mime(bytes);
+        if sniffed.is_executable() {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "save_file_stream bloqueou: executável recebido por P2P (tipo real: {}) — risco de malware. Desligue o bloqueio em Configurações → Cofre & Backup → Mídia se você confia na origem.",
+                sniffed.as_str()
+            ));
+        }
+    }
+
+    if !bytes.is_empty() {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&tmp)
+            .map_err(|e| format!("save_file_stream travou em open {}: {e}", tmp.display()))?;
+        f.write_all(bytes)
+            .map_err(|e| format!("save_file_stream travou em write: {e}"))?;
+        if flush {
+            f.sync_all().ok();
+        }
+    } else if flush {
+        if let Ok(f) = OpenOptions::new().write(true).open(&tmp) {
+            f.sync_all().ok();
+        }
+    }
+
+    if total_bytes > 0 {
+        if let Ok(m) = fs::metadata(&tmp) {
+            if m.len() > total_bytes {
+                let _ = fs::remove_file(&tmp);
+                return Err(
+                    "save_file_stream: o peer enviou mais bytes que o tamanho anunciado".into(),
+                );
+            }
+        }
+    }
+
+    if flush {
+        if let Some(esperado) = expect_blake3.map(str::trim).filter(|s| !s.is_empty()) {
+            let real = hash_stream_file(&tmp)?;
+            if !real.eq_ignore_ascii_case(esperado) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!(
+                    "arquivo corrompido: o hash não bate (esperado {esperado}, recebido {real}). Baixe de novo."
+                ));
+            }
+        }
+        if safety.as_ref().is_some_and(|s| s.strip_exif) {
+            strip_stream_exif(&tmp);
+        }
+        let dest = unique_download_path(downloads, safe);
+        if let Err(e) = fs::rename(&tmp, &dest) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("save_file_stream travou em rename: {e}"));
+        }
+        return Ok(dest.to_string_lossy().to_string());
+    }
+
+    Ok(tmp.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub(crate) fn save_file_stream(
     app: AppHandle,
@@ -428,9 +558,6 @@ pub(crate) fn save_file_stream(
     expect_blake3: Option<String>,
     state: State<AppState>,
 ) -> Result<String, String> {
-    use std::fs::{self, OpenOptions};
-    use std::io::Write;
-
     if job_id.is_empty()
         || job_id.len() > 64
         || !job_id
@@ -468,17 +595,12 @@ pub(crate) fn save_file_stream(
         ));
     }
 
-    let safety = open_store(&state)
-        .map(|s| media_safety_read(&s))
-        .unwrap_or(MediaSafetyView {
-            strip_exif: true,
-            block_executables: true,
-        });
-    if safety.block_executables && distorrent_core::media::extension_is_blocked(&safe) {
-        return Err("save_file_stream bloqueou: extensão de executável/script recebida por P2P — risco de malware. Desligue o bloqueio em Configurações → Cofre & Backup → Mídia se tiver certeza.".into());
-    }
-
-    let _ = &app;
+    // Reutiliza o Store do motor para não rodar migrações em cada lote.
+    let engine = state
+        .engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let downloads = {
         #[cfg(target_os = "android")]
         {
@@ -486,94 +608,34 @@ pub(crate) fn save_file_stream(
         }
         #[cfg(not(target_os = "android"))]
         {
-            // Respeita a pasta escolhida pelo usuário (Configurações → Cofre &
-            // Backup → Onde salvar). Antes ignorava e sempre salvava em Downloads.
-            crate::download_target::target_dir(&app, &state)?
+            if let Some(engine) = engine.as_ref() {
+                crate::download_target::target_dir_with_store(&app, engine.store_ref())?
+            } else {
+                crate::download_target::target_dir(&app, &state)?
+            }
         }
     };
-    fs::create_dir_all(&downloads).map_err(|e| format!("save_file_stream travou em mkdir: {e}"))?;
-
-    let tmp = downloads.join(format!(".{safe}.{job_id}.distorrent-part"));
-
-    let primeiro_lote = fs::metadata(&tmp).map(|m| m.len() == 0).unwrap_or(true);
-    if primeiro_lote && safety.block_executables && !bytes.is_empty() {
-        let sniffed = distorrent_core::media::sniff_mime(&bytes);
-        if sniffed.is_executable() {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!(
-                "save_file_stream bloqueou: executável recebido por P2P (tipo real: {}) — risco de malware. Desligue o bloqueio em Configurações → Cofre & Backup → Mídia se você confia na origem.",
-                sniffed.as_str()
-            ));
-        }
-    }
-
-    if !bytes.is_empty() {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&tmp)
-            .map_err(|e| format!("save_file_stream travou em open {}: {e}", tmp.display()))?;
-        f.write_all(&bytes)
-            .map_err(|e| format!("save_file_stream travou em write: {e}"))?;
-        f.sync_all().ok();
-    }
-
-    if total_bytes > 0 {
-        if let Ok(m) = fs::metadata(&tmp) {
-            if m.len() > total_bytes {
-                let _ = fs::remove_file(&tmp);
-                return Err(
-                    "save_file_stream: o peer enviou mais bytes que o tamanho anunciado".into(),
-                );
+    save_stream_to_dir(
+        &downloads,
+        &safe,
+        &job_id,
+        &bytes,
+        flush,
+        total_bytes,
+        expect_blake3.as_deref(),
+        || {
+            if let Some(engine) = engine.as_ref() {
+                media_safety_read(engine.store_ref())
+            } else {
+                open_store(&state)
+                    .map(|s| media_safety_read(&s))
+                    .unwrap_or(MediaSafetyView {
+                        strip_exif: true,
+                        block_executables: true,
+                    })
             }
-        }
-    }
-
-    if flush {
-        if let Some(esperado) = expect_blake3
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let bytes = fs::read(&tmp).map_err(|e| {
-                format!("save_file_stream: não consegui reler para conferir o hash: {e}")
-            })?;
-            let real = distorrent_core::blake3::hash(&bytes).to_hex().to_string();
-            if !real.eq_ignore_ascii_case(esperado) {
-                let _ = fs::remove_file(&tmp);
-                return Err(format!(
-                    "arquivo corrompido: o hash não bate (esperado {esperado}, recebido {real}). Baixe de novo."
-                ));
-            }
-        }
-        if safety.strip_exif {
-            // Lê o arquivo inteiro para detectar MIME corretamente — os primeiros
-            // 512 bytes podem não bastar para formatos com cabeçalho longo.
-            if let Ok(all) = fs::read(&tmp) {
-                let sniffed = distorrent_core::media::sniff_mime(&all);
-                let is_image = matches!(
-                    sniffed,
-                    distorrent_core::media::SniffedMime::Jpeg
-                        | distorrent_core::media::SniffedMime::Png
-                        | distorrent_core::media::SniffedMime::Gif
-                        | distorrent_core::media::SniffedMime::Webp
-                );
-                if is_image {
-                    if let Ok(clean) = distorrent_core::media::strip_metadata(&all) {
-                        let _ = fs::write(&tmp, &clean);
-                    }
-                }
-            }
-        }
-        let dest = unique_download_path(&downloads, &safe);
-        if let Err(e) = fs::rename(&tmp, &dest) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("save_file_stream travou em rename: {e}"));
-        }
-        return Ok(dest.to_string_lossy().to_string());
-    }
-
-    Ok(tmp.to_string_lossy().to_string())
+        },
+    )
 }
 
 #[tauri::command]
@@ -919,4 +981,236 @@ pub(crate) fn retention_set(
 #[tauri::command]
 pub(crate) fn retention_run(state: State<AppState>) -> Result<usize, String> {
     retention_apply(&open_store(&state)?)
+}
+
+#[cfg(test)]
+mod save_stream_tests {
+    use super::{save_stream_to_dir, MediaSafetyView, STREAM_EXIF_STRIP_MAX};
+    use std::cell::Cell;
+    use std::io::Read;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "distorrent-save-stream-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn policy(strip_exif: bool) -> MediaSafetyView {
+        MediaSafetyView {
+            strip_exif,
+            block_executables: true,
+        }
+    }
+
+    fn jpeg_with_exif() -> Vec<u8> {
+        let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x04, 0x4A, 0x46]);
+        jpeg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x06, b'E', b'x', b'i', 0x00]);
+        jpeg.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x04, 0x01, 0x02]);
+        jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x04, 0xAA, 0xBB]);
+        jpeg.extend_from_slice(&[0x11, 0x22, 0x33, 0xFF, 0xD9]);
+        jpeg
+    }
+
+    #[test]
+    fn lotes_intermediarios_evitam_preferencias_e_flush_inclui_ultimos_bytes() {
+        let dir = TempDir::new("lotes");
+        let chunks: &[&[u8]] = &[b"primeiro|", b"segundo|", b"terceiro|", b"ultimo"];
+        let expected = chunks.concat();
+        let expected_hash = distorrent_core::blake3::hash(&expected)
+            .to_hex()
+            .to_string();
+        let preference_reads = Cell::new(0);
+        let mut saved = String::new();
+
+        for (index, chunk) in chunks.iter().enumerate() {
+            let flush = index + 1 == chunks.len();
+            saved = save_stream_to_dir(
+                &dir.0,
+                "arquivo.txt",
+                "job-lotes",
+                chunk,
+                flush,
+                expected.len() as u64,
+                flush.then_some(expected_hash.as_str()),
+                || {
+                    preference_reads.set(preference_reads.get() + 1);
+                    policy(false)
+                },
+            )
+            .unwrap();
+        }
+
+        assert_eq!(preference_reads.get(), 2);
+        assert!(PathBuf::from(&saved).is_absolute());
+        assert_eq!(std::fs::read(&saved).unwrap(), expected);
+        assert!(!dir
+            .0
+            .join(".arquivo.txt.job-lotes.distorrent-part")
+            .exists());
+    }
+
+    #[test]
+    fn hash_incorreto_e_excesso_de_bytes_removem_part() {
+        let dir = TempDir::new("negativos");
+        let wrong_hash = "0".repeat(64);
+        let hash_err = save_stream_to_dir(
+            &dir.0,
+            "corrompido.txt",
+            "job-hash",
+            b"conteudo",
+            true,
+            8,
+            Some(&wrong_hash),
+            || policy(false),
+        )
+        .unwrap_err();
+        assert!(hash_err.contains("hash não bate"));
+        assert!(!dir
+            .0
+            .join(".corrompido.txt.job-hash.distorrent-part")
+            .exists());
+        assert!(!dir.0.join("corrompido.txt").exists());
+
+        let size_err = save_stream_to_dir(
+            &dir.0,
+            "excesso.txt",
+            "job-tamanho",
+            b"12345",
+            false,
+            4,
+            None,
+            || policy(false),
+        )
+        .unwrap_err();
+        assert!(size_err.contains("mais bytes que o tamanho anunciado"));
+        assert!(!dir
+            .0
+            .join(".excesso.txt.job-tamanho.distorrent-part")
+            .exists());
+    }
+
+    #[test]
+    fn extensao_e_magic_bytes_executaveis_continuam_bloqueados() {
+        let dir = TempDir::new("safety");
+        let extension_err = save_stream_to_dir(
+            &dir.0,
+            "setup.exe",
+            "job-extensao",
+            b"texto",
+            false,
+            5,
+            None,
+            || policy(false),
+        )
+        .unwrap_err();
+        assert!(extension_err.contains("extensão de executável/script"));
+
+        let magic_err = save_stream_to_dir(
+            &dir.0,
+            "nota.txt",
+            "job-magic",
+            b"MZ\x90\x00conteudo",
+            false,
+            11,
+            None,
+            || policy(false),
+        )
+        .unwrap_err();
+        assert!(magic_err.contains("tipo real: application/x-msdownload"));
+        assert!(!dir.0.join(".nota.txt.job-magic.distorrent-part").exists());
+    }
+
+    #[test]
+    fn exif_pequeno_e_removido_e_falha_preserva_original() {
+        let dir = TempDir::new("exif");
+        let original = jpeg_with_exif();
+        let clean = distorrent_core::media::strip_metadata(&original).unwrap();
+        assert!(clean.len() < original.len());
+        let hash = distorrent_core::blake3::hash(&original)
+            .to_hex()
+            .to_string();
+        let saved = save_stream_to_dir(
+            &dir.0,
+            "foto.jpg",
+            "job-exif",
+            &original,
+            true,
+            original.len() as u64,
+            Some(&hash),
+            || policy(true),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(saved).unwrap(), clean);
+
+        let malformed = [0xFF, 0xD8, 0xFF, 0x00];
+        let malformed_hash = distorrent_core::blake3::hash(&malformed)
+            .to_hex()
+            .to_string();
+        let saved = save_stream_to_dir(
+            &dir.0,
+            "invalido.jpg",
+            "job-exif-invalido",
+            &malformed,
+            true,
+            malformed.len() as u64,
+            Some(&malformed_hash),
+            || policy(true),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(saved).unwrap(), malformed);
+    }
+
+    #[test]
+    fn imagem_acima_do_limite_nao_passa_por_strip() {
+        let dir = TempDir::new("exif-grande");
+        let original = jpeg_with_exif();
+        let part = dir.0.join(".grande.jpg.job-grande.distorrent-part");
+        std::fs::write(&part, &original).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&part)
+            .unwrap()
+            .set_len(STREAM_EXIF_STRIP_MAX + 1)
+            .unwrap();
+
+        let saved = save_stream_to_dir(
+            &dir.0,
+            "grande.jpg",
+            "job-grande",
+            &[],
+            true,
+            STREAM_EXIF_STRIP_MAX + 1,
+            None,
+            || policy(true),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(&saved).unwrap().len(),
+            STREAM_EXIF_STRIP_MAX + 1
+        );
+        let mut prefix = vec![0u8; original.len()];
+        std::fs::File::open(saved)
+            .unwrap()
+            .read_exact(&mut prefix)
+            .unwrap();
+        assert_eq!(prefix, original);
+    }
 }

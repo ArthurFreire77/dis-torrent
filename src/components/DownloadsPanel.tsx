@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { downloadManager } from '../services/downloadManager'
 import { formatFileSize } from '../services/fileSwarm'
 import { services } from '../services'
-import type { DownloadItem, DownloadStatus } from '../services/downloadQueue'
+import { canCancel, type DownloadItem, type DownloadStatus } from '../services/downloadQueue'
 
 import { themedPalette } from '../shared/theme'
 
@@ -137,6 +137,8 @@ export default function DownloadsPanel({ open, onClose, onDoneToast }: {
         alignItems: 'center',
         justifyContent: 'center',
         zIndex: 60,
+        padding: 16,
+        boxSizing: 'border-box',
       }}
       onClick={onClose}
     >
@@ -149,8 +151,9 @@ export default function DownloadsPanel({ open, onClose, onDoneToast }: {
           border: `1px solid ${t.border}`,
           borderRadius: 12,
           padding: 22,
-          width: 520,
-          maxHeight: '80vh',
+          width: '100%',
+          maxWidth: 520,
+          maxHeight: '80dvh',
           overflowY: 'auto',
           boxSizing: 'border-box',
         }}
@@ -255,7 +258,7 @@ export default function DownloadsPanel({ open, onClose, onDoneToast }: {
                   {(item.status === 'paused' || item.status === 'failed') && (
                     <ActionButton title="Retomar" onClick={() => safeCall(() => downloadManager.resume(item.file_id))} />
                   )}
-                  {item.status !== 'completed' && item.status !== 'cancelled' && (
+                  {canCancel(item.status) && (
                     <ActionButton title="Cancelar" onClick={() => safeCall(() => downloadManager.cancel(item.file_id))} />
                   )}
                   {item.status === 'failed' && (

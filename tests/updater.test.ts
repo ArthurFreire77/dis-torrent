@@ -3,12 +3,15 @@ import assert from 'node:assert/strict'
 import {
   FLAG_APPLIED,
   FLAG_FAILED,
+  FLAG_HANDOFF,
   FLAG_SKIP,
+  HANDOFF_TTL_MS,
   compareVersions,
   formatBytes,
   isNewer,
   parseVersion,
   runUpdateFlow,
+  runUpdatePrimaryAction,
   shortNotes,
   updateModeFor,
   type UpdateDeps,
@@ -114,6 +117,15 @@ test('updateModeFor: windows instala sozinho, linux e android abrem instalador, 
   assert.equal(updateModeFor('outro'), 'link')
 })
 
+test('ação primária usa o instalador quando existe e abre a página só no modo link', () => {
+  const calls: string[] = []
+  const actions = { apply: () => calls.push('apply'), openPage: () => calls.push('openPage') }
+  assert.equal(runUpdatePrimaryAction('auto', actions), 'apply')
+  assert.equal(runUpdatePrimaryAction('manual', actions), 'apply')
+  assert.equal(runUpdatePrimaryAction('link', actions), 'openPage')
+  assert.deepEqual(calls, ['apply', 'apply', 'openPage'])
+})
+
 test('fluxo automático baixa e aplica quando há versão nova', async () => {
   const { deps, calls } = fakeDeps()
   const out = await runUpdateFlow(deps, { autoApply: true })
@@ -147,6 +159,31 @@ test('android com "atualizar sozinho" desligado: só o cartão', async () => {
   const out = await runUpdateFlow(deps, { autoApply: false })
   assert.equal(out.kind, 'later')
   assert.deepEqual(calls, ['check'])
+})
+
+test('android cancelado pode tentar a mesma versão depois do handoff', async () => {
+  const android = info({ platform: 'android', asset_name: 'a.apk' })
+  const { deps, flags, calls } = fakeDeps({}, android)
+  assert.equal((await runUpdateFlow(deps, { autoApply: true })).kind, 'applied')
+  assert.equal(flags.get(FLAG_APPLIED) ?? '', '')
+
+  calls.length = 0
+  assert.equal((await runUpdateFlow(deps, { autoApply: true })).kind, 'handoff')
+  assert.deepEqual(calls, ['check'])
+
+  flags.set(FLAG_HANDOFF, `${android.latest}|${Date.now() - HANDOFF_TTL_MS}`)
+  calls.length = 0
+  assert.equal((await runUpdateFlow(deps, { autoApply: true })).kind, 'applied')
+  assert.deepEqual(calls, ['check', 'download', 'apply'])
+})
+
+test('android migra a marca antiga de aplicado sem ficar stalled', async () => {
+  const android = info({ platform: 'android', asset_name: 'a.apk' })
+  const { deps, flags, calls } = fakeDeps({}, android)
+  flags.set(FLAG_APPLIED, android.latest)
+  assert.equal((await runUpdateFlow(deps, { autoApply: true })).kind, 'applied')
+  assert.deepEqual(calls, ['check', 'download', 'apply'])
+  assert.equal(flags.get(FLAG_APPLIED) ?? '', '')
 })
 
 test('macOS não tem instalador para baixar: só o link', async () => {

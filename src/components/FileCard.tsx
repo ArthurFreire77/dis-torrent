@@ -112,22 +112,20 @@ export function FileCard({
     >
       {}
       {previewUrl && video && (
-        <div
-          role="button"
-          tabIndex={0}
-          title="Abrir em tela cheia"
-          aria-label={`Abrir ${name} em tela cheia`}
-          onClick={openFull}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') openFull() }}
-          style={{ position: 'relative', cursor: 'zoom-in', marginBottom: 10 }}
-        >
+        <div style={{ position: 'relative', marginBottom: 10 }}>
           <video
             src={previewUrl}
             controls
             preload="metadata"
             style={{ width: '100%', maxHeight: 340, borderRadius: 10, display: 'block', background: '#000' }}
           />
-          <span style={expandBadge} aria-hidden="true"><Ic name="expand" size={13} /></span>
+          <button
+            type="button"
+            title="Abrir em tela cheia"
+            aria-label={`Abrir ${name} em tela cheia`}
+            onClick={openFull}
+            style={{ ...expandBadge, pointerEvents: 'auto', border: 'none', padding: 0, cursor: 'pointer' }}
+          ><Ic name="expand" size={13} /></button>
         </div>
       )}
       {previewUrl && !video && (

@@ -89,7 +89,7 @@ test('canPause/canResume/canRetry/canCancel cobrem todos os status', () => {
     assert.equal(canPause(s), s === 'downloading' || s === 'queued', `canPause(${s})`)
     assert.equal(canResume(s), s === 'paused' || s === 'failed', `canResume(${s})`)
     assert.equal(canRetry(s), s === 'failed', `canRetry(${s})`)
-    assert.equal(canCancel(s), s !== 'completed' && s !== 'cancelled', `canCancel(${s})`)
+    assert.equal(canCancel(s), s !== 'completed' && s !== 'cancelled' && s !== 'saving', `canCancel(${s})`)
   }
 })
 
@@ -112,11 +112,14 @@ test('verifyFileIntegrity: blake3 ok/nok/vazio (hash anunciado em slice 32)', ()
   assert.equal(full.length, 64)
   assert.equal(blake3Hex(bytes), full)
   assert.equal(verifyFileIntegrity(bytes, full), true)
+  assert.equal(verifyFileIntegrity(bytes, full.toUpperCase()), true)
   assert.equal(verifyFileIntegrity(bytes, full.slice(0, 32)), true)
   const flipped = full.slice(0, 31) + (full[31] === '0' ? '1' : '0')
   assert.equal(verifyFileIntegrity(bytes, flipped), false)
   assert.equal(verifyFileIntegrity(new Uint8Array([1, 2, 4]), full.slice(0, 32)), false)
-  assert.equal(verifyFileIntegrity(bytes, ''), false)
+  for (const invalid of ['', full[0], full.slice(0, 31), full.slice(0, 33), `${full}0`, 'g'.repeat(32), `${full.slice(0, 16)} ${full.slice(17, 32)}`]) {
+    assert.equal(verifyFileIntegrity(bytes, invalid), false, `hash inválido: ${invalid}`)
+  }
 })
 
 test('serializeQueue/deserializeQueue: ida e volta preserva campos', () => {

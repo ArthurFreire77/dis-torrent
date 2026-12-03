@@ -406,6 +406,8 @@ impl Plugins {
 mod tests {
     use super::*;
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Sem `tempfile` (o Cargo.toml proíbe dev-dependencies).
     struct TempDir(std::path::PathBuf);
 
@@ -506,13 +508,20 @@ mod tests {
         // Sem `SystemRoot` o Node aborta com 134 antes de rodar a primeira linha,
         // então o próprio código só chega aqui se a variável foi repassada.
         std::fs::write(&script, "process.exit(process.env.SystemRoot ? 0 : 42)\n").unwrap();
-        p.start(
+        let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let anterior = std::env::var_os("SystemRoot");
+        std::env::set_var("SystemRoot", r"C:\Windows");
+        let iniciado = p.start(
             "sr",
             &dir.path().display().to_string(),
             "node env.js",
             "http://127.0.0.1:1/b/segredo",
-        )
-        .expect("o plugin precisa iniciar");
+        );
+        match anterior {
+            Some(v) => std::env::set_var("SystemRoot", v),
+            None => std::env::remove_var("SystemRoot"),
+        }
+        iniciado.expect("o plugin precisa iniciar");
         for _ in 0..80 {
             if let Some(Some(code)) = p.status("sr").map(|s| s.exited_code) {
                 assert_eq!(code, 0, "o runtime não recebeu SystemRoot");

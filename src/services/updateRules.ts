@@ -126,6 +126,15 @@ export function updateModeFor(platform: string, assetName = ''): UpdateMode {
   return 'link'
 }
 
+export function runUpdatePrimaryAction(
+  mode: UpdateMode,
+  actions: { apply: () => void; openPage: () => void },
+): 'apply' | 'openPage' {
+  const action = mode === 'link' ? 'openPage' : 'apply'
+  actions[action]()
+  return action
+}
+
 export type UpdateOutcome =
   | { kind: 'none' }
   | { kind: 'later'; info: UpdateInfo }
@@ -196,7 +205,7 @@ export async function runUpdateFlow(
   const appliedFlag = await deps.getFlag(FLAG_APPLIED)
   const alreadyApplied = !!appliedFlag && appliedFlag === info.latest
   if (alreadyApplied) {
-    if (compareVersions(info.current, appliedFlag) >= 0) {
+    if (compareVersions(info.current, appliedFlag) >= 0 || info.platform === 'android') {
       await deps.setFlag(FLAG_APPLIED, '').catch(() => {})
     } else {
       return { kind: 'stalled', info }
@@ -223,7 +232,8 @@ export async function runUpdateFlow(
     return { kind: 'error', message: String((e as Error)?.message ?? e) }
   }
 
-  await deps.setFlag(FLAG_APPLIED, info.latest).catch(() => {})
+  // Android só entrega o APK ao instalador; cancelar não pode marcar a versão como aplicada.
+  if (info.platform !== 'android') await deps.setFlag(FLAG_APPLIED, info.latest).catch(() => {})
   await deps.setFlag(FLAG_HANDOFF, `${info.latest}|${Date.now()}`).catch(() => {})
 
   try {

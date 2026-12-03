@@ -5,7 +5,7 @@ import {
   CHUNK, MAX_CHUNKS, FILE_MARKER, FILE_PREFIX,
   validateAnnounce, chunkCountFor, expectedChunkSize, formatFileSize,
   mimeFor, isImageName, isVideoName, isMediaName, mediaAutoFetchCap,
-  shouldCacheMedia, chunkHashesForAnnounce,
+  shouldCacheMedia, shouldAutoFetchMedia, chunkHashesForAnnounce,
   spoolKey, chunkKey, swarmProgress, safeFileName, type FileMsgMeta,
 } from './fileRules'
 import { ChunkSet } from './chunkSet'
@@ -566,16 +566,8 @@ export class FileSwarm {
     if (sf.have.size === sf.chunks && sf.chunks > 0) { onProgress?.(100); return }
     await this.ensureHydrated(sf)
     if (sf.have.size === sf.chunks && sf.chunks > 0) { onProgress?.(100); return }
-    // Prévia automática: imagem até 7 MB, vídeo até 250 MB. Acima disso o
-    // usuário decide, porque baixaria centenas de MB sem pedir.
-    if (!shouldCacheMedia(sf.name, sf.size)) {
+    if (!shouldAutoFetchMedia(sf.name, sf.size)) {
       throw new Error(`mídia de ${Math.round(sf.size / (1024 * 1024))}MB acima do automático — toque em Baixar`)
-    }
-    // Acima do teto de RAM (40 MB de vídeo), o download vai para o spool em
-    // disco em vez de ser recusado: senão um vídeo de 41–250 MB nunca baixava
-    // sozinho, apesar de caber no cache.
-    if (sf.size > mediaAutoFetchCap(sf.name) && !sf.onDisk && services.kind === 'native') {
-      sf.onDisk = true
     }
     await this.fetchOnly(sf.file_id, onProgress, timeoutMs)
   }

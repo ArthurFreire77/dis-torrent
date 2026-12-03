@@ -24,8 +24,8 @@ async function befriend(a: Page, b: Page) {
   await b.getByRole('button', { name: 'Pendentes' }).click();
   await expect(b.getByText('Solicitação de amizade recebida')).toBeVisible({ timeout: 15000 });
   await b.getByRole('button', { name: 'Aceitar' }).first().click();
-  await b.getByRole('button', { name: 'Todos' }).click();
-  await a.getByRole('button', { name: 'Todos' }).click();
+  await b.locator('button.tab-btn', { hasText: /^Todos$/ }).click();
+  await a.locator('button.tab-btn', { hasText: /^Todos$/ }).click();
   await expect(a.getByText(fpB.slice(0, 12)).first()).toBeVisible({ timeout: 15000 });
   return { fpA, fpB };
 }

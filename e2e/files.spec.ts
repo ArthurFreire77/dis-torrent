@@ -24,8 +24,8 @@ async function befriend(a: Page, b: Page) {
   await b.getByRole('button', { name: 'Pendentes' }).click();
   await expect(b.getByText('Solicitação de amizade recebida')).toBeVisible({ timeout: 15000 });
   await b.getByRole('button', { name: 'Aceitar' }).first().click();
-  await b.getByRole('button', { name: 'Todos' }).click();
-  await a.getByRole('button', { name: 'Todos' }).click();
+  await b.locator('button.tab-btn', { hasText: /^Todos$/ }).click();
+  await a.locator('button.tab-btn', { hasText: /^Todos$/ }).click();
   await expect(a.getByText(fpB.slice(0, 12)).first()).toBeVisible({ timeout: 15000 });
   return { fpA, fpB };
 }
@@ -58,14 +58,36 @@ test('arquivo enviado vira mensagem com Baixar nas duas abas; download funciona'
   await ctx.close();
 });
 
+test('controles do vídeo não abrem tela cheia; botão de ampliar abre', async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const a = await ctx.newPage();
+  const b = await ctx.newPage();
+  await createAccount(a, 'VideoA');
+  await createAccount(b, 'VideoB');
+  const { fpB } = await befriend(a, b);
+  await a.locator('.friend-row', { hasText: fpB.slice(0, 12) }).first().getByTitle('Conversar').click();
+  await a.locator('input[type="file"]').setInputFiles({
+    name: 'clipe.mp4',
+    mimeType: 'video/mp4',
+    buffer: Buffer.from('video pequeno para testar os controles'),
+  });
+  const video = a.locator('video[controls]');
+  await expect(video).toBeVisible({ timeout: 15000 });
+  await video.click({ position: { x: 20, y: 20 } });
+  await expect(a.getByTestId('media-viewer')).toHaveCount(0);
+  await a.getByRole('button', { name: 'Abrir clipe.mp4 em tela cheia' }).click();
+  await expect(a.getByTestId('media-viewer')).toBeVisible();
+  await ctx.close();
+});
+
 test('limites de arquivo são barrados com erro visível', async ({ page }) => {
   await createAccount(page, 'Carol');
 
-  const acimaDoTeto = 51200 * 1024 * 1024 + 1;
+  const acimaDoTeto = 512000 * 1024 * 1024 + 1;
   await page.evaluate((size) =>
     window.dispatchEvent(new CustomEvent('distorrent:bus', { detail: {
       type: 'file_announce', file_id: 'evil-big', name: 'big.bin',
-      size, chunks: 200_000, hash: 'a'.repeat(32), from_fp: 'abcdef123456',
+      size, chunks: 2_048_001, hash: 'a'.repeat(32), from_fp: 'abcdef123456',
     } })),
     acimaDoTeto,
   );
@@ -74,7 +96,7 @@ test('limites de arquivo são barrados com erro visível', async ({ page }) => {
   await page.evaluate(() =>
     window.dispatchEvent(new CustomEvent('distorrent:bus', { detail: {
       type: 'file_announce', file_id: 'evil-chunks', name: 'x.bin',
-      size: 1024, chunks: 300_000, hash: 'b'.repeat(32), from_fp: 'abcdef123456',
+      size: 1024, chunks: 2_200_000, hash: 'b'.repeat(32), from_fp: 'abcdef123456',
     } }))
   );
   await expect(page.getByText(/chunks acima do limite/)).toBeVisible({ timeout: 10000 });

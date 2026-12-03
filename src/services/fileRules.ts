@@ -100,6 +100,10 @@ export function mediaAutoFetchCap(name: string): number {
   return 0
 }
 
+export function shouldAutoFetchMedia(name: string, size: number): boolean {
+  return shouldCacheMedia(name, size) && size <= mediaAutoFetchCap(name)
+}
+
 /** `chunk_hashes` de 2 milhões de blocos estouraria o frame de 1 MB do protocolo. */
 export const MAX_ANNOUNCED_CHUNK_HASHES = 4096
 

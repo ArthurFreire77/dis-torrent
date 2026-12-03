@@ -20,18 +20,18 @@ test('mídia dentro do limite baixa AUTOMÁTICA e vai para o cache', () => {
   assert.match(swarm, /services\.cachePut\(spoolKey\(file_id, index\)/, 'grava no cache')
 })
 
-test('vídeo entre 40 e 250 MB NÃO é recusado: vai para o spool em disco', () => {
-  // Antes havia um throw para qualquer mídia acima de mediaAutoFetchCap (40 MB
-  // de vídeo), então um vídeo de 41–250 MB nunca baixava sozinho.
-  assert.doesNotMatch(swarm, /grande demais para a prévia em memória/, 'o throw foi removido')
-  assert.match(swarm, /sf\.onDisk = true/, 'roteia para o spool')
-  assert.match(swarm, /mediaAutoFetchCap\(sf\.name\) && !sf\.onDisk/, 'só promove quando passa do teto de RAM')
+test('vídeo acima de 40 MB não baixa uma prévia que o spool não consegue montar', () => {
+  assert.match(rules, /shouldAutoFetchMedia/, 'a regra separa cache de montagem da prévia')
+  assert.match(swarm, /if \(!shouldAutoFetchMedia\(sf\.name, sf\.size\)\)/, 'prepareMedia recusa antes da transferência')
+  assert.doesNotMatch(swarm, /mediaAutoFetchCap\(sf\.name\) && !sf\.onDisk/, 'não marca spool fingindo que haverá blob')
+  assert.match(theme, /if \(!shouldAutoFetchMedia\(sf\.name, sf\.size\)\) continue/)
+  assert.match(mobile, /if \(!shouldAutoFetchMedia\(sf\.name, sf\.size\)\) continue/)
 })
 
 test('acima do limite NÃO baixa sozinho: só com clique', () => {
   assert.match(
     swarm,
-    /if \(!shouldCacheMedia\(sf\.name, sf\.size\)\) \{\s*throw new Error\(`mídia de \$\{Math\.round\(sf\.size \/ \(1024 \* 1024\)\)\}MB acima do automático — toque em Baixar`\)/,
+    /if \(!shouldAutoFetchMedia\(sf\.name, sf\.size\)\) \{\s*throw new Error\(`mídia de \$\{Math\.round\(sf\.size \/ \(1024 \* 1024\)\)\}MB acima do automático — toque em Baixar`\)/,
     'acima do limite pede ação do usuário',
   )
 })

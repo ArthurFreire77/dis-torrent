@@ -46,15 +46,20 @@ fn valid_dir(path: &Path) -> bool {
     path.is_dir()
 }
 
+pub(crate) fn target_dir_with_store(app: &AppHandle, store: &Store) -> Result<PathBuf, String> {
+    if let Some(p) = store.kv_get(KV_DIR) {
+        let path = PathBuf::from(p);
+        if valid_dir(&path) {
+            return Ok(path);
+        }
+    }
+    default_dir(app)
+}
+
 /// Pasta efetiva: a escolhida pelo usuário, se ainda existir; senão Downloads.
 pub(crate) fn target_dir(app: &AppHandle, state: &State<AppState>) -> Result<PathBuf, String> {
     if let Ok(store) = open_store(state) {
-        if let Some(p) = store.kv_get(KV_DIR) {
-            let path = PathBuf::from(p);
-            if valid_dir(&path) {
-                return Ok(path);
-            }
-        }
+        return target_dir_with_store(app, &store);
     }
     default_dir(app)
 }

@@ -102,7 +102,7 @@ class DownloadManager {
       updatedAt: now(),
     }
     this.items.set(meta.file_id, item)
-    this.persist()
+    this.persist(true)
     this.emit()
     this.kick(meta.file_id)
     return item
@@ -133,7 +133,8 @@ class DownloadManager {
 
   cancel(fileId: string): void {
     const it = this.items.get(fileId)
-    if (!it) return
+    // O salvamento não é abortável; concluir evita "cancelled" para um arquivo já salvo.
+    if (!it || it.status === 'saving') return
     if (nextDownloadStatus(it.status, 'cancel') !== it.status) {
       this.setStatus(it, 'cancel')
       this.pausedFps.add(fileId)
@@ -164,7 +165,7 @@ class DownloadManager {
     this.items.delete(fileId)
     this.pausedFps.delete(fileId)
     this.cancelled.delete(fileId)
-    this.persist()
+    this.persist(true)
     this.emit()
   }  /**
    * Baixar de novo um arquivo concluído: o vermelho só aparece depois do verde,
@@ -176,27 +177,26 @@ class DownloadManager {
     fileSwarm.resetForRetry(fileId)
     const sf = fileSwarm.files.get(fileId)
     if (sf) {
-      if (sf.savedPath) {
-        // Já existe no disco: "baixar novamente" salva outra cópia.
+      const reusable = sf.have.size >= sf.chunks
+      if (reusable && (sf.savedPath || !sf.onDisk)) {
+        // Só copia sem rede quando os blocos ainda existem; o spool finalizado já foi movido.
         await fileSwarm.download(sf)
         return
       }
-      if (sf.have.size >= sf.chunks && !sf.onDisk) {
-        await fileSwarm.download(sf)
-        return
-      }
+      fileSwarm.invalidateChunks(fileId)
     }
     it.status = 'queued'
     it.progress = 0
     it.have = 0
     it.speedBps = 0
     it.error = undefined
+    it.savedPath = undefined
     it.startedAt = now()
     it.updatedAt = now()
     this.pausedFps.delete(fileId)
     this.cancelled.delete(fileId)
     fileSwarm.resumeFile(fileId)
-    this.persist()
+    this.persist(true)
     this.emit()
     this.kick(fileId)
   }
@@ -212,7 +212,7 @@ class DownloadManager {
     for (const fid of done) {
       try { fileSwarm.releaseChunks(fid) } catch {  }
     }
-    this.persist()
+    this.persist(true)
     this.emit()
   }
 
@@ -235,7 +235,7 @@ class DownloadManager {
       it.status = next
       it.error = error
       it.updatedAt = now()
-      this.persist()
+      this.persist(next === 'completed' || next === 'failed' || next === 'cancelled')
       this.emit()
     }
   }
@@ -248,7 +248,7 @@ class DownloadManager {
     this.pausedFps.delete(it.file_id)
     this.cancelled.delete(it.file_id)
     fileSwarm.resumeFile(it.file_id)
-    this.persist()
+    this.persist(true)
     this.emit()
     this.kick(it.file_id)
   }
@@ -258,9 +258,9 @@ class DownloadManager {
     for (const cb of this.listeners) { try { cb(items) } catch {  } }
   }
 
-  private persist() {
+  private persist(immediate = false) {
     const t = now()
-    if (t - this.lastPersist < PERSIST_INTERVAL_MS && this.lastPersist !== 0) return
+    if (!immediate && t - this.lastPersist < PERSIST_INTERVAL_MS && this.lastPersist !== 0) return
     this.lastPersist = t
     try { localStorage.setItem(LS_KEY, serializeQueue(this.list())) } catch {  }
   }
@@ -381,7 +381,7 @@ class DownloadManager {
 
   private async finalizeInner(fileId: string, sf: import('./fileSwarm').SwarmFile): Promise<void> {
     const it = this.items.get(fileId)
-    if (!it) return
+    if (!it || this.cancelled.has(fileId) || it.status === 'cancelled') return
     this.setStatus(it, 'chunks-complete')
     try {
       // Arquivo grande: os bytes estão no spool do disco; o hash final e a
@@ -389,6 +389,7 @@ class DownloadManager {
       if (sf.onDisk) {
         this.setStatus(it, 'verify-ok')
         const savedPath = await fileSwarm.download(sf)
+        if (this.items.get(fileId)?.status !== 'saving') return
         const cur = this.items.get(fileId)
         if (!cur) return
         this.setStatus(cur, 'save-ok')
@@ -397,7 +398,7 @@ class DownloadManager {
         cur.have = sf.chunks
         cur.speedBps = 0
         cur.updatedAt = now()
-        this.persist()
+        this.persist(true)
         this.emit()
         this.notifyDone(cur)
         try { fileSwarm.markDownloaded(fileId) } catch {  }
@@ -406,6 +407,7 @@ class DownloadManager {
       }
       const blob = fileSwarm.assembleAndDownload(sf)
       const bytes = new Uint8Array(await blob.arrayBuffer())
+      if (this.items.get(fileId)?.status !== 'verifying') return
       if (!verifyFileIntegrity(bytes, sf.hash)) {
         fileSwarm.invalidateChunks(fileId)
         this.setStatus(
@@ -417,6 +419,7 @@ class DownloadManager {
       }
       this.setStatus(it, 'verify-ok')
       const savedPath = await fileSwarm.download(sf)
+      if (this.items.get(fileId)?.status !== 'saving') return
       const cur = this.items.get(fileId)
       if (!cur) return
       this.setStatus(cur, 'save-ok')
@@ -425,13 +428,15 @@ class DownloadManager {
       cur.have = sf.chunks
       cur.speedBps = 0
       cur.updatedAt = now()
-      this.persist()
+      this.persist(true)
       this.emit()
       this.notifyDone(cur)
       try { fileSwarm.markDownloaded(fileId) } catch {  }
     } catch (e: any) {
       const cur = this.items.get(fileId)
-      if (cur) this.setStatus(cur, 'save-fail', String(e?.message ?? e))
+      if (cur && (cur.status === 'verifying' || cur.status === 'saving')) {
+        this.setStatus(cur, 'save-fail', String(e?.message ?? e))
+      }
     }
   }
 

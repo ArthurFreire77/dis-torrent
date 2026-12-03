@@ -56,9 +56,10 @@ test('cache de prévia: imagem 7 MB, vídeo 250 MB, TTL de 7 dias', () => {
 test('arquivo grande pergunta onde salvar antes de começar', () => {
   assert.equal(LARGE_DOWNLOAD_BYTES, 512 * 1024 * 1024)
   const action = readFileSync('src/services/downloadAction.ts', 'utf8')
+  const actionRules = readFileSync('src/services/downloadActionRules.ts', 'utf8')
   assert.match(action, /confirmLargeDestination/, 'o fluxo chama a confirmação')
-  assert.match(action, /if \(escolhida === null\) return false/, 'cancelar não baixa')
-  assert.match(action, /downloadDirSet\(escolhida\)/, 'a escolha é gravada')
+  assert.match(actionRules, /if \(chosen === null\) return false/, 'cancelar não baixa')
+  assert.match(actionRules, /setDir\(chosen\)/, 'a escolha é gravada')
   assert.match(target, /pub\(crate\) fn download_dir_set/, 'o Rust grava a pasta')
   assert.match(target, /\.distorrent-write-/, 'testa escrita antes de aceitar a pasta')
   assert.match(target, /GetDiskFreeSpaceExW/, 'mostra espaço livre de verdade')

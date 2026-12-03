@@ -85,7 +85,7 @@ export function nextDownloadStatus(status: DownloadStatus, ev: DownloadEvent): D
 
 export function canPause(s: DownloadStatus): boolean { return s === 'downloading' || s === 'queued' }
 export function canResume(s: DownloadStatus): boolean { return s === 'paused' || s === 'failed' }
-export function canCancel(s: DownloadStatus): boolean { return s !== 'completed' && s !== 'cancelled' }
+export function canCancel(s: DownloadStatus): boolean { return s !== 'completed' && s !== 'cancelled' && s !== 'saving' }
 export function canRetry(s: DownloadStatus): boolean { return s === 'failed' }
 
 export function computeProgress(have: number, total: number): number {
@@ -103,9 +103,9 @@ export function blake3Hex(bytes: Uint8Array): string {
 export function verifyFileIntegrity(bytes: Uint8Array, announcedHash: string): boolean {
   try {
     const announced = (announcedHash ?? '').trim().toLowerCase()
-    if (!announced) return false
-    const got = blake3Hex(bytes).slice(0, announced.length)
-    return got === announced
+    if (!/^(?:[0-9a-f]{32}|[0-9a-f]{64})$/.test(announced)) return false
+    const got = blake3Hex(bytes)
+    return got === announced || got.slice(0, 32) === announced
   } catch {
     return false
   }

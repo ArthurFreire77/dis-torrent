@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { UpdateGateApi } from './UpdateGate'
-import { isNewer, updateModeFor } from '../services/updateRules'
+import { isNewer, runUpdatePrimaryAction, updateModeFor } from '../services/updateRules'
 
 import { themedPalette } from '../shared/theme'
 
@@ -48,11 +48,14 @@ export function UpdateSettingsBox({ api }: { api: UpdateGateApi }) {
     }
   }
 
-  const baixar = async () => {
+  const baixar = () => {
     setBusy(true)
     setErro(null)
+    setMsg(null)
     try {
-      await api.checkNow()
+      runUpdatePrimaryAction(modo, api)
+    } catch (e) {
+      setErro(String((e as Error)?.message ?? e))
     } finally {
       setBusy(false)
     }
@@ -133,10 +136,10 @@ export function UpdateSettingsBox({ api }: { api: UpdateGateApi }) {
               cursor: 'pointer', fontSize: 12,
             }}
           >
-            {modo === 'auto' ? `Instalar ${info?.latest}` : 'Abrir a página da versão'}
+            {modo === 'link' ? 'Abrir a página da versão' : `${modo === 'auto' ? 'Instalar' : 'Baixar'} ${info?.latest}`}
           </button>
         )}
-        {temNova && modo !== 'auto' && (
+        {temNova && modo === 'manual' && (
           <button
             type="button"
             onClick={api.openPage}
