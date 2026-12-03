@@ -32,7 +32,7 @@ test('amizade aceita + DM aparecem ao vivo, sem restart', async ({ browser }) =>
 
   await b.getByRole('button', { name: 'Aceitar' }).first().click();
 
-  await a.getByRole('button', { name: 'Todos' }).click();
+  await a.locator('button.tab-btn', { hasText: /^Todos$/ }).click();
   await expect(a.getByText(fpB.slice(0, 12)).first()).toBeVisible({ timeout: 15000 });
 
   await ctx.close();
@@ -52,7 +52,7 @@ test('grupo criado aparece ao vivo na outra aba, sem restart', async ({ browser 
   await b.getByRole('button', { name: 'Pendentes' }).click();
   await expect(b.getByText('Solicitação de amizade recebida')).toBeVisible({ timeout: 15000 });
   await b.getByRole('button', { name: 'Aceitar' }).first().click();
-  await a.getByRole('button', { name: 'Todos' }).click();
+  await a.locator('button.tab-btn', { hasText: /^Todos$/ }).click();
   await expect(a.getByText(fpB.slice(0, 12)).first()).toBeVisible({ timeout: 15000 });
 
   await a.getByTitle('Criar grupo (igual Discord)').first().click();

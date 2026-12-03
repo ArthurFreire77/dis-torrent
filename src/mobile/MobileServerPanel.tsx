@@ -330,7 +330,6 @@ export default function MobileServerPanel({
   inCallChannelId,
   onOpenText,
   onJoinCall,
-  onLeaveCall,
   onError,
 }: {
   community: CommunityView
@@ -339,7 +338,6 @@ export default function MobileServerPanel({
   inCallChannelId: string | null
   onOpenText: (channelId: string) => void
   onJoinCall: (channelId: string) => void
-  onLeaveCall: () => void
   onError: (msg: string) => void
 }) {
   const [channels, setChannels] = useState<ChannelMeta[]>([])
@@ -444,8 +442,7 @@ export default function MobileServerPanel({
 
   function abrirCanal(ch: ChannelMeta) {
     if (ch.kind === 'voice' || ch.kind === 'video') {
-      if (inCallChannelId === ch.id) onLeaveCall()
-      else onJoinCall(ch.id)
+      onJoinCall(ch.id)
       return
     }
     onOpenText(ch.id)

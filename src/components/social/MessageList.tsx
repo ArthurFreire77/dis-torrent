@@ -357,11 +357,18 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
                 {editing?.id === m.id ? (
                   <div style={{ marginTop: 4 }}>
                     <textarea autoFocus value={editing.body} onChange={e => setEditing({ id: m.id, body: e.target.value })}
+                      onKeyDown={e => {
+                        if (e.key === 'Escape') { e.preventDefault(); setEditing(null) }
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault()
+                          if (editing.body.trim()) void doEdit(m.id)
+                        }
+                      }}
                       style={{ width: '100%', minHeight: 60, background: T_INPUT, border: `1px solid ${T_BORDER}`, borderRadius: 8, padding: 10, color: T_TEXT, fontSize: 14 * fs, outline: 'none', resize: 'vertical', fontFamily: 'inherit' }} />
                     <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
                       <button onClick={() => setEditing(null)} style={BTN_GHOST}>cancelar</button>
                       <button onClick={() => doEdit(m.id)} disabled={!editing.body.trim()} style={{ ...BTN_PRIMARY, opacity: editing.body.trim() ? 1 : 0.5 }}>salvar</button>
-                      <span style={{ fontSize: 10, color: T_MUTED, alignSelf: 'center' }}>Enter salva · Esc cancela</span>
+                      <span style={{ fontSize: 10, color: T_MUTED, alignSelf: 'center' }}>Enter salva · Shift+Enter quebra linha · Esc cancela</span>
                     </div>
                   </div>
                 ) : isFile && renderFile ? renderFile(m, grouped) : compact ? null : (
@@ -514,7 +521,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
               <MenuItem label="Fixar / desafixar" icon={Icons.pin} onClick={() => { doPin(m.id); setMenu(null) }} />
               <MenuItem label="Encaminhar" icon={Icons.externalLink} onClick={() => { onForward(m); setMenu(null) }} />
               <MenuItem label="Criar thread" icon={Icons.hash} onClick={() => { onThread(m); setMenu(null) }} />
-              {(mine && !autor.bot || meta) && <MenuItem label="Editar" icon={Icons.edit} onClick={() => { setEditing({ id: m.id, body }); setMenu(null) }} />}
+              {mine && !autor.bot && <MenuItem label="Editar" icon={Icons.edit} onClick={() => { setEditing({ id: m.id, body }); setMenu(null) }} />}
               {
 }
               {mine && !autor.bot && m.status === 'failed' && onResend && (

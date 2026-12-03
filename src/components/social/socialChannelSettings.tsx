@@ -17,29 +17,42 @@ export function ChannelSettingsModal({ communityId, channel, isOwner, onClose, o
 }) {
   const [slow, setSlow] = useState(0)
   const [nsfw, setNsfw] = useState(false)
+  const [cfgLoaded, setCfgLoaded] = useState(false)
   const [emojiName, setEmojiName] = useState('')
   const [emojiChar, setEmojiChar] = useState('')
   const [emojis, setEmojis] = useState<EmojiView[]>([])
 
   useEffect(() => {
-    services.channelCfgGet(channel.id).then(setSlow).catch(() => setSlow(0))
+    let active = true
+    setCfgLoaded(false)
+    services.channelCfgGet(channel.id).then(([slowmode, nsfwValue]) => {
+      if (!active) return
+      setSlow(slowmode)
+      setNsfw(nsfwValue)
+      setCfgLoaded(true)
+    }).catch((e) => {
+      if (active) onToast(`não consegui ler o canal: ${String(e?.message ?? e)}`)
+    })
+    return () => { active = false }
+  }, [channel.id])
+  useEffect(() => {
     services.emojiList(communityId).then(setEmojis).catch(() => setEmojis([]))
-  }, [channel.id, communityId])
+  }, [communityId])
 
   return (
     <Modal title={`Configurar #${channel.name}`} onClose={onClose} width={480}>
       {!isOwner && <div style={{ fontSize: 12, color: T.muted, marginBottom: 12 }}>Você não é o dono — as opções serão recusadas pelo motor.</div>}
       <Field label="Slowmode (segundos entre mensagens)" hint="0 = desativado. Moderadores são isentos.">
-        <select value={slow} onChange={e => setSlow(Number(e.target.value))} style={inputStyle}>
+        <select value={slow} onChange={e => setSlow(Number(e.target.value))} disabled={!cfgLoaded || !isOwner} style={inputStyle}>
           {[0, 3, 5, 10, 30, 60, 300, 1800, 3600].map(s => <option key={s} value={s}>{s === 0 ? 'desativado' : `${s}s`}</option>)}
         </select>
       </Field>
       <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12.5, color: T.text, marginBottom: 12, cursor: 'pointer' }}>
-        <input type="checkbox" checked={nsfw} onChange={e => setNsfw(e.target.checked)} /> Canal NSFW
+        <input type="checkbox" checked={nsfw} onChange={e => setNsfw(e.target.checked)} disabled={!cfgLoaded || !isOwner} /> Canal NSFW
       </label>
       <button onClick={async () => {
         try { await services.channelCfgSet(communityId, channel.id, slow, nsfw); onToast('canal atualizado') } catch (e: any) { onToast(String(e?.message ?? e)) }
-      }} style={btnPrimary}>Salvar canal</button>
+      }} disabled={!cfgLoaded || !isOwner} style={{ ...btnPrimary, opacity: cfgLoaded && isOwner ? 1 : 0.5 }}>Salvar canal</button>
 
       <div style={{ marginTop: 20, paddingTop: 16, borderTop: `1px solid ${T.border}` }}>
         <div style={pickerHead}>Emojis do servidor</div>

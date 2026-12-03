@@ -95,7 +95,7 @@ interface AutoItemMobile {
   fp?: string
 }
 
-import { isImageName, isVideoName } from '../services/fileRules'
+import { isImageName, isVideoName, shouldAutoFetchMedia } from '../services/fileRules'
 
 const t = themedPalette({
   rail: '#0f1115', sidebar: '#1a1d23', main: '#14161a', composer: '#1f2126',
@@ -738,6 +738,7 @@ export default function MobileShell() {
         mountPreview(sf.file_id, blob)
         continue
       }
+      if (!shouldAutoFetchMedia(sf.name, sf.size)) continue
       const tries = previewFetchingRef.current.get(sf.file_id) ?? 0
       if (tries >= 3) continue
       previewFetchingRef.current.set(sf.file_id, tries + 1)
@@ -831,11 +832,12 @@ export default function MobileShell() {
     if (ev.type === 'call_incoming') {
       const fp = ev.from_fp
       if (fp && identity?.fingerprint && fp === identity.fingerprint) return
+      if (incomingCall?.call_id === ev.call_id) return
       // Não-amigo não toca a campainha: recusa ANTES de notificar. O motor já
       // recusa o frame; isto cobre cliente antigo/alterado e o toque local.
       const emGrupoComum = groupMemberFps.some(([mfp]) => mfp === fp)
-      if (!friendsAccepted.some((f) => f.fp === fp) && !emGrupoComum) {
-        try { void services.callReject(ev.call_id, fp, 'não é amigo') } catch {  }
+      if (services.kind !== 'native' && !friendsAccepted.some((f) => f.fp === fp) && !emGrupoComum) {
+        callManager.rejectIncoming(ev.call_id, fp, 'não é amigo')
         return
       }
       const known = peers.find((p) => p.fp === fp)?.nickname
@@ -1148,7 +1150,7 @@ export default function MobileShell() {
 
   async function send() {
     const raw = input.trim()
-    if (raw.startsWith('/') && !/\s/.test(raw.split('\n')[0]!)) {
+    if (raw.startsWith('/') && /^\/[A-Za-zÀ-ÿ][\w-]*(\s|$)/.test(raw)) {
       const first = raw.split('\n')[0] ?? ''
       const sp = first.indexOf(' ')
       const name = (sp === -1 ? first.slice(1) : first.slice(1, sp)).toLowerCase()
@@ -2792,7 +2794,6 @@ export default function MobileShell() {
                       inCallChannelId={inCallChannelId}
                       onOpenText={(channelId) => { setSelCommunity(c.id); setSelConv(channelId); setSelPeerFp(null) }}
                       onJoinCall={(channelId) => void enterCallChannel(c.id, channelId)}
-                      onLeaveCall={() => { void leaveCallChannel() }}
                       onError={(msg) => setError(msg)}
                     />
                   </>

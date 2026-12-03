@@ -555,10 +555,11 @@ pub(crate) fn channel_cfg_set(
 }
 
 #[tauri::command]
-pub(crate) fn channel_cfg_get(channel_id: String, state: State<AppState>) -> Result<i64, String> {
-    open_store(&state)?
-        .channel_cfg_slowmode(&channel_id)
-        .map_err(err)
+pub(crate) fn channel_cfg_get(
+    channel_id: String,
+    state: State<AppState>,
+) -> Result<(i64, bool), String> {
+    open_store(&state)?.channel_cfg(&channel_id).map_err(err)
 }
 
 #[tauri::command]

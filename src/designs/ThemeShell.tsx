@@ -85,7 +85,7 @@ import { callManager, setCallIdentity, supportsScreenShare, diagnoseCallsSupport
 import CallSettingsPanel from '../components/calls/CallSettingsPanel'
 import { SoundboardPanel } from '../components/calls/SoundboardPanel'
 import { fileSwarm, encodeFileBody, parseFileBody } from '../services/fileSwarm'
-import { isMediaName } from '../services/fileRules'
+import { isMediaName, shouldAutoFetchMedia } from '../services/fileRules'
 import { sfxMessage, sfxRingStart, sfxRingStop, sfxCallConnect, sfxCallEnd } from '../services/sfx'
 import { throttleTrailing } from '../shared/perf'
 import { addFolder, folderOf, isMutedServer, moveServerToFolder, removeFolder, renameFolder, shouldNotify, toggleMuteChannel, toggleMuteServer, usePrefs } from '../shared/prefs'
@@ -802,6 +802,7 @@ export default function ThemeShell({ designId }: {designId:string}){
       if (previewsRef.current[sf.file_id]) continue
       const blob = fileSwarm.blobFor(sf.file_id)
       if (blob) { mountPreview(sf.file_id, blob); continue }
+      if (!shouldAutoFetchMedia(sf.name, sf.size)) continue
       const tries = previewFetchingRef.current.get(sf.file_id) ?? 0
       if (tries >= 3) continue
       previewFetchingRef.current.set(sf.file_id, tries + 1)
@@ -917,6 +918,7 @@ export default function ThemeShell({ designId }: {designId:string}){
     if (ev.type === 'call_incoming') {
       const fp = ev.from_fp
       if (fp && identity?.fingerprint && fp === identity.fingerprint) return
+      if (incomingCall?.call_id === ev.call_id) return
       // Não-amigo não toca a campainha: rejeita ANTES de notificar. O motor já
       // recusa o frame; isto cobre um cliente antigo/alterado que ainda toque.
       const emGrupoComum = conversations.some((c) => {
@@ -924,8 +926,8 @@ export default function ThemeShell({ designId }: {designId:string}){
         const mem = groupRosters[c.id]
         return !!mem && mem.some(([mfp]) => mfp === fp)
       })
-      if (!friendsAccepted.some((f) => f.fp === fp) && !emGrupoComum) {
-        try { void services.callReject(ev.call_id, fp, 'não é amigo') } catch {  }
+      if (services.kind !== 'native' && !friendsAccepted.some((f) => f.fp === fp) && !emGrupoComum) {
+        callManager.rejectIncoming(ev.call_id, fp, 'não é amigo')
         return
       }
       const known = peers.find((p) => p.fp === fp)?.nickname

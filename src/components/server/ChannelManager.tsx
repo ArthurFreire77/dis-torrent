@@ -57,8 +57,8 @@ export function ChannelEditor({
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   const erroNome = validateChannelName(nome, channels, channel?.id)
-  const categoriaNova = categoria.trim().toUpperCase()
-  const precisaCriar = categoriaNova.length > 0 && !categorias.includes(categoriaNova)
+  const categoriaNova = (categoria === '__nova__' ? novaCategoria : categoria).trim().toUpperCase()
+  const precisaCriar = categoria === '__nova__'
 
   async function salvar() {
     setTocou(true)
@@ -174,6 +174,7 @@ export function ChannelEditor({
         value={categoria}
         onChange={(v) => {
           if (v === '__nova__') {
+            setCategoria('__nova__')
             setNovaCategoria('NOVA CATEGORIA')
           } else {
             setCategoria(v)
@@ -363,66 +364,22 @@ export function ChannelList({
 
 export function CategoryManager({
   channels,
-  onCreate,
   onMoveChannels,
 }: {
   channels: ChannelMeta[]
-  onCreate: (nome: string) => void
   onMoveChannels: (canalId: string, categoria: string) => Promise<void>
 }) {
   const grupos = useMemo(() => groupByCategory(channels), [channels])
   const [selecionado, setSelecionado] = useState<string>(grupos[0]?.category ?? '')
-  const [novo, setNovo] = useState('')
-  const [erro, setErro] = useState<string | null>(null)
 
   const grupo = grupos.find((g) => g.category === selecionado)
-
-  function criar() {
-    const n = novo.trim().toUpperCase()
-    if (!n) {
-      setErro('Dê um nome à categoria.')
-      return
-    }
-    if (grupos.some((g) => g.category === n)) {
-      setErro('Já existe uma categoria com esse nome.')
-      return
-    }
-    onCreate(n)
-    setNovo('')
-    setErro(null)
-    setSelecionado(n)
-  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: ui.lg }}>
       <Notice tone="info" icon="info">
-        Categorias são só uma forma de organizar a barra lateral: elas agrupam canais
-        com o mesmo nome. Criar uma categoria não cria nenhum canal dentro dela.
+        Para criar uma categoria, abra um canal novo ou existente e escolha
+        “+ Criar nova categoria”. Aqui você organiza os canais sem criar conteúdo escondido.
       </Notice>
-
-      <div
-        style={{
-          display: 'flex',
-          gap: ui.sm,
-          alignItems: 'flex-end',
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ flex: '1 1 240px', minWidth: 0 }}>
-          <TextField
-            label="Nova categoria"
-            value={novo}
-            onChange={(v) => setNovo(v.toUpperCase())}
-            placeholder="ex.: PROJETOS"
-            maxLength={30}
-            error={erro}
-            ariaLabel="Nome da nova categoria"
-          />
-        </div>
-        <Button variant="success" icon="plus" onClick={criar} style={{ marginBottom: ui.lg }}>
-          Criar categoria
-        </Button>
-      </div>
 
       {grupos.length === 0 ? (
         <EmptyState

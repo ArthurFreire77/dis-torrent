@@ -139,7 +139,7 @@ const MobileMessage = memo(function MobileMessage(props: MobileMessageProps) {
     ...QUICK_REACTIONS.slice(0, 4).map((e) => ({ id: `react:${e}`, label: e })),
     { id: 'react-more', label: 'Mais reações', svg: Icons.smile },
     { id: 'reply', label: 'Responder', svg: Icons.send },
-    ...(mine ? [{ id: 'edit', label: 'Editar', svg: Icons.edit }] : []),
+    ...(mine && !isBot ? [{ id: 'edit', label: 'Editar', svg: Icons.edit }] : []),
     ...(mostrarRecibos ? [{ id: 'receipts', label: 'Quem visualizou', svg: Icons.eye }] : []),
     { id: 'copy', label: 'Copiar texto', svg: Icons.copy },
     { id: 'pin', label: meta?.pinned ? 'Desafixar' : 'Fixar mensagem', svg: Icons.pin },
@@ -162,6 +162,13 @@ const MobileMessage = memo(function MobileMessage(props: MobileMessageProps) {
       case 'report': onReport(); break
       case 'delete': onDelete(); break
     }
+  }
+
+  const cancelEdit = () => { setEditing(false); setDraft(body) }
+  const saveEdit = () => {
+    const value = draft.trim()
+    setEditing(false)
+    if (value && value !== body) onEdit(value)
   }
 
   return (
@@ -221,6 +228,10 @@ const MobileMessage = memo(function MobileMessage(props: MobileMessageProps) {
               ref={textareaRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') { e.preventDefault(); cancelEdit() }
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
+              }}
               rows={Math.min(8, Math.max(2, draft.split('\n').length))}
               aria-label="Editar mensagem"
               style={{
@@ -230,13 +241,9 @@ const MobileMessage = memo(function MobileMessage(props: MobileMessageProps) {
               }}
             />
             <div style={{ display: 'flex', gap: 8, marginTop: 6, justifyContent: 'flex-end' }}>
-              <button onClick={() => { setEditing(false); setDraft(body) }} style={{ background: 'transparent', color: T.muted, border: 'none', padding: '6px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>cancelar</button>
+              <button onClick={cancelEdit} style={{ background: 'transparent', color: T.muted, border: 'none', padding: '6px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>cancelar</button>
               <button
-                onClick={() => {
-                  const v = draft.trim()
-                  setEditing(false)
-                  if (v && v !== body) onEdit(v)
-                }}
+                onClick={saveEdit}
                 style={{ background: T.accent, color: '#fff', border: 'none', borderRadius: 6, padding: '7px 14px', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
               >salvar</button>
             </div>

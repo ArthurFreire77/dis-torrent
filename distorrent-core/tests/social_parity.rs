@@ -253,7 +253,8 @@ fn ban_temporario_expira_e_timeout_limpa() {
 fn slowmode_bloqueia_segunda_mensagem() {
     let s = Store::open_in_memory().unwrap();
     let a = fx("alice");
-    s.channel_cfg_set("ch1", 30, false, false).unwrap();
+    s.channel_cfg_set("ch1", 30, true, false).unwrap();
+    assert_eq!(s.channel_cfg("ch1").unwrap(), (30, true));
     assert_eq!(s.channel_cfg_slowmode("ch1").unwrap(), 30);
     assert_eq!(s.slowmode_gate("ch1", &a.fingerprint(), 30).unwrap(), 0);
     let wait = s.slowmode_gate("ch1", &a.fingerprint(), 30).unwrap();

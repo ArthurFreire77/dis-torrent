@@ -91,6 +91,29 @@ test('criar canal não duplica os existentes', async ({ page }) => {
   expect(dupsDepois, `duplicou ao criar: ${dupsDepois}`).toEqual([])
 })
 
+test('editor cria categoria nova sem gerar um canal geral escondido', async ({ page }) => {
+  await criarConta(page, 'Categoria')
+  await createServerViaWizard(page, 'ServidorCategoria', true)
+  const dialog = await abrirConfiguracoes(page)
+  await dialog.getByRole('button', { name: /Criar canal|Criar o primeiro canal/ }).first().click()
+  const modal = page.getByRole('dialog', { name: /Criar canal/ })
+  await modal.getByLabel('Nome do canal').fill('canal-de-projeto')
+  await modal.getByLabel('Categoria').selectOption('__nova__')
+  await expect(modal.getByLabel('Nome da nova categoria')).toBeVisible()
+  await modal.getByLabel('Nome da nova categoria').fill('PROJETOS')
+  await modal.getByRole('button', { name: 'Criar canal' }).click()
+  await expect(modal).toBeHidden({ timeout: 10000 })
+
+  const channels = await page.evaluate(async () => {
+    const mod = await import('/src/services/index.ts')
+    const services = (mod as any).services
+    const communities = await services.communitiesList()
+    return services.channelList(communities[0].id)
+  })
+  expect(channels.some((c: any) => c.name === 'canal-de-projeto' && c.category === 'PROJETOS')).toBe(true)
+  expect(channels.some((c: any) => c.name === 'geral' && c.category === 'PROJETOS')).toBe(false)
+})
+
 test('painel de bot não duplica canais ao abrir e salvar', async ({ page }) => {
   await criarConta(page, 'Dora')
   await createServerViaWizard(page, 'ServidorBotDup', true)

@@ -396,14 +396,6 @@ export default function ServerSettings(props: ServerSettingsProps) {
             {section === 'categorias' && (
               <CategoryManager
                 channels={channels}
-                onCreate={(nome) =>
-                  props.onChannelCreate({
-                    name: 'geral',
-                    topic: '',
-                    category: nome,
-                    kind: 'text',
-                  })
-                }
                 onMoveChannels={props.onChannelMove}
               />
             )}
@@ -516,6 +508,7 @@ export default function ServerSettings(props: ServerSettingsProps) {
 
       {}
       <ChannelEditor
+        key={`${channelModal ? 'open' : 'closed'}:${editChannel?.id ?? 'new'}`}
         open={channelModal}
         onClose={() => setChannelModal(false)}
         channels={channels}
@@ -532,6 +525,7 @@ export default function ServerSettings(props: ServerSettingsProps) {
       />
 
       <RoleEditor
+        key={`${roleModal ? 'open' : 'closed'}:${editRoleId ?? 'new'}`}
         open={roleModal}
         onClose={() => setRoleModal(false)}
         roles={props.roles}

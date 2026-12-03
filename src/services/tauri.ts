@@ -610,7 +610,7 @@ export const tauriServices: DisTorrentServices = {
   timeoutList: (communityId) => invoke<BanView[]>('timeout_list', { communityId }),
   channelCfgSet: (communityId, channelId, slowmodeSecs, nsfw) =>
     invoke<void>('channel_cfg_set', { communityId, channelId, slowmodeSecs, nsfw }),
-  channelCfgGet: (channelId) => invoke<number>('channel_cfg_get', { channelId }),
+  channelCfgGet: (channelId) => invoke<[number, boolean]>('channel_cfg_get', { channelId }),
 
   pollCreate: (communityId, channelId, question, options, multi, endsAt) =>
     invoke<PollView>('poll_create', { communityId, channelId, question, options, multi, endsAt }),

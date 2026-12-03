@@ -28,7 +28,7 @@ export function ModerationPanel({ communityId, members, isOwner, onClose, onToas
     if (!target) return
     try {
       if (kind === 'kick') {
-        await services.moderate(communityId, 'ban', target, reason || 'expulso')
+        await services.memberKick(communityId, target)
         onToast(`${target.slice(0, 8)} expulso`)
       } else if (kind === 'ban') {
         await services.ban(communityId, target, 0, reason)

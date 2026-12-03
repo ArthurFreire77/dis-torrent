@@ -47,6 +47,31 @@ test.describe('cabeçalho do mobile sem poluição', () => {
     await expect(sheet.getByRole('textbox', { name: 'Buscar mensagens' })).toBeVisible();
   });
 
+  test('painel de downloads cabe na viewport mobile', async ({ page }) => {
+    await boot(page);
+    await openConversation(page);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.getByLabel('Mais opções').click();
+    await page.getByText(/Downloads/).click();
+    const panel = page.getByRole('dialog', { name: 'Downloads' });
+    await expect(panel).toBeVisible();
+    const box = await panel.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+  });
+
+  test('comando com argumento executa em vez de virar mensagem literal', async ({ page }) => {
+    await boot(page);
+    await openConversation(page);
+    const composer = page.getByRole('textbox', { name: 'Mensagem' });
+    await composer.fill('/dado 20');
+    await composer.press('Enter');
+    await expect(page.getByText(/\(d20\)/)).toBeVisible({ timeout: 5000 });
+    await expect(composer).toHaveValue('');
+    await expect(page.getByText('/dado 20', { exact: true })).toHaveCount(0);
+  });
+
   test('barra superior não transborda em tela estreita (360px)', async ({ page }) => {
     await boot(page);
     await openConversation(page);

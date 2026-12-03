@@ -1873,7 +1873,10 @@ export const browserServices: DisTorrentServices = {
     all[channelId] = { slowmode: slowmodeSecs, nsfw }
     saveAll(CFG_BASE, all)
   },
-  channelCfgGet: async (channelId) => loadAll<{ slowmode: number; nsfw: boolean }>(CFG_BASE)[channelId]?.slowmode ?? 0,
+  channelCfgGet: async (channelId): Promise<[number, boolean]> => {
+    const cfg = loadAll<{ slowmode: number; nsfw: boolean }>(CFG_BASE)[channelId]
+    return [cfg?.slowmode ?? 0, cfg?.nsfw ?? false]
+  },
 
   pollCreate: async (communityId, channelId, question, options, multi, endsAt) => {
     const all = loadAll<PollView>(POLLS_BASE)

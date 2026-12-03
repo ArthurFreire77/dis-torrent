@@ -967,7 +967,7 @@ export interface DisTorrentServices {
   banList(communityId: string): Promise<BanView[]>
   timeoutList(communityId: string): Promise<BanView[]>
   channelCfgSet(communityId: string, channelId: string, slowmodeSecs: number, nsfw: boolean): Promise<void>
-  channelCfgGet(channelId: string): Promise<number>
+  channelCfgGet(channelId: string): Promise<[number, boolean]>
 
   pollCreate(communityId: string, channelId: string, question: string, options: string[], multi: boolean, endsAt: number): Promise<PollView>
   pollList(communityId: string, channelId: string): Promise<PollView[]>

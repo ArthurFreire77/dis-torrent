@@ -15,7 +15,7 @@ export function channelActionLabel(
 ): string {
   if (!isCallableChannel(kind)) return 'Abrir canal de texto'
   const nome = kind === 'video' ? 'chamada de vídeo' : 'chamada de voz'
-  if (inChannel) return `Sair da ${nome}`
+  if (inChannel) return `Abrir ${nome} em andamento`
   if (peers > 0) return `Entrar na ${nome} — ${peers} ${peers === 1 ? 'pessoa' : 'pessoas'}`
   return `Entrar na ${nome}`
 }

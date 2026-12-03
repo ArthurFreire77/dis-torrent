@@ -231,17 +231,21 @@ impl crate::storage::Store {
         Ok(rows.flatten().filter(|b| b.until_ms > now).collect())
     }
 
-    pub fn channel_cfg_slowmode(&self, channel_id: &str) -> Result<i64, String> {
+    pub fn channel_cfg(&self, channel_id: &str) -> Result<(i64, bool), String> {
         let conn = self.locked();
-        let v: Option<i64> = conn
+        let cfg: Option<(i64, bool)> = conn
             .query_row(
-                "SELECT slowmode_secs FROM channel_cfg WHERE channel_id=?1",
+                "SELECT slowmode_secs,nsfw FROM channel_cfg WHERE channel_id=?1",
                 params![channel_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        Ok(v.unwrap_or(0))
+        Ok(cfg.unwrap_or((0, false)))
+    }
+
+    pub fn channel_cfg_slowmode(&self, channel_id: &str) -> Result<i64, String> {
+        self.channel_cfg(channel_id).map(|cfg| cfg.0)
     }
 
     pub fn channel_cfg_set(

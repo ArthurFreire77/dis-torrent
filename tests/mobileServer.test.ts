@@ -59,13 +59,19 @@ test('ícone do canal segue o tipo', () => {
   assert.equal(channelIcon(undefined), 'hash')
 })
 
-test('rótulo diz entrar, sair e quantas pessoas estão na chamada', () => {
+test('rótulo diz entrar ou abrir a chamada atual, nunca oferece saída implícita', () => {
   assert.equal(channelActionLabel('voice', 0, false), 'Entrar na chamada de voz')
   assert.equal(channelActionLabel('video', 0, false), 'Entrar na chamada de vídeo')
   assert.equal(channelActionLabel('voice', 2, false), 'Entrar na chamada de voz — 2 pessoas')
   assert.equal(channelActionLabel('voice', 1, false), 'Entrar na chamada de voz — 1 pessoa')
-  assert.equal(channelActionLabel('voice', 3, true), 'Sair da chamada de voz')
+  assert.equal(channelActionLabel('voice', 3, true), 'Abrir chamada de voz em andamento')
   assert.equal(channelActionLabel('text', 5, false), 'Abrir canal de texto')
+})
+
+test('tocar no canal atual não chama o fluxo de sair da chamada', () => {
+  const painel = readFileSync('src/mobile/MobileServerPanel.tsx', 'utf8')
+  assert.doesNotMatch(painel, /onLeaveCall/)
+  assert.match(painel, /onJoinCall\(ch\.id\)/)
 })
 
 test('só o dono gerencia canais', () => {

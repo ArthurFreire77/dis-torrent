@@ -131,7 +131,7 @@ test('fixar, editar e apagar mensagem pelo menu de contexto', async ({ page }) =
   await page.getByRole('button', { name: 'Editar', exact: true }).click()
   const campo = linha.locator('textarea')
   await campo.fill('texto editado')
-  await linha.getByRole('button', { name: 'salvar' }).click()
+  await campo.press('Enter')
   await expect(page.locator('[data-mid]').first()).toContainText('texto editado')
   await expect(page.locator('[data-mid]').first().locator('text=(editado)')).toBeVisible()
 
