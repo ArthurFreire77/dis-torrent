@@ -86,10 +86,13 @@ test('a grade usa o stream local mesmo antes do primeiro quadro', () => {
 
 test('a fase sai de "Discando…" com answer/offer, sem depender de call_accepted', () => {
   const resposta = manager.slice(manager.indexOf('private async handleAnswer'))
-  assert.match(
+  const aplicou = resposta.indexOf('await pc.setRemoteDescription')
+  const entrou = resposta.indexOf('this.markJoined')
+  assert.ok(aplicou > 0 && entrou > aplicou, 'answer só vira par vivo depois de ser aplicada')
+  assert.doesNotMatch(
     resposta.slice(0, 1800),
     /st\.phase === 'outgoing'\) this\.applyPhase\('signal'\)/,
-    'answer aplicada é prova de que atenderam',
+    'handleAnswer não promove antes de markJoined',
   )
   const junto = manager.slice(manager.indexOf('private markJoined'))
   assert.match(

@@ -93,32 +93,39 @@ function TestVideoButton({ onError }: { onError?: (msg: string) => void }) {
   const [testing, setTesting] = useState(false)
   const [stream, setStream] = useState<MediaStream | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const generation = useRef(0)
 
   const startTest = async () => {
+    const md = (navigator as any)?.mediaDevices
+    if (!md?.getUserMedia) {
+      onError?.('getUserMedia não disponível neste aparelho')
+      return
+    }
+    const request = ++generation.current
     setTesting(true)
     try {
-      const md = (navigator as any)?.mediaDevices
-      if (!md?.getUserMedia) {
-        onError?.('getUserMedia não disponível neste aparelho')
+      const s = await md.getUserMedia({ video: true, audio: false })
+      if (request !== generation.current) {
+        s.getTracks().forEach((t: MediaStreamTrack) => t.stop())
         return
       }
-      const s = await md.getUserMedia({ video: true, audio: false })
       setStream(s)
-      if (videoRef.current) {
-        videoRef.current.srcObject = s
-      }
+      if (videoRef.current) videoRef.current.srcObject = s
     } catch (e) {
+      if (request !== generation.current) return
       onError?.(`falha ao acessar câmera: ${(e as Error)?.message ?? e}`)
       setTesting(false)
     }
   }
 
   const stopTest = () => {
+    generation.current += 1
     stream?.getTracks().forEach((t) => t.stop())
     setStream(null)
     setTesting(false)
   }
 
+  useEffect(() => () => { generation.current += 1 }, [])
   useEffect(() => {
     return () => {
       stream?.getTracks().forEach((t) => t.stop())

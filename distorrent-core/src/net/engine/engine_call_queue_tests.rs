@@ -50,6 +50,45 @@ fn invite_reenviado_nao_reacende_o_ring() {
     );
 }
 
+#[tokio::test]
+async fn invite_repetido_reemite_incoming_ate_o_aceite() {
+    let (e, _d) = mk("ring-event-retry");
+    let me = e.identity.fingerprint.clone();
+    let peer = "peer-a";
+    let invite = SecureFrame::CallInvite {
+        call_id: "call-lost-event".into(),
+        kind: "voice".into(),
+        target_fp: me.clone(),
+        group: false,
+    };
+    f_calls::handle_calls(&e, peer, "", "", invite.clone())
+        .await
+        .unwrap();
+
+    let mut events = e.subscribe();
+    f_calls::handle_calls(&e, peer, "", "", invite.clone())
+        .await
+        .unwrap();
+    let event = timeout(Duration::from_secs(1), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        event,
+        EngineEvent::CallIncoming { call_id, from_fp, .. }
+            if call_id == "call-lost-event" && from_fp == peer
+    ));
+
+    e.store.join_call("call-lost-event", &me).unwrap();
+    f_calls::handle_calls(&e, peer, "", "", invite)
+        .await
+        .unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+}
+
 #[test]
 fn call_frame_enfileirado_sobrevive_sem_link() {
     let (e, _d) = mk("call-queue-offline");
@@ -169,4 +208,174 @@ fn par_offer_answer_e_intocavel() {
     assert!(q.iter().any(NetworkEngine::is_offer_frame));
     assert!(q.iter().any(NetworkEngine::is_answer_frame));
     assert!(!q.iter().any(is_ice));
+}
+
+fn par_com_tunel() -> (
+    Arc<NetworkEngine>,
+    Arc<NetworkEngine>,
+    tempfile::TempDir,
+    tempfile::TempDir,
+) {
+    let (a, da) = mk("tunnel-call-a");
+    let (b, db) = mk("tunnel-call-b");
+    let fp_a = a.identity.fingerprint.clone();
+    let fp_b = b.identity.fingerprint.clone();
+    let key = [19u8; 32];
+    a.tunnel_sessions
+        .lock()
+        .unwrap()
+        .insert(fp_b.clone(), TunnelSession::new(fp_b, key));
+    b.tunnel_sessions
+        .lock()
+        .unwrap()
+        .insert(fp_a.clone(), TunnelSession::new(fp_a, key));
+    (a, b, da, db)
+}
+
+fn instala_link_relay(
+    engine: &Arc<NetworkEngine>,
+    peer_fp: &str,
+    tx: mpsc::UnboundedSender<(u8, SecureFrame)>,
+) {
+    let agora = crate::identity::now_ms();
+    engine.links.lock().unwrap().insert(
+        peer_fp.to_string(),
+        Arc::new(PeerLink {
+            state: StdMutex::new(PeerLinkState::Online),
+            tx: Some(tx),
+            drop_notify: Notify::new(),
+            via_relay: true,
+            initiator: true,
+            since_ms: std::sync::atomic::AtomicI64::new(0),
+        }),
+    );
+    engine.diag_update(peer_fp, |d| {
+        d.last_rx_ms = agora;
+        d.last_relay_ok_ms = agora;
+    });
+}
+
+fn frames_sinalizacao() -> Vec<SecureFrame> {
+    vec![
+        SecureFrame::CallRinging {
+            call_id: "call-tunnel".into(),
+        },
+        SecureFrame::CallOffer {
+            call_id: "call-tunnel".into(),
+            sdp: "offer-tunnel".into(),
+        },
+        SecureFrame::CallAnswer {
+            call_id: "call-tunnel".into(),
+            sdp: "answer-tunnel".into(),
+        },
+        SecureFrame::CallIce {
+            call_id: "call-tunnel".into(),
+            candidate: "candidate-tunnel".into(),
+            mid: "0".into(),
+        },
+    ]
+}
+
+fn abre_frame_do_tunel(
+    receptor: &Arc<NetworkEngine>,
+    remetente_fp: &str,
+    frame: SecureFrame,
+) -> SecureFrame {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    let SecureFrame::TunnelData { nonce, ct_b64 } = frame else {
+        panic!("o fio deveria conter TunnelData")
+    };
+    let ct = B64.decode(ct_b64).unwrap();
+    let pt = receptor
+        .tunnel_sessions
+        .lock()
+        .unwrap()
+        .get(remetente_fp)
+        .unwrap()
+        .open(remetente_fp, &receptor.identity.fingerprint, nonce, &ct)
+        .unwrap();
+    let TunMsg::Full(payload) = decode_envelope(&pt) else {
+        panic!("o frame pequeno não deveria fragmentar")
+    };
+    serde_json::from_slice(&payload).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tunel_preserva_prioridade_e_ordem_da_sinalizacao() {
+    let (a, b, _da, _db) = par_com_tunel();
+    let fp_a = a.identity.fingerprint.clone();
+    let fp_b = b.identity.fingerprint.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    instala_link_relay(&a, &fp_b, tx);
+    let commands = a.cmd_rx.lock().unwrap().take().unwrap();
+    let esperados = frames_sinalizacao();
+    for frame in &esperados {
+        a.call_signal(&fp_b, frame.clone()).unwrap();
+    }
+    let task = tokio::spawn(dial::command_loop(a.clone(), commands));
+    let mut recebidos = Vec::new();
+    for esperado in &esperados {
+        let (classe, wire) = timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            classe,
+            frame_class(esperado),
+            "encapsular não pode rebaixar a prioridade de {esperado:?}"
+        );
+        recebidos.push(abre_frame_do_tunel(&b, &fp_a, wire));
+    }
+    task.abort();
+    assert_eq!(format!("{recebidos:?}"), format!("{esperados:?}"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tunel_com_link_caido_entrega_sinalizacao_na_nova_sessao() {
+    let (a, b, _da, _db) = par_com_tunel();
+    let fp_a = a.identity.fingerprint.clone();
+    let fp_b = b.identity.fingerprint.clone();
+    let (tx, rx) = mpsc::unbounded_channel();
+    drop(rx);
+    instala_link_relay(&a, &fp_b, tx);
+    let commands = a.cmd_rx.lock().unwrap().take().unwrap();
+    let esperados = frames_sinalizacao();
+    for frame in &esperados {
+        a.call_signal(&fp_b, frame.clone()).unwrap();
+    }
+    let task = tokio::spawn(dial::command_loop(a.clone(), commands));
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let len = a
+                .pending_calls
+                .lock()
+                .unwrap()
+                .get(&fp_b)
+                .map(Vec::len)
+                .unwrap_or(0);
+            if len == esperados.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("ringing, offer, answer e ICE precisam sobreviver à queda do link");
+    let pendentes = a.pending_calls.lock().unwrap().get(&fp_b).cloned().unwrap();
+    assert_eq!(format!("{pendentes:?}"), format!("{esperados:?}"));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    instala_link_relay(&a, &fp_b, tx);
+    a.flush_pending_calls(&fp_b);
+    let mut recebidos = Vec::new();
+    for esperado in &esperados {
+        let (classe, wire) = timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(classe, frame_class(esperado));
+        recebidos.push(abre_frame_do_tunel(&b, &fp_a, wire));
+    }
+    task.abort();
+    assert_eq!(format!("{recebidos:?}"), format!("{esperados:?}"));
 }

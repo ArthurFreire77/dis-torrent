@@ -10,6 +10,7 @@ impl NetworkEngine {
             frame,
             SecureFrame::CallInvite { .. }
                 | SecureFrame::CallAccept { .. }
+                | SecureFrame::CallRinging { .. }
                 | SecureFrame::CallReject { .. }
                 | SecureFrame::CallEnd { .. }
                 | SecureFrame::CallOffer { .. }

@@ -115,4 +115,39 @@ test.describe('layout da chamada em vários tamanhos', () => {
       expect(m.menorLargura, `${m.largura}x${m.altura}: botão esmagado`).toBeGreaterThanOrEqual(28)
     }
   })
+
+  test('teste de câmera não trava sem API nem reabre depois de cancelado', async ({ page }) => {
+    const ok = await canalDeVoz(page, 'ServidorCameraSettings')
+    test.skip(!ok, 'não foi possível abrir um canal de voz (ambiente sem canal)')
+    await page.getByRole('button', { name: 'Mais opções da chamada' }).click()
+    await page.getByRole('menuitem', { name: /Configurações \(mic, câmera/ }).click()
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined })
+    })
+    await page.getByRole('button', { name: 'Testar câmera' }).click()
+    await expect(page.getByText(/getUserMedia não disponível/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Testar câmera' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Parar teste' })).toHaveCount(0)
+
+    await page.evaluate(() => {
+      const w = window as any
+      w.__cameraStops = 0
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: {
+          getUserMedia: () => new Promise((resolve) => {
+            w.__resolveCamera = () => resolve({
+              getTracks: () => [{ stop: () => { w.__cameraStops += 1 } }],
+            })
+          }),
+        },
+      })
+    })
+    await page.getByRole('button', { name: 'Testar câmera' }).click()
+    await page.getByRole('button', { name: 'Parar teste' }).click()
+    await page.evaluate(() => (window as any).__resolveCamera())
+    await expect.poll(() => page.evaluate(() => (window as any).__cameraStops)).toBe(1)
+    await expect(page.getByRole('button', { name: 'Testar câmera' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Parar teste' })).toHaveCount(0)
+  })
 })

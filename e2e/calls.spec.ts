@@ -24,7 +24,7 @@ async function befriendLive(a: Page, b: Page) {
   await b.getByRole('button', { name: 'Pendentes' }).click();
   await expect(b.getByText('Solicitação de amizade recebida')).toBeVisible({ timeout: 15000 });
   await b.getByRole('button', { name: 'Aceitar' }).first().click();
-  await a.getByRole('button', { name: 'Todos' }).click();
+  await a.locator('button.tab-btn', { hasText: /^Todos$/ }).click();
   await expect(a.getByText(fpB.slice(0, 12)).first()).toBeVisible({ timeout: 15000 });
   await expect(a.locator('.friend-row', { hasText: fpB.slice(0, 12) }).first()).toBeVisible({ timeout: 15000 });
   return { fpA, fpB };
@@ -103,7 +103,7 @@ test('chamada de voz mantém conversa visível no painel lateral sem crash (ou m
   await ctx.close();
 });
 
-test('sem WebRTC: clique mostra diagnóstico detalhado honesto (sem crash)', async ({ browser }) => {
+test('sem WebRTC: botão desabilitado mostra diagnóstico detalhado honesto (sem crash)', async ({ browser }) => {
   const ctx = await browser.newContext();
   await ctx.addInitScript(() => {
     try {
@@ -134,11 +134,8 @@ test('sem WebRTC: clique mostra diagnóstico detalhado honesto (sem crash)', asy
   expect(String(titleAttr ?? '')).toContain(HONEST);
   expect(String(titleAttr ?? '').toLowerCase()).toContain('atualize o webview');
 
-  await voiceHonest.click({ force: true }).catch(() => {});
-  await a.waitForTimeout(500);
+  await expect(voiceHonest).toBeDisabled();
   assertNoWebRTCrash([...errsA, ...errsB]);
-  const bodyText = await a.locator('body').innerText().catch(() => '');
-  expect(bodyText).toContain(HONEST);
 
   await ctx.close();
 });

@@ -36,7 +36,7 @@ async function befriend(a: Page, b: Page) {
   await b.getByRole('button', { name: 'Pendentes' }).click();
   await expect(b.getByText('Solicitação de amizade recebida')).toBeVisible({ timeout: 15000 });
   await b.getByRole('button', { name: 'Aceitar' }).first().click();
-  await a.getByRole('button', { name: 'Todos' }).click();
+  await a.locator('button.tab-btn', { hasText: /^Todos$/ }).click();
   await expect(a.locator('.friend-row', { hasText: fpB.slice(0, 12) }).first()).toBeVisible({ timeout: 15000 });
 }
 
@@ -63,7 +63,7 @@ async function dial(a: Page, name: string) {
   const inDm = await a.getByPlaceholder(/Conversar com/).isVisible().catch(() => false)
   if (!inDm) {
     await a.getByRole('button', { name: 'Amigos' }).first().click();
-    const todos = a.getByRole('button', { name: 'Todos' });
+    const todos = a.locator('button.tab-btn', { hasText: /^Todos$/ });
     await expect(todos).toBeVisible({ timeout: 8000 });
     await todos.click();
     const row = a.locator('.friend-row', { hasText: name }).first();

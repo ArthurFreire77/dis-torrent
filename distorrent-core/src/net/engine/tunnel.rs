@@ -273,6 +273,15 @@ impl NetworkEngine {
             Ok(v) if v.len() <= TUN_FRAME_MAX => v,
             _ => return false,
         };
+        // Sinal no túnel mantém sua classe e pode voltar à fila se o escritor caiu.
+        let call_tx = if Self::is_call_frame(frame) {
+            let Some(tx) = self.link_tx(peer_fp) else {
+                return false;
+            };
+            Some((tx, frame_class(frame)))
+        } else {
+            None
+        };
         static FRAG_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let (nonce_list, sealed) = {
             let map = self
@@ -307,16 +316,26 @@ impl NetworkEngine {
             }
         };
         use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-        for (n, ct) in nonce_list.into_iter().zip(sealed.into_iter()) {
-            self.cmd_tx
-                .send(EngineCmd::SendToPeer(
-                    peer_fp.to_string(),
-                    SecureFrame::TunnelData {
-                        nonce: n,
-                        ct_b64: B64.encode(&ct),
-                    },
-                ))
-                .ok();
+        let wire_frames =
+            nonce_list
+                .into_iter()
+                .zip(sealed)
+                .map(|(nonce, ct)| SecureFrame::TunnelData {
+                    nonce,
+                    ct_b64: B64.encode(&ct),
+                });
+        if let Some((tx, class)) = call_tx {
+            for wire in wire_frames {
+                if tx.send((class, wire)).is_err() {
+                    return false;
+                }
+            }
+        } else {
+            for wire in wire_frames {
+                self.cmd_tx
+                    .send(EngineCmd::SendToPeer(peer_fp.to_string(), wire))
+                    .ok();
+            }
         }
         self.diag_update(peer_fp, |d| {
             d.tunnel_tx_frames = d.tunnel_tx_frames.saturating_add(1);

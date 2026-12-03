@@ -2,6 +2,43 @@
 
 use super::*;
 
+fn outbox_frame(engine: &NetworkEngine, msg_id: &str) -> Option<SecureFrame> {
+    let m = match engine.store.message_by_id(msg_id).ok().flatten() {
+        Some(message) => message,
+        None => {
+            let _ = engine.store.dequeue_outbox(msg_id);
+            return None;
+        }
+    };
+    let env = MessageEnvelope {
+        id: m.id.clone(),
+        conv_id: m.conv_id.clone(),
+        author_fp: m.author_fp.clone(),
+        body: m.body.clone(),
+        ts: m.ts,
+        sig: m.sig.clone(),
+    };
+    if engine.store.outbox_kind(&m.id) == "channel" {
+        let community = engine
+            .store
+            .channel_community(&m.conv_id)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if community.is_empty() {
+            let _ = engine.store.dequeue_outbox(msg_id);
+            return None;
+        }
+        return Some(SecureFrame::ChannelMsg {
+            community_id: community,
+            channel_id: m.conv_id.clone(),
+            env,
+            bot_id: String::new(),
+        });
+    }
+    Some(SecureFrame::Msg(env))
+}
+
 pub(super) async fn command_loop(
     engine: Arc<NetworkEngine>,
     mut rx: mpsc::UnboundedReceiver<EngineCmd>,
@@ -165,44 +202,17 @@ pub(super) async fn command_loop(
                 }
                 let pending = engine.store.pending_outbox(&fp).unwrap_or_default();
                 for msg_id in pending {
-                    let Some(m) = engine.store.message_by_id(&msg_id).ok().flatten() else {
+                    let Some(frame) = outbox_frame(&engine, &msg_id) else {
                         continue;
-                    };
-                    let env = MessageEnvelope {
-                        id: m.id.clone(),
-                        conv_id: m.conv_id.clone(),
-                        author_fp: m.author_fp.clone(),
-                        body: m.body.clone(),
-                        ts: m.ts,
-                        sig: m.sig.clone(),
-                    };
-                    let frame = if engine.store.outbox_kind(&m.id) == "channel" {
-                        let community = engine
-                            .store
-                            .channel_community(&m.conv_id)
-                            .ok()
-                            .flatten()
-                            .unwrap_or_default();
-                        if community.is_empty() {
-                            continue;
-                        }
-                        SecureFrame::ChannelMsg {
-                            community_id: community,
-                            channel_id: m.conv_id.clone(),
-                            env,
-                            bot_id: String::new(),
-                        }
-                    } else {
-                        SecureFrame::Msg(env)
                     };
                     engine
                         .cmd_tx
                         .send(EngineCmd::SendToPeer(fp.clone(), frame))
                         .ok();
-                    engine.store.bump_outbox(&m.id).ok();
-                    engine.store.set_message_status(&m.id, "sending").ok();
+                    engine.store.bump_outbox(&msg_id).ok();
+                    engine.store.set_message_status(&msg_id, "sending").ok();
                     let _ = engine.events.send(EngineEvent::MessageStatus {
-                        msg_id: m.id,
+                        msg_id,
                         status: "sending".into(),
                     });
                 }
@@ -212,3 +222,7 @@ pub(super) async fn command_loop(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dial_outbox_tests.rs"]
+mod dial_outbox_tests;

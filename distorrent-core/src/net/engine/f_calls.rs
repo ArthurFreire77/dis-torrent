@@ -24,7 +24,11 @@ pub(super) async fn handle_calls(
                     "CallInvite endereçado a outro peer".into(),
                 ));
             }
-            if engine.ring_is_new(&call_id, peer_fp) {
+            let ring_novo = engine.ring_is_new(&call_id, peer_fp);
+            let ja_aceitei = engine
+                .store
+                .is_in_call(&call_id, &engine.identity.fingerprint);
+            if ring_novo || !ja_aceitei {
                 let _ = engine.events.send(EngineEvent::CallIncoming {
                     call_id: call_id.clone(),
                     from_fp: peer_fp.into(),

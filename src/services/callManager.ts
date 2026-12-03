@@ -626,6 +626,7 @@ export class CallManager {
   private pendingOffers = new Map<string, { callId: string; sdp: string }>()
   /** `call_accepted` que chegou antes do state (one-shot no fio). */
   private pendingAccepts = new Map<string, number>()
+  private pendingRingings = new Map<string, number>()
   private pendingVoiceJoins = new Map<string, Set<string>>()
   private acceptedCalls = new Set<string>()
   private lastRemoteOffer = new Map<string, string>()
@@ -781,7 +782,6 @@ export class CallManager {
         this.handleOffer(ev.from_fp, ev.call_id, ev.sdp)
       }
       if (ev.type === 'call_answer' && fpOk) {
-        try { if (this.state && (ev as any).call_id === this.state.callId) this.promoteOnSignal(String((ev as any).call_id ?? '')) } catch {  }
         this.handleAnswer(ev.from_fp, ev.call_id, ev.sdp)
       }
       if (ev.type === 'call_ice' && fpOk) {
@@ -836,7 +836,7 @@ export class CallManager {
         if (this.state && this.state.callId === ev.call_id) {
           this.state.ringing = true
           this.onUpdate({ ...this.state })
-        }
+        } else this.pendingRingings.set(String(ev.call_id ?? ''), Date.now())
       }
       if (ev.type === 'call_rejected') {
         if (this.state && this.state.callId === ev.call_id) {
@@ -1558,6 +1558,7 @@ export class CallManager {
         invited: convidados.map(fp => ({ fp, nickname: fp.slice(0, 6) })),
         nativeMedia: true,
       } as unknown as CallState
+      this.state.ringing = this.pendingRingings.delete(callId)
       this.startNativeVoiceMonitor(callId)
       this.publishRoom()
       this.startMeshRepair(this.state.callId)
@@ -1573,7 +1574,7 @@ export class CallManager {
       kind,
       convId,
       phase: 'outgoing',
-      ringing: false,
+      ringing: this.pendingRingings.delete(callId),
       muted: false,
       deafened: false,
       cameraOn: false,
@@ -2081,7 +2082,7 @@ export class CallManager {
           const cur = this.state
           if (!cur || !this.relayActive) return
           if (cur.phase === 'connected' || cur.phase === 'ended' || cur.phase === 'failed') return
-          this.markRelayAudioLive()
+          this.onCallNotice?.('relay ativo — aguardando áudio remoto do outro participante')
         } catch {  }
       }, CallManager.RELAY_CONNECT_GRACE_MS)
     } catch {  }
@@ -2214,7 +2215,6 @@ export class CallManager {
             } catch {  }
             if (targets.size === 0) return
             for (const fp of targets) this.sendRelayPayload(fp, callId, payload)
-            this.markRelayAudioLive()
           } catch {  }
         }).catch(() => {})
       } catch {  }
@@ -2865,6 +2865,7 @@ export class CallManager {
       this.localIce.clear()
       this.pendingOffers.clear()
       this.pendingAnswers.clear()
+      this.pendingRingings.clear()
       this.pendingVoiceJoins.clear()
       this.acceptedCalls.clear()
       this.lastRemoteOffer.clear()
@@ -2955,6 +2956,7 @@ export class CallManager {
       this.localIce.clear()
       this.pendingOffers.clear()
       this.pendingAnswers.clear()
+      this.pendingRingings.clear()
       this.pendingVoiceJoins.clear()
       this.acceptedCalls.clear()
       this.lastRemoteOffer.clear()
@@ -4896,7 +4898,6 @@ export class CallManager {
     }
     const ans = parseWireSdp(sdpStr, 'answer')
     if (!ans) return
-    this.markJoined(fromFp)
     try {
       if (pc.signalingState !== 'have-local-offer') {
         if (pc.signalingState !== 'stable') this.marcarRenegociacaoPendente(fromFp)
@@ -4904,13 +4905,11 @@ export class CallManager {
       }
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fromFp) !== pc) return
+      this.markJoined(fromFp)
       await this.flushPendingIce(fromFp, pc, callId)
-      // Answer aplicada: o outro lado atendeu, mesmo sem `call_accepted`.
-      const st = this.state
-      if (st && st.callId === callId && st.phase === 'outgoing') this.applyPhase('signal')
     } catch (e) {
       console.warn(`[call] falha ao aplicar answer de ${fromFp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
-      this.marcarRenegociacaoPendente(fromFp)
+      this.marcarRenegociacaoPendente(fromFp, 'resend')
     }
   }
 
@@ -4927,10 +4926,12 @@ export class CallManager {
     try {
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fp) !== pc) return
+      this.markJoined(fp)
       await this.flushPendingIce(fp, pc, callId)
-      const st = this.state
-      if (st && st.callId === callId && st.phase === 'outgoing') this.applyPhase('signal')
-    } catch {  }
+    } catch (e) {
+      console.warn(`[call] falha ao aplicar answer retida de ${fp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
+      this.marcarRenegociacaoPendente(fp, 'resend')
+    }
   }
 
   private async handleIce(fromFp: string, callId: string, candidateStr: string, mid: string) {
@@ -5207,6 +5208,7 @@ export class CallManager {
     this.localIce.clear()
     this.pendingOffers.clear()
     this.pendingAnswers.clear()
+    this.pendingRingings.clear()
     this.pendingVoiceJoins.clear()
     this.offerQueue.clear()
     this.acceptedCalls.clear()

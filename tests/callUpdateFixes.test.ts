@@ -6,6 +6,8 @@ const manager = readFileSync('src/services/callManager.ts', 'utf8')
 const fCalls = readFileSync('distorrent-core/src/net/engine/f_calls.rs', 'utf8')
 const updaterChecks = readFileSync('src-tauri/src/updater_checks.rs', 'utf8')
 const updaterDownload = readFileSync('src-tauri/src/updater_download.rs', 'utf8')
+const desktopShell = readFileSync('src/designs/ThemeShell.tsx', 'utf8')
+const mobileShell = readFileSync('src/mobile/MobileShell.tsx', 'utf8')
 
 function blocoDe(nome: string, tamanho = 1600): string {
   const i = manager.indexOf(nome)
@@ -39,6 +41,14 @@ test('o core reenvia CallAccept quando o invite repete', () => {
   assert.match(invite, /is_in_call\(&call_id, &engine\.identity\.fingerprint\)/, 'só reenvia se eu já aceitei')
   assert.match(invite, /SecureFrame::CallAccept/, 'o accept é reenviado de forma idempotente')
   assert.match(invite, /get_call_host/, 'não reenvia para quem é o host da chamada')
+})
+
+test('convite nativo não é rejeitado pela lista de amigos ainda hidratando', () => {
+  for (const shell of [desktopShell, mobileShell]) {
+    assert.match(shell, /services\.kind !== 'native' && !friendsAccepted\.some/)
+    assert.match(shell, /callManager\.rejectIncoming\(ev\.call_id, fp, 'não é amigo'\)/)
+    assert.match(shell, /incomingCall\?\.call_id === ev\.call_id/, 'retry do convite não reinicia modal/som')
+  }
 })
 
 test('a checagem do update preserva o instalador já baixado', () => {
