@@ -33,7 +33,10 @@ $env:ANDROID_HOME = "C:\Users\lucas\AppData\Local\Android\Sdk"
 $env:NDK_HOME = "$env:ANDROID_HOME\ndk\27.0.12077973"
 $env:JAVA_HOME = "C:\Users\lucas\jdk-17.0.13+11"
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:NDK_HOME\toolchains\llvm\prebuilt\windows-x86_64\bin;$env:ANDROID_HOME\platform-tools;$env:JAVA_HOME\bin;C:\Users\lucas\npm-wrapper;$env:TEMP\node24\node-v24.22.1-win-x64;$env:PATH"
-$npm = Join-Path $env:TEMP 'node24\node-v24.22.1-win-x64\npm.cmd'
+# O Node portatil pode nao existir mais; usa o npm do PATH e mantem o antigo como fallback.
+$npm = (Get-Command npm.cmd -ErrorAction SilentlyContinue).Source
+if (-not $npm) { $npm = Join-Path $env:TEMP 'node24\node-v24.22.1-win-x64\npm.cmd' }
+if (-not (Test-Path $npm)) { throw 'npm.cmd nao encontrado no PATH' }
 
 function Passo($n) { Write-Host ""; Write-Host "==> $n" -ForegroundColor Cyan }
 
