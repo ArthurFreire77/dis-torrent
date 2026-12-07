@@ -854,7 +854,7 @@ export default function MobileShell() {
     }
     if (ev.type === 'call_ended') {
       const mine = activeCall?.callId === ev.call_id || incomingCall?.call_id === ev.call_id
-      if (mine) { setActiveCall(null); setIncomingCall(null); sfxRingStop(); sfxCallEnd() }
+      if (mine) { setIncomingCall(null); sfxRingStop(); sfxCallEnd() }
       endCallNotice(ev.call_id)
     }
     if (ev.type === 'file_announce') {

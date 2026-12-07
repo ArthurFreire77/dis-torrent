@@ -945,7 +945,7 @@ export default function ThemeShell({ designId }: {designId:string}){
     }
     if (ev.type === 'call_ended') {
       const mine = activeCall?.callId === ev.call_id || incomingCall?.call_id === ev.call_id
-      if (mine) { setActiveCall(null); setIncomingCall(null); sfxRingStop(); sfxCallEnd() }
+      if (mine) { setIncomingCall(null); sfxRingStop(); sfxCallEnd() }
       endCallNotice(ev.call_id)
     }
     if (ev.type === 'voice_joined' || ev.type === 'voice_left' || ev.type === 'voice_state_changed') {

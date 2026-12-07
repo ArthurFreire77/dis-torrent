@@ -199,15 +199,15 @@ export type EngineEvent =
   | { type: 'role_created'; community_id: string; role_id: string }
   | { type: 'role_deleted'; community_id: string; role_id: string }
   | { type: 'bot_created'; community_id: string; bot_id: string }
-  | { type: 'call_incoming'; call_id: string; from_fp: string; kind: string }
-  | { type: 'call_accepted'; call_id: string; from_fp: string }
+  | { type: 'call_incoming'; call_id: string; from_fp: string; kind: string; target_fp?: string }
+  | { type: 'call_accepted'; call_id: string; from_fp: string; target_fp?: string }
   | { type: 'call_ringing'; call_id: string; from_fp: string }
-  | { type: 'call_rejected'; call_id: string; from_fp: string; reason: string }
+  | { type: 'call_rejected'; call_id: string; from_fp: string; reason: string; target_fp?: string }
   | { type: 'call_ended'; call_id: string; from_fp: string }
-  | { type: 'call_offer'; call_id: string; from_fp: string; sdp: string }
-  | { type: 'call_answer'; call_id: string; from_fp: string; sdp: string }
-  | { type: 'call_ice'; call_id: string; from_fp: string; candidate: string; mid: string }
-  | { type: 'call_participant_added'; call_id: string; fp: string; kind?: string }
+  | { type: 'call_offer'; call_id: string; from_fp: string; sdp: string; target_fp?: string }
+  | { type: 'call_answer'; call_id: string; from_fp: string; sdp: string; target_fp?: string }
+  | { type: 'call_ice'; call_id: string; from_fp: string; candidate: string; mid: string; target_fp?: string }
+  | { type: 'call_participant_added'; call_id: string; fp: string; kind?: string; target_fp?: string }
   | { type: 'nat_endpoint'; addr: string; source: string }
   | { type: 'voice_joined'; community_id: string; channel_id: string; fp: string }
   | { type: 'voice_left'; community_id: string; channel_id: string; fp: string }
@@ -216,7 +216,7 @@ export type EngineEvent =
   | { type: 'file_announce'; file_id: string; name: string; size: number; chunks: number; hash: string; from_fp: string; chunk_hashes?: string[] }
   | { type: 'file_chunk_request'; file_id: string; index: number; from_fp: string }
   | { type: 'file_chunk_data'; file_id: string; index: number; data_b64: string; from_fp: string }
-  | { type: 'screen_share_offer'; call_id: string; from_fp: string; sdp: string }
+  | { type: 'screen_share_offer'; call_id: string; from_fp: string; sdp: string; target_fp?: string }
   | { type: 'typing'; conv_id: string; fp: string; nickname: string }
   | { type: 'reaction_changed'; msg_id: string; conv_id: string; emoji: string; add: boolean; reactor_fp: string }
   | { type: 'message_edited'; msg_id: string; conv_id: string; body: string }
@@ -802,7 +802,7 @@ export interface DisTorrentServices {
   callRoomsList(): Promise<any[]>
 
   callInvite(targetFp: string, kind: string, group?: boolean): Promise<string>
-  callRingRetry(callId: string, targetFp: string, kind: string): Promise<void>
+  callRingRetry(callId: string, targetFp: string, kind: string, group?: boolean): Promise<void>
   callAccept(callId: string, fromFp: string): Promise<void>
   callReject(callId: string, fromFp: string, reason: string): Promise<void>
   callEnd(callId: string): Promise<void>

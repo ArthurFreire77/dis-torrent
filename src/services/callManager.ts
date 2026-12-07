@@ -5,7 +5,7 @@ import { setCallVideoSending } from './callMedia'
 import { addVoiceParticipant, removeVoiceParticipant, setParticipantNickname, updateVoiceParticipantState, type CallParticipantView } from './callParticipants'
 import { isCollectiveRoom, leaveOutcome } from './callRoomRules'
 import { shouldInitiatePair } from './callRepair'
-import { shouldFallbackToRelay, shouldDropRelayAfterIceRecovered } from './callRelayFallback'
+import { callEventTargetsMe } from './callSignalRouting'
 import { mergeRemoteStream, type RemoteStreamLike, type RemoteTrackLike } from './callRemoteTracks'
 import { type CallEvent, type CallPhase, nextCallPhase, isCallPhaseActive } from './callPhases'
 import type { VoiceMediaStats } from './models'
@@ -153,7 +153,7 @@ export { AUDIO_CONSTRAINTS } from './callMediaGate'
 export { applyOfferInStable } from './callSdpTuning'
 import { applyOfferInStable } from './callSdpTuning'
 import { AUDIO_CONSTRAINTS } from './callMediaGate'
-import { newPeerConnection, createTunedOffer, createTunedAnswer } from './callPeer'
+import { newPeerConnection, createTunedAnswer } from './callPeer'
 import { soundboard } from './soundboard'
 import type { SoundMeta } from './soundboardRules'
 
@@ -659,7 +659,7 @@ export class CallManager {
   private micRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   private micRecoveryAttempts = 0
   private roomTimer: ReturnType<typeof setInterval> | null = null
-  private ringRetry: { callId: string; kind: CallKind; targets: string[] } | null = null
+  private ringRetry: { callId: string; kind: CallKind; targets: string[]; group: boolean } | null = null
   private ringTimer: ReturnType<typeof setInterval> | null = null
   private static readonly RING_RETRY_MS = 6_000
   private connectTimer: ReturnType<typeof setTimeout> | null = null
@@ -770,6 +770,8 @@ export class CallManager {
     try { const me = this.getIdentity(); if (me && !this.myFp) this.myFp = me.fingerprint } catch {  }
     try { this.engineOff?.() } catch {  }
     this.engineOff = services.subscribe((ev: any) => {
+      const meForRoute = this.getIdentity()
+      if (!callEventTargetsMe(ev, meForRoute?.fingerprint ?? this.myFp)) return
       const fpOk = typeof ev?.from_fp === 'string' && ev.from_fp.length > 0
       if (fpOk && (ev.type === 'call_offer' || ev.type === 'call_answer' || ev.type === 'call_ice')) {
         try {
@@ -827,7 +829,10 @@ export class CallManager {
         }
       }
       if (ev.type === 'call_accepted') {
-        if (this.state && this.state.callId === ev.call_id) this.applyPhase('accept')
+        if (this.state && this.state.callId === ev.call_id) {
+          this.applyPhase('accept')
+          this.announceSelfToRoom(ev.call_id)
+        }
         // `call_accepted` é one-shot no fio: guardar aqui cobre o caso de ele
         // chegar durante o `call_invite`, antes do state existir.
         else this.pendingAccepts.set(String(ev.call_id ?? ''), Date.now())
@@ -950,15 +955,8 @@ export class CallManager {
           )
           this.applyPhase('ice-failed')
           if (st.phase === 'reconnecting') this.startReconnectWatchdog()
-          if (shouldFallbackToRelay({
-            relayActive: this.relayActive,
-            relaySupported: this.supportsRelay(),
-            phase: st.phase,
-            relayManual: this.relayManual,
-          })) {
-            this.onCallNotice?.('sem rota direta — usando o áudio pela sinalização')
-            void this.setRelayMode(true, 'ice-failed')
-          }
+          const pc = this.pcs.get(info.fp)
+          if (pc) void this.tryIceRestart(info.fp, pc, st.callId, info.state === 'disconnected')
         }
       } catch {  }
     })
@@ -969,10 +967,11 @@ export class CallManager {
           if (!this.state || info.callId !== this.state.callId) return
           const p = this.state.participants.find((x: any) => x.fp === info.fp)
           if (p) p.disconnected = false
+          this.iceRestarts.delete(info.fp)
+          const pending = this.iceRestartTimers.get(info.fp)
+          if (pending) clearTimeout(pending)
+          this.iceRestartTimers.delete(info.fp)
           this.applyPhase('media-connected')
-          if (shouldDropRelayAfterIceRecovered({ relayActive: this.relayActive, relayManual: this.relayManual })) {
-            void this.setRelayMode(false)
-          }
         } catch {  }
       })
     } catch { this.iceRecoveredOff = null }
@@ -1057,7 +1056,7 @@ export class CallManager {
     this.stopRingRetry()
     const alvos = targets.filter((fp) => !!fp && fp !== this.myFp)
     if (alvos.length === 0) return
-    this.ringRetry = { callId, kind, targets: alvos }
+    this.ringRetry = { callId, kind, targets: alvos, group: this.callIsGroup }
     try {
       this.ringTimer = setInterval(() => {
         const r = this.ringRetry
@@ -1067,7 +1066,7 @@ export class CallManager {
           this.stopRingRetry()
           return
         }
-        for (const fp of r.targets) services.callRingRetry(r.callId, fp, r.kind).catch(() => {})
+        for (const fp of r.targets) services.callRingRetry(r.callId, fp, r.kind, r.group).catch(() => {})
         void this.resendPendingOffers(r.callId)
       }, CallManager.RING_RETRY_MS)
     } catch { this.ringTimer = null }
@@ -1221,17 +1220,8 @@ export class CallManager {
         this.connectTimer = setTimeout(() => this.onConnectWatchdogFire(callId), CallManager.CONNECT_TIMEOUT_MS)
         return
       }
-      try { this.onCallNotice?.('sem rota de mídia direta — reiniciando ICE') } catch {  }
-      this.setFailureCause('sem rota de mídia em 20s (ICE preso em checking/gathering sem par selecionado; NAT/CGNAT ou TURN inalcançável — ver painel)')
-      if (shouldFallbackToRelay({
-        relayActive: this.relayActive,
-        relaySupported: this.supportsRelay(),
-        phase: st.phase,
-        relayManual: this.relayManual,
-      })) {
-        this.onCallNotice?.('sem rota direta — usando o áudio pela sinalização')
-        void this.setRelayMode(true, 'ice-failed')
-      }
+      try { this.onCallNotice?.('sem rota P2P — reiniciando ICE sem trocar para relay') } catch {  }
+      this.setFailureCause('sem rota P2P em 20s (ICE preso em checking/gathering sem par selecionado; NAT/CGNAT — ver painel)')
       this.restartIceAll(st.callId)
       this.applyPhase('ice-failed')
     } catch {  }
@@ -1262,23 +1252,7 @@ export class CallManager {
             this.applyPhase('media-reconnected')
             return
           }
-          if (shouldFallbackToRelay({
-            relayActive: this.relayActive,
-            relaySupported: this.supportsRelay(),
-            phase: st.phase,
-            relayManual: this.relayManual,
-          })) {
-            this.onCallNotice?.('sem rota de mídia — entrando pelo áudio da sinalização')
-            void this.setRelayMode(true, 'ice-failed').then((ok) => {
-              if (ok) return
-              this.setFailureCause('reconexão falhou — sem rota de mídia e sem áudio de reserva')
-              this.applyPhase('reconnect-timeout')
-              this.onCallNotice?.('reconexão falhou — sem rota de mídia após 30s')
-              void this.leave()
-            })
-            return
-          }
-          this.setFailureCause('reconexão falhou — sem rota de mídia após 30s (ICE restarts esgotados; NAT/CGNAT sem TURN válido)')
+          this.setFailureCause('reconexão P2P falhou — sem rota de mídia após 30s (ICE restarts esgotados; NAT/CGNAT)')
           this.applyPhase('reconnect-timeout')
           this.onCallNotice?.('reconexão falhou — sem rota de mídia após 30s')
           void this.leave()
@@ -1334,7 +1308,12 @@ export class CallManager {
         || pc.connectionState === 'closed'
         || pc.iceConnectionState === 'failed'
         || pc.iceConnectionState === 'closed'
-      if (dead && isCallPhaseActive(st.phase)) {
+      if (
+        dead
+        && isCallPhaseActive(st.phase)
+        && !(st as any).nativeMedia
+        && this.acceptedCalls.has(st.callId)
+      ) {
         try { pc?.close() } catch {  }
         this.pcs.delete(fp)
         this.iceRestarts.delete(fp)
@@ -1352,16 +1331,20 @@ export class CallManager {
       if (!st || st.callId !== callId) return
       if (!fp || fp === this.myFp) return
       this.promoteFromPairEvidence(callId)
+      const nativo = !!(st as any).nativeMedia
+      const aceita = this.acceptedCalls.has(callId)
       const p = st.participants.find((x: any) => x.fp === fp)
       if (!p) {
-        if (this.pcs.has(fp)) this.markJoined(fp)
+        // Sem aceite só entra no roster; a malha nasce no accept (evita offer precoce).
+        if (this.pcs.has(fp) || nativo || !aceita) this.markJoined(fp)
+        else if (isCallPhaseActive(st.phase)) void this.createPC(fp, callId, true).catch(() => {})
         return
       }
       if (p.disconnected) {
         p.disconnected = false
         this.onUpdate({ ...st })
       }
-      if (!this.pcs.has(fp) && isCallPhaseActive(st.phase)) {
+      if (!this.pcs.has(fp) && isCallPhaseActive(st.phase) && !nativo && aceita) {
         this.createPC(fp, callId, true).catch(() => {  })
       }
     } catch {  }
@@ -4303,7 +4286,7 @@ export class CallManager {
     }
     pc.onicecandidate = (e) => {
       if (!e.candidate) {
-        this.resendLocalIce(fp, pc, callId)
+        this.finishLocalIce(fp, pc, callId)
         return
       }
       this.sendLocalIce(fp, callId, e.candidate, pc)
@@ -4346,19 +4329,10 @@ export class CallManager {
     } catch {  }
   }
 
-  private resendLocalIce(fp: string, pc: RTCPeerConnection, callId: string) {
+  private finishLocalIce(fp: string, pc: RTCPeerConnection, callId: string) {
     try {
       if (this.state?.callId !== callId || this.pcs.get(fp) !== pc) return
-      for (const cand of this.localIce.get(fp) ?? []) {
-        void services.callIce(fp, callId, JSON.stringify(cand), cand.sdpMid ?? '0').catch(() => {})
-      }
-      const anyPc = pc as unknown as { getLocalCandidates?: () => Promise<RTCIceCandidate[]> }
-      void anyPc.getLocalCandidates?.().then((rest: RTCIceCandidate[] | null | undefined) => {
-        if (this.state?.callId !== callId || this.pcs.get(fp) !== pc) return
-        for (const cand of rest ?? []) {
-          void services.callIce(fp, callId, JSON.stringify(cand), cand.sdpMid ?? '0').catch(() => {})
-        }
-      }).catch(() => {})
+      void services.callIce(fp, callId, '', '0').catch(() => {})
     } catch {  }
   }
 
@@ -4418,7 +4392,7 @@ export class CallManager {
             }
           }
         } catch {  }
-        if (s.state === 'connected') {
+        if (s.state === 'connected' || (s.peers_connected ?? 0) > 0) {
           this.nativeVoiceSince = -1
           this.applyPhase('media-connected')
         } else if (this.nativeCallIsDead(s, waited)) {
@@ -4462,8 +4436,13 @@ export class CallManager {
 
   private async tryIceRestart(fp: string, pc: RTCPeerConnection, callId: string, force = false) {
     try {
-      if (!force && pc.iceConnectionState !== 'failed') return
-      if (pc.signalingState !== 'stable') return
+      if (this.pcs.get(fp) !== pc) return
+      const semRota = pc.iceConnectionState === 'failed'
+        || pc.iceConnectionState === 'disconnected'
+        || pc.connectionState === 'failed'
+        || pc.connectionState === 'disconnected'
+      if (!force && !semRota) return
+      if (pc.connectionState === 'closed' || pc.iceConnectionState === 'closed') return
       if (this.iceRestartTimers.has(fp)) return
       const n = this.iceRestarts.get(fp) ?? 0
       if (n >= CallManager.MAX_ICE_RESTARTS) return
@@ -4471,7 +4450,7 @@ export class CallManager {
       const wait = CallManager.ICE_RESTART_BACKOFF_MS[Math.min(n, CallManager.ICE_RESTART_BACKOFF_MS.length - 1)]
       const t = setTimeout(() => {
         this.iceRestartTimers.delete(fp)
-        void this.doIceRestart(fp, callId, force).catch(() => {})
+        void this.doIceRestart(fp, callId, force, pc).catch(() => {})
       }, wait)
       this.iceRestartTimers.set(fp, t)
     } catch {  }
@@ -4506,13 +4485,18 @@ export class CallManager {
     if (this.state) this.onUpdate({ ...this.state })
   }
 
-  private async doIceRestart(fp: string, callId: string, force = false) {
+  private async doIceRestart(
+    fp: string,
+    callId: string,
+    force = false,
+    expected?: RTCPeerConnection,
+  ) {
     const pc = this.pcs.get(fp)
-    if (!pc || pc.signalingState !== 'stable') return
+    if (!pc || (expected && pc !== expected)) return
     if (pc.connectionState === 'closed' || pc.iceConnectionState === 'closed') return
-    if (!force && pc.iceConnectionState !== 'failed') return
+    if (!force && pc.iceConnectionState !== 'failed' && pc.iceConnectionState !== 'disconnected') return
     if (this.state?.callId !== callId) return
-    try { const anyPc = pc as any; if (typeof anyPc.restartIce === 'function') anyPc.restartIce() } catch {  }
+    this.localIce.delete(fp)
     await this.sendOffer(fp, callId, { iceRestart: true })
   }
 
@@ -4544,7 +4528,7 @@ export class CallManager {
         const offer = await applyOfferInStable(pc, opts)
         if (!offer) return false
         if ((this.state && this.state.callId !== callId) || this.pcs.get(fp) !== pc) return false
-        await services.callOffer(fp, callId, JSON.stringify(offer)).catch(() => {})
+        await services.callOffer(fp, callId, JSON.stringify(offer))
         await this.flushPendingAnswer(fp, pc, callId)
         return true
       })
@@ -4573,16 +4557,11 @@ export class CallManager {
     this.attachLocalStreamToPC(pc)
     if (initiator) {
       try {
-        const offer = await createTunedOffer(pc)
-        if (pc.signalingState === 'stable') {
-          await pc.setLocalDescription(offer)
-          await services.callOffer(fp, callId, JSON.stringify(offer)).catch(() => {})
-          await this.flushPendingAnswer(fp, pc, callId)
-        }
+        await this.sendOffer(fp, callId)
       } catch (e) {
         try { pc.close() } catch {  }
-        this.pcs.delete(fp)
-        console.debug('[call] createOffer falhou, PC descartado:', String((e as any)?.message ?? e))
+        if (this.pcs.get(fp) === pc) this.pcs.delete(fp)
+        console.debug('[call] offer inicial falhou, PC descartado:', String((e as any)?.message ?? e))
         throw e
       }
     }
@@ -4681,6 +4660,10 @@ export class CallManager {
       const cs = pc?.connectionState
       if (cs === 'connected') {
         this.soloWaitSince.delete(fp)
+        continue
+      }
+      if (pc && (cs === 'disconnected' || pc.iceConnectionState === 'disconnected')) {
+        void this.tryIceRestart(fp, pc, st.callId, true)
         continue
       }
       if (!(this.myFp > fp) && !pc) {
@@ -4845,12 +4828,27 @@ export class CallManager {
       return
     }
 
-    const polite = this.isPolite(fromFp)
-    const anterior = this.offerQueue.get(fromFp)
-    if (anterior) {
-      try { await anterior.catch(() => {}) } catch {  }
-      if (this.pcs.get(fromFp) !== pc) return
+    const anterior = this.offerQueue.get(fromFp) ?? Promise.resolve()
+    const tarefa = anterior
+      .catch(() => {})
+      .then(() => this.handleOfferSerialized(fromFp, callId, sdpStr, pc, offer))
+    this.offerQueue.set(fromFp, tarefa)
+    try {
+      await tarefa
+    } finally {
+      if (this.offerQueue.get(fromFp) === tarefa) this.offerQueue.delete(fromFp)
     }
+  }
+
+  private async handleOfferSerialized(
+    fromFp: string,
+    callId: string,
+    sdpStr: string,
+    pc: RTCPeerConnection,
+    offer: RTCSessionDescriptionInit,
+  ): Promise<void> {
+    if (this.pcs.get(fromFp) !== pc) return
+    const polite = this.isPolite(fromFp)
     if (pc.signalingState === 'have-local-offer') {
       if (!polite) {
         console.debug(`[call] GLARE ${callId}: impolite ignora offer de ${fromFp.slice(0, 8)}`)
@@ -4881,7 +4879,8 @@ export class CallManager {
       if (pc.signalingState !== 'have-remote-offer') return
       await pc.setLocalDescription(answer)
       if (this.state?.callId !== callId || this.pcs.get(fromFp) !== pc) return
-      await services.callAnswer(fromFp, callId, JSON.stringify(answer)).catch(() => {})
+      await services.callAnswer(fromFp, callId, JSON.stringify(answer))
+      this.renegociacaoPendente.delete(fromFp)
     } catch (e) {
       console.warn(`[call] falha ao responder offer de ${fromFp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
     }
@@ -4906,6 +4905,8 @@ export class CallManager {
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fromFp) !== pc) return
       this.markJoined(fromFp)
+      this.pendingAnswers.delete(fromFp)
+      this.renegociacaoPendente.delete(fromFp)
       await this.flushPendingIce(fromFp, pc, callId)
     } catch (e) {
       console.warn(`[call] falha ao aplicar answer de ${fromFp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
@@ -4927,6 +4928,7 @@ export class CallManager {
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fp) !== pc) return
       this.markJoined(fp)
+      this.renegociacaoPendente.delete(fp)
       await this.flushPendingIce(fp, pc, callId)
     } catch (e) {
       console.warn(`[call] falha ao aplicar answer retida de ${fp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)

@@ -1221,12 +1221,12 @@ export const browserServices: DisTorrentServices = {
     return Promise.resolve(callId)
   },
   callRingRetry: () => Promise.resolve(),
-  callAccept: (callId, _fromFp) => {
-    try { emit({ type: 'call_accepted', call_id: callId, from_fp: store.load()?.fingerprint ?? 'local' } as any) } catch {  }
+  callAccept: (callId, fromFp) => {
+    try { emit({ type: 'call_accepted', call_id: callId, from_fp: store.load()?.fingerprint ?? 'local', target_fp: fromFp } as any) } catch {  }
     return Promise.resolve()
   },
-  callReject: (callId, _fromFp, reason) => {
-    try { emit({ type: 'call_rejected', call_id: callId, from_fp: store.load()?.fingerprint ?? 'local', reason } as any) } catch {  }
+  callReject: (callId, fromFp, reason) => {
+    try { emit({ type: 'call_rejected', call_id: callId, from_fp: store.load()?.fingerprint ?? 'local', target_fp: fromFp, reason } as any) } catch {  }
     return Promise.resolve()
   },
   callEnd: (callId) => {
@@ -1235,34 +1235,30 @@ export const browserServices: DisTorrentServices = {
   },
   callOffer: (targetFp, callId, sdp) => {
     try {
-      emit({ type: 'call_offer', from_fp: store.load()?.fingerprint ?? 'local', call_id: callId, sdp } as any)
+      emit({ type: 'call_offer', from_fp: store.load()?.fingerprint ?? 'local', target_fp: targetFp, call_id: callId, sdp } as any)
     } catch {  }
-    void targetFp
     return Promise.resolve()
   },
   callAnswer: (targetFp, callId, sdp) => {
     try {
-      emit({ type: 'call_answer', from_fp: store.load()?.fingerprint ?? 'local', call_id: callId, sdp } as any)
+      emit({ type: 'call_answer', from_fp: store.load()?.fingerprint ?? 'local', target_fp: targetFp, call_id: callId, sdp } as any)
     } catch {  }
-    void targetFp
     return Promise.resolve()
   },
   callIce: (targetFp, callId, candidate, mid) => {
     try {
-      emit({ type: 'call_ice', from_fp: store.load()?.fingerprint ?? 'local', call_id: callId, candidate, mid } as any)
+      emit({ type: 'call_ice', from_fp: store.load()?.fingerprint ?? 'local', target_fp: targetFp, call_id: callId, candidate, mid } as any)
     } catch {  }
-    void targetFp
     return Promise.resolve()
   },
   callAddParticipant: (targetFp, callId, fp, kind) => {
-    emit({ type: 'call_participant_added', call_id: callId, fp } as any)
-    if (kind) emit({ type: 'call_incoming', call_id: callId, from_fp: fp, kind } as any)
-    void targetFp
+    const fromFp = store.load()?.fingerprint ?? 'local'
+    emit({ type: 'call_participant_added', call_id: callId, from_fp: fromFp, target_fp: targetFp, fp } as any)
+    if (kind) emit({ type: 'call_incoming', call_id: callId, from_fp: fromFp, target_fp: targetFp, kind } as any)
     return Promise.resolve()
   },
   screenShareOffer: (targetFp, callId, sdp) => {
-    emit({ type: 'screen_share_offer', call_id: callId, from_fp: store.load()?.fingerprint ?? 'local', sdp } as any)
-    void targetFp
+    emit({ type: 'screen_share_offer', call_id: callId, from_fp: store.load()?.fingerprint ?? 'local', target_fp: targetFp, sdp } as any)
     return Promise.resolve()
   },
   screenShareAnswer: () => Promise.resolve(),

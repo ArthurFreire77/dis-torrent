@@ -375,7 +375,7 @@ export const tauriServices: DisTorrentServices = {
     invoke<[string, string[]]>('call_room_join', { convId, kind }),
   callRoomsList: () => invoke<any[]>('call_rooms_list').catch(() => []),
   callInvite: (targetFp, kind, group) => invoke<string>('call_invite', { targetFp: targetFp, kind, group: group ?? false }),
-  callRingRetry: (callId, targetFp, kind) => invoke<void>('call_ring_retry', { callId, targetFp, kind }),
+  callRingRetry: (callId, targetFp, kind, group) => invoke<void>('call_ring_retry', { callId, targetFp, kind, group: group ?? false }),
   callAccept: (callId, fromFp) => invoke<void>('call_accept', { callId: callId, fromFp: fromFp }),
   callReject: (callId, fromFp, reason) => invoke<void>('call_reject', { callId: callId, fromFp: fromFp, reason }),
   callEnd: (callId) => invoke<void>('call_end', { callId: callId }),

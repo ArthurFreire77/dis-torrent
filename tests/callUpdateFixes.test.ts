@@ -38,9 +38,11 @@ test('answer perdida volta pelo retry do chamador', () => {
 
 test('o core reenvia CallAccept quando o invite repete', () => {
   const invite = fCalls.slice(fCalls.indexOf('SecureFrame::CallInvite'), fCalls.indexOf('SecureFrame::CallRinging {'))
+  assert.match(invite, /create_call\(&call_id, &kind, peer_fp, peer_fp\)/, 'o convite registra a chamada para autorizar offer/ICE pré-aceite')
   assert.match(invite, /is_in_call\(&call_id, &engine\.identity\.fingerprint\)/, 'só reenvia se eu já aceitei')
   assert.match(invite, /SecureFrame::CallAccept/, 'o accept é reenviado de forma idempotente')
-  assert.match(invite, /get_call_host/, 'não reenvia para quem é o host da chamada')
+  // Quem convidou é o host local: filtrar por isso suprimiria o accept do retry.
+  assert.doesNotMatch(invite, /sou_host/, 'nada de suprimir o accept para quem convidou')
 })
 
 test('convite nativo não é rejeitado pela lista de amigos ainda hidratando', () => {

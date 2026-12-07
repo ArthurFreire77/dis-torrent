@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 import { isCollectiveRoom, leaveOutcome } from '../src/services/callRoomRules.ts'
+
+const desktopShell = readFileSync('src/designs/ThemeShell.tsx', 'utf8')
+const mobileShell = readFileSync('src/mobile/MobileShell.tsx', 'utf8')
 
 test('canal de voz é sempre coletivo', () => {
   assert.equal(isCollectiveRoom({ callId: 'voice-c1-ch1', participants: ['eu'] }), true)
@@ -28,6 +32,20 @@ test('roster vazio: dois convidados são grupo, um convidado é 1:1', () => {
     isCollectiveRoom({ callId: 'call-abc', participants: ['eu'], invited: ['a'] }),
     false,
   )
+})
+
+test('call_ended de um terceiro não zera a chamada coletiva na UI', () => {
+  for (const shell of [desktopShell, mobileShell]) {
+    const i = shell.indexOf("if (ev.type === 'call_ended')")
+    assert.ok(i > 0, 'handler de call_ended ausente')
+    const bloco = shell.slice(i, i + 400)
+    assert.match(bloco, /setIncomingCall\(null\)/)
+    assert.doesNotMatch(
+      bloco,
+      /setActiveCall\(null\)/,
+      'quem encerra o estado da chamada é o manager; zerar aqui derrubava a coletiva',
+    )
+  }
 })
 
 test('entrada inválida nunca derruba a chamada', () => {
