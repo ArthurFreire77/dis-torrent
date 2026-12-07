@@ -94,7 +94,6 @@ impl NetworkEngine {
             voice_calls: StdMutex::new(HashMap::new()),
             #[cfg(target_os = "linux")]
             held_calls: StdMutex::new(HashMap::new()),
-            #[cfg(target_os = "linux")]
             voice_channel_calls: StdMutex::new(HashMap::new()),
         })
     }
@@ -188,7 +187,6 @@ impl NetworkEngine {
             voice_calls: StdMutex::new(HashMap::new()),
             #[cfg(target_os = "linux")]
             held_calls: StdMutex::new(HashMap::new()),
-            #[cfg(target_os = "linux")]
             voice_channel_calls: StdMutex::new(HashMap::new()),
         })
     }

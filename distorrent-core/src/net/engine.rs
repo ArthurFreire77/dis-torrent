@@ -755,8 +755,7 @@ pub struct NetworkEngine {
     #[cfg(target_os = "linux")]
     pub(super) voice_calls: StdMutex<HashMap<String, HashSet<String>>>,
     #[cfg(target_os = "linux")]
-    pub(super) held_calls: StdMutex<HashMap<String, HeldCall>>,
-    #[cfg(target_os = "linux")]
+    pub(super) held_calls: StdMutex<HashMap<(String, String), HeldCall>>,
     pub(super) voice_channel_calls: StdMutex<HashMap<String, (String, String)>>,
 }
 
@@ -2613,7 +2612,8 @@ fn call_id_do_frame(frame: &SecureFrame) -> Option<String> {
         | SecureFrame::CallAnswer { call_id, .. }
         | SecureFrame::CallIce { call_id, .. }
         | SecureFrame::CallAddParticipant { call_id, .. }
-        | SecureFrame::ScreenShareOffer { call_id, .. } => Some(call_id.clone()),
+        | SecureFrame::ScreenShareOffer { call_id, .. }
+        | SecureFrame::ScreenShareAnswer { call_id, .. } => Some(call_id.clone()),
         _ => None,
     }
 }

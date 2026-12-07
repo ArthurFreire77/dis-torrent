@@ -579,6 +579,42 @@ fn call_offer_sem_sessao_nativa_vai_para_o_js() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn oferta_retida_guarda_cada_peer_da_mesma_chamada() {
+    let (e, _d) = mk_engine("ofertas-por-peer");
+    assert!(e.hold_call_offer("call-x", "peer-a", "v=0\r\nsdp-a"));
+    assert!(e.hold_call_offer("call-x", "peer-b", "v=0\r\nsdp-b"));
+    let map = e.held_calls.lock().unwrap();
+    assert_eq!(map.len(), 2, "uma oferta por peer, não uma por chamada");
+    assert_eq!(
+        map.get(&("call-x".to_string(), "peer-a".to_string()))
+            .map(|h| h.sdp.as_str()),
+        Some("v=0\r\nsdp-a")
+    );
+    assert_eq!(
+        map.get(&("call-x".to_string(), "peer-b".to_string()))
+            .map(|h| h.sdp.as_str()),
+        Some("v=0\r\nsdp-b")
+    );
+    drop(map);
+    e.forget_held_peer("call-x", "peer-a");
+    assert!(
+        !e.held_calls
+            .lock()
+            .unwrap()
+            .contains_key(&("call-x".to_string(), "peer-a".to_string())),
+        "sair um peer não pode apagar a oferta do outro"
+    );
+    assert!(
+        e.held_calls
+            .lock()
+            .unwrap()
+            .contains_key(&("call-x".to_string(), "peer-b".to_string())),
+        "a oferta do peer que ficou continua retida"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn call_offer_com_sessao_nativa_nao_vai_para_o_js() {
     let (e, _d) = engine_com_amigo("CoexistNative");
     let Some(v) = e.voice_media() else {

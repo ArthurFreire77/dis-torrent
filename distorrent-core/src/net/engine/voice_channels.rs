@@ -5,6 +5,31 @@
 use super::*;
 
 impl NetworkEngine {
+    pub(super) fn voice_signal_allowed(&self, call_id: &str, peer_fp: &str) -> bool {
+        let Some((community_id, channel_id)) = self
+            .voice_channel_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(call_id)
+            .cloned()
+        else {
+            return false;
+        };
+        if self
+            .store
+            .member_role(&community_id, &self.identity.fingerprint)
+            .is_none()
+            || self.store.member_role(&community_id, peer_fp).is_none()
+        {
+            return false;
+        }
+        matches!(
+            self.store.channel_meta(&channel_id),
+            Ok(Some((cid, _, kind, _)))
+                if cid == community_id && (kind == "voice" || kind == "video")
+        )
+    }
+
     pub fn voice_join(self: &Arc<Self>, community_id: &str, channel_id: &str) -> Result<()> {
         self.store.set_voice_state(
             community_id,
@@ -15,7 +40,6 @@ impl NetworkEngine {
         )?;
         let call_id = format!("voice-{}-{}", community_id, channel_id);
         self.voice_leave_other_channels(&call_id);
-        #[cfg(target_os = "linux")]
         self.voice_channel_calls
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -95,12 +119,12 @@ impl NetworkEngine {
         let call_id = format!("voice-{}-{}", community_id, channel_id);
         #[cfg(not(target_os = "linux"))]
         let _ = &call_id;
+        self.voice_channel_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&call_id);
         #[cfg(target_os = "linux")]
         {
-            self.voice_channel_calls
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&call_id);
             if self
                 .voice_calls
                 .lock()
@@ -146,14 +170,14 @@ impl NetworkEngine {
             if call_id == keep_call_id {
                 continue;
             }
+            self.voice_channel_calls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&call_id);
             #[cfg(target_os = "linux")]
             {
                 self.voice_hangup(&call_id);
                 self.voice_forget_call(&call_id);
-                self.voice_channel_calls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&call_id);
             }
             let _ = self.store.leave_voice(&community_id, &channel_id, &me);
             for (fp, _, _) in self.store.list_members(&community_id).unwrap_or_default() {

@@ -45,19 +45,36 @@ pub(super) async fn handle_frame(
             ));
         }
         let is_friend = engine.is_accepted_friend(peer_fp);
-        let shares_chamada = call_id_do_frame(&frame)
-            .map(|cid| engine.store.is_in_call(&cid, &engine.identity.fingerprint))
+        let call_id = call_id_do_frame(&frame);
+        let shares_chamada = call_id
+            .as_ref()
+            .map(|cid| engine.store.is_in_call(cid, &engine.identity.fingerprint))
             .unwrap_or(false);
         let shares_group = engine
             .store
             .group_convs_with_peer(peer_fp)
             .map(|v| !v.is_empty())
             .unwrap_or(false);
-        // Chamada de GRUPO continua valendo pelo grupo em comum; chamada 1:1
-        // exige amizade ACEITA. Antes bastava compartilhar um servidor para
-        // um não-amigo tocar a campainha — a UI escondia, a rede não.
-        let grupo_convite = matches!(&frame, SecureFrame::CallInvite { group: true, .. });
-        let permitido = is_friend || shares_chamada || (grupo_convite && shares_group);
+        let grupo_convite = match &frame {
+            SecureFrame::CallInvite { group: true, .. } => true,
+            SecureFrame::CallAddParticipant { kind, .. } => !kind.is_empty(),
+            _ => false,
+        };
+        let grupo_conhecido = shares_group
+            && call_id.as_ref().is_some_and(|cid| {
+                engine.store.get_call_host(cid).ok().flatten().as_deref() == Some(peer_fp)
+                    && engine.store.is_in_call(cid, peer_fp)
+            });
+        let canal_voz = call_id
+            .as_deref()
+            .map(|cid| engine.voice_signal_allowed(cid, peer_fp))
+            .unwrap_or(false);
+        // 1:1 exige amizade aceita; grupo e canal valem pelo vínculo verificado.
+        let permitido = is_friend
+            || shares_chamada
+            || canal_voz
+            || grupo_conhecido
+            || (grupo_convite && shares_group);
         if !permitido {
             if let SecureFrame::CallInvite { call_id, .. } = &frame {
                 let _ = engine.queue_or_send_call_frame(

@@ -7,7 +7,6 @@ use crate::identity::now_ms;
 
 #[cfg(target_os = "linux")]
 pub struct HeldCall {
-    pub(super) peer_fp: String,
     pub(super) sdp: String,
     pub(super) ice: Vec<(String, String)>,
     pub(super) held_at: i64,
@@ -34,7 +33,8 @@ impl NetworkEngine {
             return false;
         }
         let mut map = self.held_calls.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= 16 {
+        let key = (call_id.to_string(), peer_fp.to_string());
+        if !map.contains_key(&key) && map.len() >= 16 {
             if let Some(oldest) = map
                 .iter()
                 .min_by_key(|(_, h)| h.held_at)
@@ -43,13 +43,11 @@ impl NetworkEngine {
                 map.remove(&oldest);
             }
         }
-        let h = map.entry(call_id.to_string()).or_insert_with(|| HeldCall {
-            peer_fp: peer_fp.to_string(),
+        let h = map.entry(key).or_insert_with(|| HeldCall {
             sdp: String::new(),
             ice: Vec::new(),
             held_at: now_ms(),
         });
-        h.peer_fp = peer_fp.to_string();
         h.sdp = sdp.to_string();
         h.held_at = now_ms();
         true
@@ -67,22 +65,37 @@ impl NetworkEngine {
             return false;
         }
         let mut map = self.held_calls.lock().unwrap_or_else(|e| e.into_inner());
-        match map.get_mut(call_id) {
-            Some(h) if h.peer_fp == peer_fp && h.ice.len() < 64 => {
-                h.ice.push((candidate.to_string(), mid.to_string()));
-                true
+        let key = (call_id.to_string(), peer_fp.to_string());
+        if !map.contains_key(&key) && map.len() >= 16 {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, h)| h.held_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
             }
-            _ => false,
         }
+        let h = map.entry(key).or_insert_with(|| HeldCall {
+            sdp: String::new(),
+            ice: Vec::new(),
+            held_at: now_ms(),
+        });
+        if h.ice.len() >= 64 {
+            return false;
+        }
+        h.ice.push((candidate.to_string(), mid.to_string()));
+        h.held_at = now_ms();
+        true
     }
 
     #[cfg(target_os = "linux")]
     fn take_held_call(&self, call_id: &str, peer_fp: &str) -> Option<HeldCall> {
         let mut map = self.held_calls.lock().unwrap_or_else(|e| e.into_inner());
-        match map.get(call_id) {
-            Some(h) if h.peer_fp == peer_fp => map.remove(call_id),
-            _ => None,
+        let key = (call_id.to_string(), peer_fp.to_string());
+        if map.get(&key).is_some_and(|h| h.sdp.is_empty()) {
+            return None;
         }
+        map.remove(&key)
     }
 
     #[cfg(target_os = "linux")]
@@ -90,7 +103,15 @@ impl NetworkEngine {
         self.held_calls
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(call_id);
+            .retain(|(cid, _), _| cid != call_id);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn forget_held_peer(&self, call_id: &str, peer_fp: &str) {
+        self.held_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(call_id.to_string(), peer_fp.to_string()));
     }
 
     #[cfg(target_os = "linux")]
@@ -121,7 +142,7 @@ impl NetworkEngine {
     #[cfg(target_os = "linux")]
     pub async fn resume_held_call(&self, call_id: &str, from_fp: &str) {
         if !self.voice_is_native(call_id, from_fp) {
-            self.forget_held_call(call_id);
+            self.forget_held_peer(call_id, from_fp);
             return;
         }
         let Some(held) = self.take_held_call(call_id, from_fp) else {
@@ -139,7 +160,15 @@ impl NetworkEngine {
                 let _ = self.voice_absorb_ice(call_id, from_fp, &cand, &mid).await;
             }
         } else {
-            tracing::debug!(call_id, "offer retida falhou no absorb — descartada");
+            self.held_calls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry((call_id.to_string(), from_fp.to_string()))
+                .or_insert(held);
+            tracing::debug!(
+                call_id,
+                "offer retida falhou no absorb — mantida para nova tentativa"
+            );
         }
     }
 

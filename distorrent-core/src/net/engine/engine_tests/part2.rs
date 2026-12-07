@@ -955,6 +955,222 @@ fn adicionar_participante_exige_estar_na_chamada() {
 }
 
 #[test]
+fn convite_adicional_de_grupo_vira_toque_no_receptor() {
+    let (e, _d) = mk_engine("call-add-invite");
+    let convidante = peer_hex(0xf2);
+    e.store
+        .create_group_dm(
+            &e.identity.fingerprint,
+            std::slice::from_ref(&convidante),
+            "Grupo do convite",
+        )
+        .unwrap();
+    let call_id = "call-grupo-convite";
+    let mut rx = e.subscribe();
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &convidante,
+        "pk",
+        "convidante",
+        SecureFrame::CallAddParticipant {
+            call_id: call_id.into(),
+            fp: e.identity.fingerprint.clone(),
+            kind: "voice".into(),
+        },
+    ));
+    assert!(r.is_ok(), "convite adicional de grupo recusado: {r:?}");
+    assert_eq!(
+        e.store.get_call_host(call_id).unwrap().as_deref(),
+        Some(convidante.as_str()),
+        "o convite registra quem tocou para autorizar offer/ICE pré-aceite"
+    );
+    assert!(
+        !e.store.is_in_call(call_id, &e.identity.fingerprint),
+        "registrar o convite não pode valer como aceite"
+    );
+    let mut eventos = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        eventos.push(format!("{ev:?}"));
+    }
+    assert!(
+        eventos.iter().any(|ev| ev.contains("CallIncoming")),
+        "o convite precisa tocar a campainha: {eventos:?}"
+    );
+}
+
+#[test]
+fn aceite_de_grupo_vale_para_quem_convidou_mesmo_sem_ser_host() {
+    let (e, _d) = mk_engine("call-accept-group");
+    let host = peer_hex(0xf3);
+    let convidado = peer_hex(0xf4);
+    let estranho = peer_hex(0xf5);
+    let call_id = "call-grupo-aceite";
+    e.store
+        .create_call(call_id, "voice", "conv", &host)
+        .unwrap();
+    e.store.join_call(call_id, &e.identity.fingerprint).unwrap();
+    e.store.join_call(call_id, &convidado).unwrap();
+    let mut rx = e.subscribe();
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &convidado,
+        "pk",
+        "convidado",
+        SecureFrame::CallAccept {
+            call_id: call_id.into(),
+        },
+    ));
+    assert!(r.is_ok(), "aceite do convidado em grupo recusado: {r:?}");
+    let mut eventos = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        eventos.push(format!("{ev:?}"));
+    }
+    assert!(
+        eventos.iter().any(|ev| ev.contains("CallAcceptedEv")),
+        "quem convidou precisa saber do aceite: {eventos:?}"
+    );
+
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &estranho,
+        "pk",
+        "estranho",
+        SecureFrame::CallAccept {
+            call_id: call_id.into(),
+        },
+    ));
+    assert!(
+        r.is_err(),
+        "aceite de quem não é host nem está na chamada tem de ser recusado"
+    );
+}
+
+#[test]
+fn convite_adicional_com_kind_sai_como_call_invite_de_grupo() {
+    let (e, _d) = mk_engine("call-add-kind");
+    let alvo = peer_hex(0xf6);
+    let call_id = "call-kind";
+    e.store
+        .create_call(call_id, "voice", &alvo, &e.identity.fingerprint)
+        .unwrap();
+    e.store.join_call(call_id, &e.identity.fingerprint).unwrap();
+    e.call_add_participant(&alvo, call_id, &alvo, "voice")
+        .unwrap();
+    let pend = e.pending_calls.lock().unwrap();
+    let frames = pend.get(&alvo).expect("convite enfileirado para o alvo");
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, SecureFrame::CallInvite { group: true, .. })),
+        "convite adicional precisa tocar como CallInvite de grupo: {frames:?}"
+    );
+    assert!(
+        !frames
+            .iter()
+            .any(|f| matches!(f, SecureFrame::CallAddParticipant { kind, .. } if !kind.is_empty())),
+        "CallAddParticipant com kind não é canal de convite"
+    );
+}
+
+#[test]
+fn convite_de_grupo_exige_chamada_ativa() {
+    let (e, _d) = mk_engine("call-group-guard");
+    let alvo = peer_hex(0xf7);
+    e.store
+        .create_group_dm(
+            &e.identity.fingerprint,
+            std::slice::from_ref(&alvo),
+            "Grupo",
+        )
+        .unwrap();
+    let call_id = "call-guard";
+    assert!(
+        e.call_add_participant(&alvo, call_id, &alvo, "voice")
+            .is_err(),
+        "sem chamada ativa ninguém é convidado"
+    );
+    assert!(
+        e.call_ring_retry_ctx(call_id, &alvo, "voice", true)
+            .is_err(),
+        "retry de grupo sem chamada ativa também é recusado"
+    );
+    e.store
+        .create_call(call_id, "voice", &alvo, &e.identity.fingerprint)
+        .unwrap();
+    e.store.join_call(call_id, &e.identity.fingerprint).unwrap();
+    assert!(
+        e.call_ring_retry_ctx(call_id, &alvo, "voice", true).is_ok(),
+        "com chamada ativa e contato do grupo o retry passa"
+    );
+}
+
+#[test]
+fn recusa_de_convidado_nao_derruba_o_host_do_grupo() {
+    let (e, _d) = mk_engine("call-reject-grupo");
+    let eu = e.identity.fingerprint.clone();
+    let convidado = peer_hex(0xfa);
+    let outro = peer_hex(0xfb);
+    let call_id = "call-grupo-recusa";
+    e.store.create_call(call_id, "voice", "conv", &eu).unwrap();
+    e.store.join_call(call_id, &eu).unwrap();
+    e.store.join_call(call_id, &convidado).unwrap();
+    e.store.join_call(call_id, &outro).unwrap();
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &convidado,
+        "pk",
+        "convidado",
+        SecureFrame::CallReject {
+            call_id: call_id.into(),
+            reason: "ocupado".into(),
+        },
+    ));
+    assert!(r.is_ok(), "recusa em grupo não pode falhar: {r:?}");
+    assert!(
+        e.store.is_in_call(call_id, &eu),
+        "um convidado recusando não pode tirar o host da sala"
+    );
+    assert!(
+        e.store.is_in_call(call_id, &outro),
+        "quem já estava na sala continua nela"
+    );
+
+    let alvo = peer_hex(0xfc);
+    let um = "call-um-a-um-recusa";
+    e.store.create_call(um, "voice", &alvo, &eu).unwrap();
+    e.store.join_call(um, &eu).unwrap();
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &alvo,
+        "pk",
+        "alvo",
+        SecureFrame::CallReject {
+            call_id: um.into(),
+            reason: "ocupado".into(),
+        },
+    ));
+    assert!(r.is_ok());
+    assert!(
+        !e.store.is_in_call(um, &eu),
+        "no 1:1 recusado o chamador sai da chamada"
+    );
+}
+
+#[test]
+fn recusar_toque_repetido_nao_encerra_chamada_ativa() {
+    let (e, _d) = mk_engine("call-reject-ativo");
+    let eu = e.identity.fingerprint.clone();
+    let call_id = "call-ativa";
+    e.store.create_call(call_id, "voice", "conv", &eu).unwrap();
+    e.store.join_call(call_id, &eu).unwrap();
+    e.call_reject(call_id, &peer_hex(0xfd), "ocupado").unwrap();
+    assert!(
+        e.store.is_in_call(call_id, &eu),
+        "recusar um toque não pode encerrar a chamada em que já estou"
+    );
+}
+
+#[test]
 fn banir_exige_alvo_membro_e_nao_o_proprio() {
     let (e, _d) = mk_engine("ban-guard");
     let meu = e.identity.fingerprint.clone();

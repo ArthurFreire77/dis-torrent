@@ -24,6 +24,9 @@ pub(super) async fn handle_calls(
                     "CallInvite endereçado a outro peer".into(),
                 ));
             }
+            engine
+                .store
+                .create_call(&call_id, &kind, peer_fp, peer_fp)?;
             let ring_novo = engine.ring_is_new(&call_id, peer_fp);
             let ja_aceitei = engine
                 .store
@@ -38,11 +41,9 @@ pub(super) async fn handle_calls(
             // Já aceitei este invite antes: o CallAccept é one-shot e pode ter se
             // perdido. Reenviar aqui é idempotente e usa o retry de 6 s do
             // chamador como canal de recuperação.
-            let sou_host = engine.store.get_call_host(&call_id)?.as_deref() == Some(peer_fp);
-            if !sou_host
-                && engine
-                    .store
-                    .is_in_call(&call_id, &engine.identity.fingerprint)
+            if engine
+                .store
+                .is_in_call(&call_id, &engine.identity.fingerprint)
             {
                 engine.queue_or_send_call_frame(
                     peer_fp,
@@ -60,9 +61,13 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallRinging { call_id } => {
-            if engine.store.get_call_host(&call_id)?.as_deref()
-                != Some(engine.identity.fingerprint.as_str())
-            {
+            let sou_host = engine.store.get_call_host(&call_id)?.as_deref()
+                == Some(engine.identity.fingerprint.as_str());
+            let convite_em_grupo = engine
+                .store
+                .is_in_call(&call_id, &engine.identity.fingerprint)
+                && engine.store.is_in_call(&call_id, peer_fp);
+            if !sou_host && !convite_em_grupo {
                 return Err(DistorrentError::Protocol(
                     "CallRinging para chamada não iniciada por mim".into(),
                 ));
@@ -75,14 +80,24 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallAccept { call_id } => {
-            if engine.store.get_call_host(&call_id)?.as_deref()
-                != Some(engine.identity.fingerprint.as_str())
-            {
+            let sou_host = engine.store.get_call_host(&call_id)?.as_deref()
+                == Some(engine.identity.fingerprint.as_str());
+            // Em grupo quem convida pode não ser o host: aceitar exige apenas
+            // que os dois já estejam na mesma chamada do meu registro.
+            let convite_em_grupo = engine
+                .store
+                .is_in_call(&call_id, &engine.identity.fingerprint)
+                && engine.store.is_in_call(&call_id, peer_fp);
+            if !sou_host && !convite_em_grupo {
                 return Err(DistorrentError::Protocol(
                     "CallAccept para chamada não iniciada por mim".into(),
                 ));
             }
             engine.store.join_call(&call_id, peer_fp)?;
+            #[cfg(target_os = "linux")]
+            if !engine.voice_is_native(&call_id, peer_fp) {
+                engine.native_pair_begin(&call_id, peer_fp);
+            }
             let _ = engine.events.send(EngineEvent::CallAcceptedEv {
                 call_id,
                 from_fp: peer_fp.into(),
@@ -90,14 +105,22 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallReject { call_id, reason } => {
-            // Revogação imediata: se a amizade caiu entre o toque e o aceite,
-            // o convite não pode mais virar chamada. A CEIFA aqui também cobre
-            // o caso de a UI ainda mostrar o painel de toque.
-            if engine
+            // Revogação: só o host de um 1:1 sem mais ninguém sai ao ser
+            // recusado. Em grupo a recusa de um convidado não derruba a sala.
+            let sou_host = engine.store.get_call_host(&call_id)?.as_deref()
+                == Some(engine.identity.fingerprint.as_str());
+            let outros = engine
                 .store
-                .is_in_call(&call_id, &engine.identity.fingerprint)
+                .call_participants(&call_id)?
+                .into_iter()
+                .filter(|f| f != &engine.identity.fingerprint && f != peer_fp)
+                .count();
+            if sou_host
+                && outros == 0
+                && engine
+                    .store
+                    .is_in_call(&call_id, &engine.identity.fingerprint)
                 && !engine.is_accepted_friend(peer_fp)
-                && engine.store.get_call_host(&call_id)?.as_deref() != Some(peer_fp)
             {
                 engine
                     .store
@@ -129,7 +152,7 @@ pub(super) async fn handle_calls(
                 engine.voice_forget_peer(&call_id, peer_fp);
             }
             #[cfg(target_os = "linux")]
-            engine.forget_held_call(&call_id);
+            engine.forget_held_peer(&call_id, peer_fp);
             let _ = engine.events.send(EngineEvent::CallEnded {
                 call_id,
                 from_fp: peer_fp.into(),
@@ -199,16 +222,24 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallAddParticipant { call_id, fp, kind } => {
-            // Quem adiciona precisa ter relação comigo (amigo/grupo/servidor),
-            // e a sala precisa ser de uma conversa em que eu esteja. Antes
-            // qualquer peer "adicionava" um terceiro à minha chamada.
-            if !engine
+            let estou_na_chamada = engine
                 .store
-                .is_in_call(&call_id, &engine.identity.fingerprint)
-            {
-                return Err(DistorrentError::Protocol(
-                    "CallAddParticipant numa chamada em que não estou".into(),
-                ));
+                .is_in_call(&call_id, &engine.identity.fingerprint);
+            if !estou_na_chamada {
+                if kind.is_empty() {
+                    return Err(DistorrentError::Protocol(
+                        "CallAddParticipant numa chamada em que não estou".into(),
+                    ));
+                }
+                engine
+                    .store
+                    .create_call(&call_id, &kind, peer_fp, peer_fp)?;
+                let _ = engine.events.send(EngineEvent::CallIncoming {
+                    call_id,
+                    from_fp: peer_fp.into(),
+                    kind,
+                });
+                return Ok(());
             }
             if fp != peer_fp && !engine.is_social_contact(&fp) && !engine.is_social_contact(peer_fp)
             {
@@ -216,12 +247,11 @@ pub(super) async fn handle_calls(
                     "CallAddParticipant de quem não é contato".into(),
                 ));
             }
+            engine.store.join_call(&call_id, peer_fp)?;
+            engine.store.join_call(&call_id, &fp)?;
             #[cfg(target_os = "linux")]
-            {
-                let ja_na_chamada = engine.voice_is_native(&call_id, peer_fp);
-                if !ja_na_chamada {
-                    engine.native_pair_begin(&call_id, peer_fp);
-                }
+            if kind.is_empty() && !engine.voice_is_native(&call_id, &fp) {
+                engine.native_pair_begin(&call_id, &fp);
             }
             let _ = engine.events.send(EngineEvent::CallParticipantAdded {
                 call_id: call_id.clone(),

@@ -101,10 +101,11 @@ pub(crate) fn call_ring_retry(
     call_id: String,
     target_fp: String,
     kind: String,
+    group: Option<bool>,
     state: State<AppState>,
 ) -> Result<(), String> {
     engine(&state)?
-        .call_ring_retry(&call_id, &target_fp, &kind)
+        .call_ring_retry_ctx(&call_id, &target_fp, &kind, group.unwrap_or(false))
         .map_err(err)
 }
 

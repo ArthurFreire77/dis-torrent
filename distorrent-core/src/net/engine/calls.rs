@@ -100,12 +100,29 @@ impl NetworkEngine {
     }
 
     pub fn call_ring_retry(&self, call_id: &str, target_fp: &str, kind: &str) -> Result<()> {
+        self.call_ring_retry_ctx(call_id, target_fp, kind, false)
+    }
+
+    pub fn call_ring_retry_ctx(
+        &self,
+        call_id: &str,
+        target_fp: &str,
+        kind: &str,
+        group: bool,
+    ) -> Result<()> {
         if call_id.trim().is_empty() || target_fp.trim().is_empty() {
             return Err(DistorrentError::Protocol("call_id/alvo vazios".into()));
         }
-        // O retry também respeita a amizade: sem isto bastava o toque inicial
-        // ser recusado para o app continuar insistindo por outro caminho.
-        if !self.is_accepted_friend(target_fp) && !self.store.is_in_call(call_id, target_fp) {
+        if group {
+            if !self.store.is_in_call(call_id, &self.identity.fingerprint)
+                || !self.is_social_contact(target_fp)
+            {
+                return Err(DistorrentError::Protocol(
+                    "retry de grupo exige chamada e contato válidos".into(),
+                ));
+            }
+        } else if !self.is_accepted_friend(target_fp) && !self.store.is_in_call(call_id, target_fp)
+        {
             return Err(DistorrentError::Protocol(
                 "só amigos aceitos podem ligar".into(),
             ));
@@ -117,7 +134,7 @@ impl NetworkEngine {
                 call_id: call_id.into(),
                 kind: kind.into(),
                 target_fp: target_fp.into(),
-                group: false,
+                group,
             },
         );
         Ok(())
@@ -150,6 +167,10 @@ impl NetworkEngine {
     pub fn call_reject(&self, call_id: &str, from_fp: &str, reason: &str) -> Result<()> {
         #[cfg(target_os = "linux")]
         self.forget_held_call(call_id);
+        // Recusar um toque repetido não pode apagar a chamada em que já estou.
+        if !self.store.is_in_call(call_id, &self.identity.fingerprint) {
+            self.store.end_call(call_id)?;
+        }
         self.queue_or_send_call_frame(
             from_fp,
             SecureFrame::CallReject {
@@ -224,10 +245,24 @@ impl NetworkEngine {
             return Err(DistorrentError::Protocol("call_id/fp vazios".into()));
         }
         let kind = crate::names::sanitize_text(kind.trim(), 16);
-        let _ = self.store.join_call(call_id, fp);
-        let _ = self.store.join_call(call_id, target_fp);
-        #[cfg(target_os = "linux")]
-        if self.voice_register(call_id, target_fp) && self.voice_register(call_id, fp) {
+        if !kind.is_empty() {
+            if fp != target_fp || !self.store.is_in_call(call_id, &self.identity.fingerprint) {
+                return Err(DistorrentError::Protocol(
+                    "convite adicional exige chamada ativa e alvo consistente".into(),
+                ));
+            }
+            let _ = self.store.join_call(call_id, target_fp);
+            self.remember_call_target(call_id, target_fp);
+            self.queue_or_send_call_frame(
+                target_fp,
+                SecureFrame::CallInvite {
+                    call_id: call_id.into(),
+                    kind: kind.clone(),
+                    target_fp: target_fp.into(),
+                    group: true,
+                },
+            );
+            #[cfg(target_os = "linux")]
             if let Some(sdp) = self.voice_begin_offer(call_id, target_fp)? {
                 self.call_signal(
                     target_fp,
@@ -237,7 +272,10 @@ impl NetworkEngine {
                     },
                 )?;
             }
+            return Ok(());
         }
+        let _ = self.store.join_call(call_id, fp);
+        let _ = self.store.join_call(call_id, target_fp);
         self.queue_or_send_call_frame(
             target_fp,
             SecureFrame::CallAddParticipant {
