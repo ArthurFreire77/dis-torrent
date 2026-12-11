@@ -249,6 +249,16 @@ export async function stickerFiles(view: StickerView): Promise<{ image: File; au
   return { image, audio }
 }
 
+/** Detecta som no próprio arquivo: metadado salvo não decide o envio. */
+export async function stickerEmbeddedAudio(view: StickerView, image: Blob): Promise<boolean> {
+  if (view.image_ext !== 'mp4') return false
+  try {
+    return !!mp4Tracks(new Uint8Array(await image.arrayBuffer()))?.audio
+  } catch {
+    return false
+  }
+}
+
 /** Traz os bytes da figurinha pelo swarm; arquivos pequenos ficam em memória. */
 export async function loadStickerSwarmBlob(meta: FileMsgMeta): Promise<Blob> {
   const sf = fileSwarm.files.get(meta.file_id)

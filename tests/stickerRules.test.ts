@@ -80,6 +80,23 @@ function mp4With(handler: 'vide' | 'soun'): Uint8Array {
 const MP4_VIDEO = mp4With('vide')
 const MP4_AUDIO = mp4With('soun')
 
+function hdlrBox(handler: string): Uint8Array {
+  const payload = new Uint8Array(24)
+  for (let i = 0; i < 4; i++) payload[8 + i] = handler.charCodeAt(i)
+  return box('hdlr', payload)
+}
+
+function trackBox(handler: string): Uint8Array {
+  return box('trak', box('mdia', hdlrBox(handler)))
+}
+
+function mp4WithTracks(handlers: string[]): Uint8Array {
+  return concat(
+    box('ftyp', new TextEncoder().encode('isomisom')),
+    box('moov', concat(...handlers.map((h) => trackBox(h)))),
+  )
+}
+
 function mediaMeta(name = 'gatinho.png', size = 1000) {
   return {
     file_id: 'file-img-1',
@@ -116,6 +133,20 @@ describe('figurinhas: magic bytes', () => {
     assert.equal(sniffStickerMediaExt(new Uint8Array()), null)
     assert.equal(checkStickerMedia(EXE).ok, false)
     assert.equal(checkStickerMedia(new Uint8Array()).ok, false)
+  })
+
+  test('MP4 com vídeo e áudio detecta as duas faixas, com moov antes ou depois do mdat', () => {
+    const comSom = mp4WithTracks(['vide', 'soun'])
+    assert.deepEqual(mp4Tracks(comSom), { video: true, audio: true })
+    assert.equal(checkStickerMedia(comSom).ok, true)
+
+    const moovNoFim = concat(
+      box('ftyp', new TextEncoder().encode('isomisom')),
+      box('mdat', new Uint8Array(32)),
+      box('moov', concat(trackBox('vide'), trackBox('soun'))),
+    )
+    assert.deepEqual(mp4Tracks(moovNoFim), { video: true, audio: true })
+    assert.deepEqual(mp4Tracks(mp4WithTracks(['vide'])), { video: true, audio: false })
   })
 
   test('limita imagem, vídeo e áudio ao tamanho máximo', () => {

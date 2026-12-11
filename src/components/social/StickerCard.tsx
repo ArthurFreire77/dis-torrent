@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Icon, Icons } from '../../shared/icons'
 import { formatFileSize } from '../../shared/bytes'
 import { isVideoSticker, type StickerMsgMeta } from '../../services/stickerBody'
-import { stickerMediaMime } from '../../services/stickerRules'
+import { mp4Tracks, stickerMediaMime } from '../../services/stickerRules'
 import {
   favoriteSticker,
   loadStickerSwarmBlob,
@@ -43,6 +43,7 @@ export function StickerCard({
   const [audioUrl, setAudioUrl] = useState('')
   const [audioBusy, setAudioBusy] = useState(false)
   const [audioError, setAudioError] = useState<string | null>(null)
+  const [embeddedAudio, setEmbeddedAudio] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [wantPlay, setWantPlay] = useState(false)
   const [saved, setSaved] = useState<StickerView | null>(null)
@@ -88,6 +89,25 @@ export function StickerCard({
       audioUrlRef.current = ''
     }
   }, [])
+
+  // Anúncio antigo pode não declarar som: o MP4 real decide se o botão aparece.
+  useEffect(() => {
+    if (!video || meta.sound) {
+      setEmbeddedAudio(false)
+      return
+    }
+    let alive = true
+    const load = async () => {
+      const blob = imageUrl
+        ? await (await fetch(imageUrl)).blob()
+        : await loadStickerSwarmBlob(meta.image)
+      if (!alive) return
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      if (alive && mp4Tracks(bytes)?.audio) setEmbeddedAudio(true)
+    }
+    void load().catch(() => {  })
+    return () => { alive = false }
+  }, [video, meta.sound, imageUrl, meta.image.file_id])
 
   useEffect(() => {
     if (!wantPlay || !audioUrl) return
@@ -177,7 +197,7 @@ export function StickerCard({
   }
 
   const favorite = !!saved?.favorite
-  const hasAudio = !!meta.sound && (!!meta.audio || video)
+  const hasAudio = (!!meta.sound || embeddedAudio) && (!!meta.audio || video)
   const audioLabel = audioBusy
     ? 'carregando áudio…'
     : playing

@@ -533,6 +533,21 @@ mod tests {
         ftyp
     }
 
+    fn mp4_with_tracks(handlers: &[&[u8; 4]]) -> Vec<u8> {
+        let mut moov_payload = Vec::new();
+        for handler in handlers {
+            let mut hdlr_payload = vec![0u8; 8];
+            hdlr_payload.extend_from_slice(*handler);
+            hdlr_payload.extend_from_slice(&[0u8; 12]);
+            let hdlr = mp4_box(b"hdlr", &hdlr_payload);
+            let mdia = mp4_box(b"mdia", &hdlr);
+            moov_payload.extend_from_slice(&mp4_box(b"trak", &mdia));
+        }
+        let mut out = mp4_box(b"ftyp", b"isomisom");
+        out.extend_from_slice(&mp4_box(b"moov", &moov_payload));
+        out
+    }
+
     #[test]
     fn magic_bytes_reconhecem_imagens_e_mp4_com_video() {
         assert_eq!(sniff_media(&png()), Some("png"));
@@ -627,5 +642,26 @@ mod tests {
         mp3.extend_from_slice(&[0; 16]);
         assert_eq!(sniff_audio(&mp3), Some("mp3"));
         assert_eq!(sniff_audio(b"MZ"), None);
+    }
+
+    #[test]
+    fn mp4_com_video_e_audio_detecta_as_duas_faixas() {
+        let com_som = mp4_with_tracks(&[b"vide", b"soun"]);
+        let tracks = mp4_tracks(&com_som).expect("mp4 valido");
+        assert!(tracks.video);
+        assert!(tracks.audio);
+        assert_eq!(sniff_media(&com_som), Some("mp4"));
+
+        let sem_som = mp4_with_tracks(&[b"vide"]);
+        let tracks = mp4_tracks(&sem_som).expect("mp4 valido");
+        assert!(tracks.video);
+        assert!(!tracks.audio);
+
+        let mut moov_no_fim = mp4_box(b"ftyp", b"isomisom");
+        moov_no_fim.extend_from_slice(&mp4_box(b"mdat", &[0u8; 32]));
+        moov_no_fim.extend_from_slice(&com_som[16..]);
+        let tracks = mp4_tracks(&moov_no_fim).expect("mp4 valido");
+        assert!(tracks.video);
+        assert!(tracks.audio);
     }
 }

@@ -399,7 +399,7 @@ export function StickerPicker({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10, color: pal.muted, lineHeight: 1.35 }}>
                   <Icon d={Icons.video} size={12} />
                   {mediaAudio
-                    ? 'o áudio do próprio MP4 fica desligado até a pessoa ativar'
+                    ? 'áudio do MP4 detectado — fica desligado até a pessoa ativar'
                     : 'este MP4 não tem faixa de áudio'}
                 </div>
               ) : (

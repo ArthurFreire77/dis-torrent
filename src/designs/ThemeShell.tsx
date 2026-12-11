@@ -90,7 +90,7 @@ import { fileSwarm, encodeFileBody, parseFileBody, type SwarmFile } from '../ser
 import { isMediaName, mimeFor, shouldAutoFetchMedia } from '../services/fileRules'
 import { encodeStickerBody, isStickerBody, parseStickerBody, stickerFileMetas } from '../services/stickerBody'
 import { stickerMaxBytesForName, isStickerMediaName } from '../services/stickerRules'
-import { saveStickerFromBlob, stickerFiles, type StickerView } from '../services/stickers'
+import { saveStickerFromBlob, stickerEmbeddedAudio, stickerFiles, type StickerView } from '../services/stickers'
 import { sfxMessage, sfxRingStart, sfxRingStop, sfxCallConnect, sfxCallEnd } from '../services/sfx'
 import { throttleTrailing } from '../shared/perf'
 import { addFolder, folderOf, isMutedServer, moveServerToFolder, removeFolder, renameFolder, shouldNotify, toggleMuteChannel, toggleMuteServer, usePrefs } from '../shared/prefs'
@@ -1695,6 +1695,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   async function sendStickerNow(st: StickerView) {
     if (!selConv) throw new Error('abra uma conversa antes de enviar figurinha')
     const files = await stickerFiles(st)
+    const embeddedAudio = await stickerEmbeddedAudio(st, files.image)
     const imageSf = await fileSwarm.shareFile(files.image)
     const audioSf = files.audio ? await fileSwarm.shareFile(files.audio) : null
     setFileList([...fileSwarm.files.values()])
@@ -1704,7 +1705,7 @@ export default function ThemeShell({ designId }: {designId:string}){
       animated: st.animated,
       image: sharedFileMeta(imageSf),
       ...(audioSf ? { audio: sharedFileMeta(audioSf) } : {}),
-      sound: !!audioSf || st.video_audio,
+      sound: !!audioSf || st.video_audio || embeddedAudio,
     })
     const chCid = selCommunity && communities.some(c =>
       c.id === selCommunity && c.channels.some(([cid]) => cid === selConv),

@@ -29,7 +29,7 @@ import { coalesceAsyncRefresh, throttleTrailing } from '../shared/perf'
 import { pastedImages } from '../shared/clipboardImage'
 import { fileSwarm, encodeFileBody, parseFileBody, type FileMsgMeta } from '../services/fileSwarm'
 import { encodeStickerBody, isStickerBody, parseStickerBody, stickerFileMetas } from '../services/stickerBody'
-import { stickerFiles, type StickerView } from '../services/stickers'
+import { stickerEmbeddedAudio, stickerFiles, type StickerView } from '../services/stickers'
 import ScreenSharePicker from '../components/ScreenSharePicker'
 import { SoundboardPanel } from '../components/calls/SoundboardPanel'
 import { callIsActive, callMediaLive } from '../services/callUiState'
@@ -1323,6 +1323,7 @@ export default function MobileShell() {
   async function sendStickerNow(st: StickerView) {
     if (!selConv) throw new Error('abra uma conversa antes de enviar figurinha')
     const files = await stickerFiles(st)
+    const embeddedAudio = await stickerEmbeddedAudio(st, files.image)
     const imageSf = await fileSwarm.shareFile(files.image)
     const audioSf = files.audio ? await fileSwarm.shareFile(files.audio) : null
     setFileList([...fileSwarm.files.values()])
@@ -1335,7 +1336,7 @@ export default function MobileShell() {
       animated: st.animated,
       image: meta(imageSf),
       ...(audioSf ? { audio: meta(audioSf) } : {}),
-      sound: !!audioSf || st.video_audio,
+      sound: !!audioSf || st.video_audio || embeddedAudio,
     })
     const communityId = selCommunity && communities.some(c =>
       c.id === selCommunity && c.channels.some(([cid]) => cid === selConv),
