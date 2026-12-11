@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
   SOUND_MAX_BYTES, SOUND_MAX_SECONDS, checkSoundUpload, estimateWavSeconds,
-  isDownloadableSoundUrl, soundMime, soundNameSlug, soundSourceHost, sniffAudioExt,
+  isDownloadableSoundUrl, soundMime, soundNameSlug, soundSourceHost, sniffAudioExt, soundSizeError,
 } from '../src/services/soundboardRules.ts'
 import {
   AVATAR_EFFECTS, PROFILE_THEMES, bannerBackground, effectClass, effectColor,
@@ -94,6 +94,12 @@ describe('soundboard: limites', () => {
 
   test('recusa vazio', () => {
     assert.equal(checkSoundUpload({ bytes: new Uint8Array(0) }).ok, false)
+  })
+
+  test('tamanho declarado permite recusar antes de ler ou decodificar', () => {
+    assert.match(String(soundSizeError(SOUND_MAX_BYTES + 1)), /grande demais/)
+    assert.equal(soundSizeError(SOUND_MAX_BYTES), null)
+    assert.equal(soundSizeError(0), 'arquivo vazio')
   })
 })
 

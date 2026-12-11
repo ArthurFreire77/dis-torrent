@@ -216,6 +216,9 @@ export type EngineEvent =
   | { type: 'file_announce'; file_id: string; name: string; size: number; chunks: number; hash: string; from_fp: string; chunk_hashes?: string[] }
   | { type: 'file_chunk_request'; file_id: string; index: number; from_fp: string }
   | { type: 'file_chunk_data'; file_id: string; index: number; data_b64: string; from_fp: string }
+  | { type: 'sound_share_offer'; call_id: string; transfer_id: string; name: string; ext: string; size: number; seconds: number; hash: string; chunks: number; from_fp: string; target_fp?: string }
+  | { type: 'sound_share_response'; call_id: string; transfer_id: string; accepted: boolean; from_fp: string; target_fp?: string }
+  | { type: 'sound_share_chunk'; call_id: string; transfer_id: string; index: number; data_b64: string; from_fp: string; target_fp?: string }
   | { type: 'screen_share_offer'; call_id: string; from_fp: string; sdp: string; target_fp?: string }
   | { type: 'typing'; conv_id: string; fp: string; nickname: string }
   | { type: 'reaction_changed'; msg_id: string; conv_id: string; emoji: string; add: boolean; reactor_fp: string }
@@ -810,6 +813,18 @@ export interface DisTorrentServices {
   callAnswer(targetFp: string, callId: string, sdp: string): Promise<void>
   callIce(targetFp: string, callId: string, candidate: string, mid: string): Promise<void>
   callAddParticipant(targetFp: string, callId: string, fp: string, kind: string): Promise<void>
+  soundShareOffer(targetFp: string, offer: {
+    callId: string
+    transferId: string
+    name: string
+    ext: string
+    size: number
+    seconds: number
+    hash: string
+    chunks: number
+  }): Promise<void>
+  soundShareRespond(targetFp: string, callId: string, transferId: string, accepted: boolean): Promise<void>
+  soundShareChunk(targetFp: string, callId: string, transferId: string, index: number, dataB64: string): Promise<void>
   screenShareOffer(targetFp: string, callId: string, sdp: string): Promise<void>
   screenShareAnswer(targetFp: string, callId: string, sdp: string): Promise<void>
 

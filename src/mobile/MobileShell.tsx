@@ -2036,8 +2036,8 @@ export default function MobileShell() {
         porFp.set(fp, {
           fp,
           nickname: resolveMemberName(fp) || (typeof p?.nickname === 'string' ? p.nickname : undefined),
-          muted: p?.muted ?? motor?.muted,
-          deafened: p?.deafened ?? motor?.deafened,
+          muted: motor?.muted ?? p?.muted,
+          deafened: motor?.deafened ?? p?.deafened,
         })
       }
       const meuFp = identity?.fingerprint ?? ''
@@ -2089,10 +2089,11 @@ export default function MobileShell() {
         />
         {/* O botão de efeitos vive na barra do microfone: o painel precisa ser
             montado no mesmo `return`, senão o clique some (igual ao picker). */}
-        {dentro && showSoundboardMobile && (
+        {dentro && (
           <SoundboardPanel
-            open
+            open={showSoundboardMobile}
             onClose={() => setShowSoundboardMobile(false)}
+            onIncomingOffer={() => setShowSoundboardMobile(true)}
             palette={{ input: t.input, border: t.border, text: t.text, muted: t.muted, accent: t.accent, panel: t.sidebar }}
           />
         )}
@@ -2322,13 +2323,12 @@ export default function MobileShell() {
               <button onClick={() => { if ((activeCall as any)?.sharing) { callManager.stopScreenShare().catch((e: any) => setError(String(e?.message ?? e))); return } if (!supportsScreenShare()) { setError(screenShareUnavailableReason() ?? SCREEN_UNAVAILABLE_MSG); return } setShowScreenPicker(true) }} data-testid="mobile-screen-share" title={supportsScreenShare() ? 'Compartilhar tela (escolher fonte, áudio e qualidade)' : (screenShareUnavailableReason() ?? SCREEN_UNAVAILABLE_MSG)} aria-label="Compartilhar tela" style={{ background: (activeCall as any)?.sharing ? t.green : t.input, border: `1px solid ${t.border}`, color: (activeCall as any)?.sharing ? '#fff' : t.text, opacity: supportsScreenShare() || (activeCall as any)?.sharing ? 1 : 0.5, borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}><Icon d={Icons.screen} size={12} /> {(activeCall as any)?.sharing ? 'compartilhando' : 'tela'}</button>
               <div style={{ position: 'relative', display: 'inline-flex' }}>
                 <button onClick={() => setShowSoundboardMobile(v => !v)} data-testid="mobile-soundboard" aria-expanded={showSoundboardMobile} title="Efeitos sonoros da chamada (até 10s)" aria-label="Efeitos sonoros" style={{ background: showSoundboardMobile ? t.accent : t.input, border: `1px solid ${t.border}`, color: showSoundboardMobile ? '#fff' : t.text, borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}><Icon d={Icons.music} size={12} /> efeitos</button>
-                {showSoundboardMobile && (
-                  <SoundboardPanel
-                    open
-                    onClose={() => setShowSoundboardMobile(false)}
-                    palette={{ input: t.input, border: t.border, text: t.text, muted: t.muted, accent: t.accent, panel: t.sidebar }}
-                  />
-                )}
+                <SoundboardPanel
+                  open={showSoundboardMobile}
+                  onClose={() => setShowSoundboardMobile(false)}
+                  onIncomingOffer={() => setShowSoundboardMobile(true)}
+                  palette={{ input: t.input, border: t.border, text: t.text, muted: t.muted, accent: t.accent, panel: t.sidebar }}
+                />
               </div>
             </div>
             {}

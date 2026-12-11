@@ -255,6 +255,7 @@ impl AudioHub {
             .lock()
             .unwrap()
             .retain(|(i, _)| *i != id);
+        self.inner.shared.deafened.lock().unwrap().remove(&id);
     }
 
     pub fn inbox(&self, id: u64) -> Option<Inbox> {
@@ -279,6 +280,11 @@ impl AudioHub {
         } else {
             set.remove(&id);
         }
+    }
+
+    #[cfg(test)]
+    pub fn inbox_is_muted(&self, id: u64) -> bool {
+        self.inner.shared.deafened.lock().unwrap().contains(&id)
     }
 
     pub fn play_ref(&self) -> Arc<crate::net::media_dsp::RefRing> {

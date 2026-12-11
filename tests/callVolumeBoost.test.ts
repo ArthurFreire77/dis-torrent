@@ -40,7 +40,7 @@ test('com o grafo da stream, o elemento fica mudo e o volume vai pelo gain', () 
   )
   assert.match(
     src,
-    /graph!\.gain\.gain\.value = mudo \? 0 : gain/,
+    /graph!\.gain\.gain\.value = mudo \? 0 : playbackStreamGain\(settings\.volume\)/,
     'mute e volume precisam ser aplicados no ganho da stream',
   )
 })

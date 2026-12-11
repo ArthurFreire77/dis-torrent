@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { attachStream, detachStream } from '../../shared/mediaAttach'
 import { Icon, Icons } from '../../shared/icons'
 import { ParticipantAudioControls } from './ParticipantAudioControls'
-import { applyParticipantPlayback } from '../../services/callPlayback'
+import { applyParticipantPlayback, releaseParticipantPlayback } from '../../services/callPlayback'
 import type { CallTile as CallTileModel } from '../../services/callTiles'
+import { IdentityVerificationBadge } from './IdentityVerificationBadge'
 
 export interface CallTilePalette {
   heading: string
@@ -109,6 +110,7 @@ export function CallTile({
 }: CallTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const effectsRef = useRef<HTMLAudioElement | null>(null)
   const [aspect, setAspect] = useState<string | null>(null)
   const isScreen = tile.kind === 'screen'
   const muteTick = useUnmuteTick(tile.stream)
@@ -117,6 +119,9 @@ export function CallTile({
   useEffect(() => () => {
     detachStream(videoRef.current)
     detachStream(audioRef.current)
+    releaseParticipantPlayback(audioRef.current)
+    detachStream(effectsRef.current)
+    releaseParticipantPlayback(effectsRef.current)
   }, [])
 
   const audioSrc = (tile.isLocal ? null : (tile.audioStream ?? tile.stream)) ?? null
@@ -128,6 +133,22 @@ export function CallTile({
     attachStream(el, audioSrc)
     applyParticipantPlayback(el, audioKey, callDeafened)
   }, [tile.isLocal, tile.kind, tile.fp, audioKey, audioSrc, callDeafened])
+  useEffect(() => {
+    const el = audioRef.current
+    return () => releaseParticipantPlayback(el)
+  }, [audioSrc])
+  const effectsSrc = tile.isLocal ? null : tile.effectsAudioStream ?? null
+  const effectsKey = tile.effectsAudioKey ?? `fx:${tile.fp}`
+  useEffect(() => {
+    const el = effectsRef.current
+    if (!el || !effectsSrc) return
+    attachStream(el, effectsSrc)
+    applyParticipantPlayback(el, effectsKey, callDeafened)
+  }, [effectsSrc, effectsKey, callDeafened])
+  useEffect(() => {
+    const el = effectsRef.current
+    return () => releaseParticipantPlayback(el)
+  }, [effectsSrc])
 
   const syncAspect = useCallback(() => {
     const next = readAspect(videoRef.current)
@@ -410,20 +431,53 @@ export function CallTile({
 
       {
 }
+      {!tile.isLocal && effectsSrc && (
+        <audio
+          autoPlay
+          playsInline
+          data-call-audio-fp={effectsKey}
+          aria-hidden
+          style={{ position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none', left: -9999 }}
+          ref={(el: HTMLAudioElement | null) => {
+            effectsRef.current = el
+            attachStream(el, effectsSrc)
+            if (el) applyParticipantPlayback(el, effectsKey, callDeafened)
+          }}
+        />
+      )}
+
       {showAudioControls && !tile.isLocal && tile.hasAudio && (
         <ParticipantAudioControls
           fp={audioKey}
           nickname={isScreen ? `${tile.nickname} (tela)` : tile.nickname}
           callDeafened={callDeafened}
+          kind={tile.kind}
+          combined={!isScreen && !tile.hasEffectsAudio}
+        />
+      )}
+      {showAudioControls && !tile.isLocal && tile.hasEffectsAudio && effectsSrc && (
+        <ParticipantAudioControls
+          fp={effectsKey}
+          nickname={tile.nickname}
+          callDeafened={callDeafened}
+          kind="effects"
+          offset={34}
         />
       )}
 
       {!isScreen && !thumbnail && (
         <div style={{ position: 'absolute', bottom: 8, left: 8, right: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 12, fontWeight: 700, color: '#fff', textShadow: '0 1px 2px rgba(0,0,0,.7)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {tile.label} {tile.isLocal ? '(você)' : ''}{' '}
+          <button
+            type="button"
+            disabled={!onOpenProfile}
+            onClick={(event) => { event.stopPropagation(); onOpenProfile?.(tile.fp) }}
+            title={onOpenProfile ? `Ver identidade de ${tile.nickname}` : tile.label}
+            style={{ display: 'flex', alignItems: 'center', gap: 5, background: 'transparent', border: 'none', padding: 0, cursor: onOpenProfile ? 'pointer' : 'default', fontSize: 12, fontWeight: 700, color: '#fff', textShadow: '0 1px 2px rgba(0,0,0,.7)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}
+          >
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tile.label} {tile.isLocal ? '(você)' : ''}</span>
             <Icon d={tile.muted ? Icons.micOff : Icons.mic} size={12} />
-          </span>
+            {!tile.isLocal && <IdentityVerificationBadge fp={tile.fp} />}
+          </button>
           {tile.speaking && <span style={{ width: 8, height: 8, borderRadius: '50%', background: c.green, boxShadow: `0 0 6px ${c.green}` }} />}
           {tile.connectionQuality && (
             <span

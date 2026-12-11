@@ -1,6 +1,7 @@
 export interface WireSdp {
   type: 'offer' | 'answer'
   sdp: string
+  fxStreamId?: string
 }
 
 export function parseWireSdp(raw: unknown, want: 'offer' | 'answer'): WireSdp | null {
@@ -12,7 +13,10 @@ export function parseWireSdp(raw: unknown, want: 'offer' | 'answer'): WireSdp | 
       if (j && typeof j === 'object' && j.type === want && typeof j.sdp === 'string' && j.sdp) {
         const sdp = j.sdp
         if (!isValidSdp(sdp)) return null
-        return { type: want, sdp }
+        const fxStreamId = typeof j.fxStreamId === 'string' && j.fxStreamId.length > 0 && j.fxStreamId.length <= 256
+          ? j.fxStreamId
+          : undefined
+        return { type: want, sdp, ...(fxStreamId ? { fxStreamId } : {}) }
       }
       return null
     } catch {

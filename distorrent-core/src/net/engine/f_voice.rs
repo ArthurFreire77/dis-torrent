@@ -2,6 +2,25 @@
 
 use super::*;
 
+fn validate_voice_frame(
+    engine: &NetworkEngine,
+    peer_fp: &str,
+    community_id: &str,
+    channel_id: &str,
+) -> Result<()> {
+    if engine.store.member_role(community_id, peer_fp).is_none() {
+        return Err(DistorrentError::Protocol(
+            "não é membro da comunidade".into(),
+        ));
+    }
+    if !engine.voice_channel_is_valid(community_id, channel_id) {
+        return Err(DistorrentError::Protocol(
+            "canal de voz inexistente ou inválido".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn handle_voice(
     engine: &Arc<NetworkEngine>,
     peer_fp: &str,
@@ -14,11 +33,7 @@ pub(super) async fn handle_voice(
             community_id,
             channel_id,
         } => {
-            if engine.store.member_role(&community_id, peer_fp).is_none() {
-                return Err(DistorrentError::Protocol(
-                    "não é membro da comunidade".into(),
-                ));
-            }
+            validate_voice_frame(engine, peer_fp, &community_id, &channel_id)?;
             // Ler o estado ANTES de gravar: `set_voice_state` zera mute/deaf,
             // então restaurar depois de gravar lia o valor já zerado.
             let anterior = engine
@@ -80,11 +95,7 @@ pub(super) async fn handle_voice(
             community_id,
             channel_id,
         } => {
-            if engine.store.member_role(&community_id, peer_fp).is_none() {
-                return Err(DistorrentError::Protocol(
-                    "não é membro da comunidade".into(),
-                ));
-            }
+            validate_voice_frame(engine, peer_fp, &community_id, &channel_id)?;
             engine
                 .store
                 .leave_voice(&community_id, &channel_id, peer_fp)?;
@@ -110,11 +121,7 @@ pub(super) async fn handle_voice(
             deafened,
             speaking: _,
         } => {
-            if engine.store.member_role(&community_id, peer_fp).is_none() {
-                return Err(DistorrentError::Protocol(
-                    "não é membro da comunidade".into(),
-                ));
-            }
+            validate_voice_frame(engine, peer_fp, &community_id, &channel_id)?;
             engine
                 .store
                 .set_voice_state(&community_id, &channel_id, peer_fp, muted, deafened)?;

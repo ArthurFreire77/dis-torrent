@@ -269,6 +269,27 @@ pub enum SecureFrame {
         candidate: String,
         mid: String,
     },
+    SoundShareOffer {
+        call_id: String,
+        transfer_id: String,
+        name: String,
+        ext: String,
+        size: u64,
+        seconds: f64,
+        hash: String,
+        chunks: u32,
+    },
+    SoundShareResponse {
+        call_id: String,
+        transfer_id: String,
+        accepted: bool,
+    },
+    SoundShareChunk {
+        call_id: String,
+        transfer_id: String,
+        index: u32,
+        data_b64: String,
+    },
     CallAddParticipant {
         call_id: String,
         fp: String,

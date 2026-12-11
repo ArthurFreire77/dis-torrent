@@ -9,6 +9,7 @@ import {
   btnGhost, btnPrimary, inputStyle, secHead,
 } from './socialPrimitives'
 import { services } from '../../services'
+import { clearIdentityVerification, identityVerificationState, markIdentityVerified, type IdentityVerificationState } from '../../services/identityVerification'
 
 export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, communityId, communityName, onRenamed, onSaved }: {
   fp: string
@@ -41,6 +42,8 @@ export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, community
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [safety, setSafety] = useState('')
+  const [verification, setVerification] = useState<IdentityVerificationState>('unverified')
   const canNick = !!communityId && isMe
   const [nick, setNick] = useState(nickname)
   const [nickBusy, setNickBusy] = useState(false)
@@ -80,6 +83,21 @@ export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, community
     return () => { alive = false }
   }, [fp, nickname])
 
+  useEffect(() => {
+    if (isMe) return
+    let alive = true
+    setSafety('')
+    setVerification('unverified')
+    services.safetyNumber(fp)
+      .then(code => {
+        if (!alive) return
+        setSafety(code)
+        setVerification(identityVerificationState(fp, code, myFp))
+      })
+      .catch(e => { if (alive) setErr(`não foi possível calcular o código de identidade: ${String(e?.message ?? e)}`) })
+    return () => { alive = false }
+  }, [fp, isMe])
+
   const readAvatar = (f: File): Promise<string> => compressAvatar(f)
   const readBanner = (f: File): Promise<string> => compressBanner(f)
 
@@ -116,6 +134,21 @@ export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, community
     try { await navigator.clipboard?.writeText(fp) } catch {  }
     setCopied(true)
     setTimeout(() => setCopied(false), 1400)
+  }
+
+  function confirmIdentity() {
+    setErr(null)
+    if (!safety) return
+    if (!markIdentityVerified(fp, safety, myFp)) {
+      setErr('não foi possível guardar a verificação neste aparelho')
+      return
+    }
+    setVerification('verified')
+  }
+
+  function removeIdentityVerification() {
+    clearIdentityVerification(fp, myFp)
+    setVerification('unverified')
   }
 
   const previewing = editing && isMe
@@ -172,7 +205,10 @@ export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, community
         )}
       </div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 800, background: 'rgba(35,165,89,.15)', color: '#57f287', border: '1px solid rgba(35,165,89,.4)', padding: '3px 8px', borderRadius: 99 }}><Ic name="check" size={12} stroke={2.4} />ed25519 verificada</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 800, background: verification === 'verified' || isMe ? 'rgba(35,165,89,.15)' : verification === 'changed' ? 'rgba(242,63,66,.15)' : T.input, color: verification === 'verified' || isMe ? '#57f287' : verification === 'changed' ? '#ff9c9c' : T.muted, border: `1px solid ${verification === 'changed' ? 'rgba(242,63,66,.4)' : T.border}`, padding: '3px 8px', borderRadius: 99 }}>
+          <Ic name={verification === 'verified' || isMe ? 'check' : 'shield'} size={12} stroke={2.4} />
+          {isMe ? 'sua chave ed25519' : verification === 'verified' ? 'identidade verificada' : verification === 'changed' ? 'código alterado' : 'verificação pendente'}
+        </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 800, background: T.input, color: PRESENCE_COLOR[shownStatus], border: `1px solid ${T.border}`, padding: '3px 8px', borderRadius: 99 }}>
           {statusIconName(shownEmoji) ? <Ic name={statusIconName(shownEmoji)!} size={12} stroke={2} /> : null}{shownCustom || PRESENCE_LABEL[shownStatus]}</span>
         {communityName && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 800, background: T.input, color: T.muted, border: `1px solid ${T.border}`, padding: '3px 8px', borderRadius: 99 }}><Ic name="hash" size={12} />{communityName}</span>}
@@ -231,6 +267,21 @@ export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, community
             <span style={{ flex: 1, fontSize: 11, color: T.text, fontFamily: 'JetBrains Mono', wordBreak: 'break-all', lineHeight: 1.6 }}>{fp}</span>
             <button onClick={copyFp} style={{ ...btnGhost, padding: '6px 10px', fontSize: 11, flexShrink: 0 }}>{copied ? 'OK!' : 'Copiar'}</button>
           </div>
+          {!isMe && <>
+            <div style={secHead}>SAFETY NUMBER · CONFIRME POR OUTRO CANAL</div>
+            <div style={{ fontSize: 12, color: T.text, fontFamily: 'JetBrains Mono', wordBreak: 'break-word', lineHeight: 1.7, background: T.main, padding: 10, borderRadius: 8 }}>
+              {safety || 'calculando código no core…'}
+            </div>
+            {verification === 'changed' && <div role="alert" style={{ fontSize: 12, color: '#ff9c9c', marginTop: 8, lineHeight: 1.5 }}>
+              O código mudou desde a última confirmação. Isso pode ser uma reinstalação ou uma troca de chave; confirme novamente antes de confiar.
+            </div>}
+            <div style={{ fontSize: 12, color: T.muted, lineHeight: 1.55, marginTop: 8 }}>
+              Compare este código com o amigo em uma ligação ou conversa presencial. Apelido e foto não provam identidade.
+            </div>
+            <button disabled={!safety} onClick={verification === 'verified' ? removeIdentityVerification : confirmIdentity} style={{ ...btnGhost, marginTop: 10, color: verification === 'verified' ? '#ff9c9c' : T.text, opacity: safety ? 1 : 0.5 }}>
+              {verification === 'verified' ? 'Remover verificação' : verification === 'changed' ? 'Comparei o novo código' : 'Comparei os códigos — confirmar'}
+            </button>
+          </>}
           <div style={secHead}>CONEXÃO</div>
           <div style={{ fontSize: 12, color: T.muted, lineHeight: 1.6 }}>
             Rota negociada sozinha entre aparelhos (direta ou via relay quando há NAT restritivo). Conteúdo sempre cifrado fim-a-fim — relay enxerga no máximo metadados de transporte.

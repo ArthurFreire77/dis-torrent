@@ -43,6 +43,34 @@ test('chamada de VOZ remota tem audioStream mesmo sem video', () => {
   )
 })
 
+test('voz, efeitos e tela têm chaves independentes sem tile visual extra', () => {
+  const voice = fakeStream({ video: false })
+  const effects = fakeStream({ video: false })
+  const screen = fakeStream({ video: true })
+  const tiles = buildCallTiles({
+    myFp: ME,
+    participants: [{ fp: PEER, nickname: 'Fepo', stream: voice, fxStream: effects, screenStream: screen, sharing: true }],
+  })
+  assert.equal(tiles.filter(t => !t.isLocal).length, 2)
+  const person = tiles.find(t => t.kind === 'participant' && !t.isLocal)!
+  assert.equal(person.audioStream, voice)
+  assert.equal(person.effectsAudioStream, effects)
+  assert.equal(person.audioKey, `p:${PEER}`)
+  assert.equal(person.effectsAudioKey, `fx:${PEER}`)
+  assert.equal(person.hasEffectsAudio, true)
+  const screenTile = tiles.find(t => t.kind === 'screen')!
+  assert.equal(screenTile.audioKey, `s:${PEER}`)
+})
+
+test('legado sem fxStream mantém apenas o controle combinado', () => {
+  const tiles = buildCallTiles({
+    myFp: ME,
+    participants: [{ fp: PEER, stream: fakeStream({ video: false }) }],
+  })
+  assert.equal(tiles[0].hasEffectsAudio, false)
+  assert.equal(tiles[0].effectsAudioStream, undefined)
+})
+
 test('camera desligada não tira o audio do peer', () => {
   const stream = fakeStream({ video: true, live: false })
   const tiles = buildCallTiles({

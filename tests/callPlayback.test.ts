@@ -6,6 +6,7 @@ import {
   applyParticipantPlayback,
   getParticipantPlaybackSettings,
   playbackGain,
+  playbackStreamGain,
   saveParticipantPlaybackSettings,
   type KeyValueStorage,
 } from '../src/services/callPlayback.ts'
@@ -25,6 +26,16 @@ test('volume e mute por participante persistem sem afetar outras identidades', (
   saveParticipantPlaybackSettings('peer-b', { volume: 80 }, storage)
   assert.deepEqual(getParticipantPlaybackSettings('peer-a', storage), { volume: 35, muted: true })
   assert.deepEqual(getParticipantPlaybackSettings('peer-b', storage), { volume: 80, muted: false })
+})
+
+test('voz, efeitos e tela persistem volumes e mutes independentes', () => {
+  const storage = memoryStorage()
+  saveParticipantPlaybackSettings('p:peer', { volume: 80, muted: false }, storage)
+  saveParticipantPlaybackSettings('fx:peer', { volume: 25, muted: true }, storage)
+  saveParticipantPlaybackSettings('s:peer', { volume: 55, muted: false }, storage)
+  assert.deepEqual(getParticipantPlaybackSettings('p:peer', storage), { volume: 80, muted: false })
+  assert.deepEqual(getParticipantPlaybackSettings('fx:peer', storage), { volume: 25, muted: true })
+  assert.deepEqual(getParticipantPlaybackSettings('s:peer', storage), { volume: 55, muted: false })
 })
 
 test('volume é limitado a 0–200 e JSON corrompido volta ao padrão', () => {
@@ -63,6 +74,12 @@ test('até 100% usa o volume do elemento; acima disso o ganho do amplificador', 
   assert.deepEqual(playbackGain(150), { elementVolume: 1, gain: 1.5 })
   assert.deepEqual(playbackGain(200), { elementVolume: 1, gain: 2 })
   assert.deepEqual(playbackGain(1000), { elementVolume: 1, gain: 2 }, 'nada acima do teto')
+})
+
+test('grafo da stream preserva o volume ao descer de 150% para 50% e 0%', () => {
+  assert.equal(playbackStreamGain(150), 1.5)
+  assert.equal(playbackStreamGain(50), 0.5)
+  assert.equal(playbackStreamGain(0), 0)
 })
 
 test('elemento acima de 100% nunca recebe volume > 1 (o teto do HTMLMediaElement)', () => {

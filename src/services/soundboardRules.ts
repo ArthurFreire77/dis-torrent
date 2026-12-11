@@ -79,6 +79,15 @@ export interface SoundCheck {
   seconds?: number
 }
 
+export function soundSizeError(size: number): string | null {
+  if (!Number.isFinite(size) || size < 0) return 'não foi possível determinar o tamanho do som'
+  if (size === 0) return 'arquivo vazio'
+  if (size > SOUND_MAX_BYTES) {
+    return `som grande demais (${Math.round(size / 1024)} KB, máximo ${SOUND_MAX_BYTES / 1024} KB)`
+  }
+  return null
+}
+
 /** Valida antes de gravar: usa a duração decodificada ou a estimativa do cabeçalho. */
 export function checkSoundUpload(input: {
   bytes: Uint8Array
@@ -86,13 +95,8 @@ export function checkSoundUpload(input: {
   name?: string
 }): SoundCheck {
   const bytes = input.bytes
-  if (!bytes || bytes.length === 0) return { ok: false, reason: 'arquivo vazio' }
-  if (bytes.length > SOUND_MAX_BYTES) {
-    return {
-      ok: false,
-      reason: `som grande demais (${Math.round(bytes.length / 1024)} KB, máximo ${SOUND_MAX_BYTES / 1024} KB)`,
-    }
-  }
+  const sizeError = soundSizeError(bytes?.length ?? 0)
+  if (sizeError) return { ok: false, reason: sizeError }
   const ext = sniffAudioExt(bytes)
   if (!ext) return { ok: false, reason: 'formato não reconhecido — use WAV, OGG, FLAC, M4A ou MP3' }
   const seconds = typeof input.decodedSeconds === 'number' && Number.isFinite(input.decodedSeconds) && input.decodedSeconds > 0

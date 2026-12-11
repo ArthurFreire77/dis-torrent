@@ -42,7 +42,7 @@ export interface ScreenShareOptions {
 
 export const SCREEN_DEFAULT_OPTIONS: ScreenShareOptions = {
   source: 'screen',
-  audio: 'system',
+  audio: 'none',
   quality: SCREEN_DEFAULT_QUALITY,
   fps: SCREEN_DEFAULT_FPS,
   monitorId: null,

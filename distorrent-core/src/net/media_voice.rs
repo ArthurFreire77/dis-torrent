@@ -12,6 +12,10 @@ mod probe;
 #[path = "media_voice_stats_tests.rs"]
 mod stats_aggregation_tests;
 
+#[cfg(test)]
+#[path = "media_voice_contract_tests.rs"]
+mod contract_tests;
+
 use self::audio::{MicFrame, PcmFrame, FRAME, FRAME_SAMPLES, SAMPLE_RATE};
 use self::probe::{probe, LatencyProbe};
 use bytes::Bytes;
@@ -128,6 +132,12 @@ pub struct VoiceMedia {
 
 type Inbox = Arc<Mutex<VecDeque<PcmFrame>>>;
 type Key = (String, String);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CallAudioState {
+    muted: bool,
+    deafened: bool,
+}
 
 struct Shared {
     packets_in: AtomicU64,
@@ -260,12 +270,14 @@ struct Session {
     tx: TxState,
     vtx: TxState,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    video_task: Mutex<Option<tokio::task::AbortHandle>>,
     probe: &'static LatencyProbe,
 }
 
 struct Inner {
     core: Arc<Core>,
     sessions: Mutex<HashMap<Key, Arc<Session>>>,
+    call_audio: Mutex<HashMap<String, CallAudioState>>,
     probe_out: Mutex<Option<u32>>,
     probe_in: Mutex<Option<u32>>,
     mic_tests: Mutex<HashMap<u64, UnboundedReceiver<MicFrame>>>,
@@ -479,6 +491,7 @@ impl VoiceMedia {
             inner: Arc::new(Inner {
                 core,
                 sessions: Mutex::new(HashMap::new()),
+                call_audio: Mutex::new(HashMap::new()),
                 probe_out: Mutex::new(None),
                 probe_in: Mutex::new(None),
                 mic_tests: Mutex::new(HashMap::new()),
@@ -681,15 +694,13 @@ impl VoiceMedia {
     }
 
     pub fn set_muted(&self, call_id: &str, muted: bool) {
-        for s in self.inner.of_call(call_id) {
-            s.muted.store(muted, Ordering::SeqCst);
-        }
+        self.inner
+            .update_call_audio(call_id, |state| state.muted = muted);
     }
 
     pub fn set_deafened(&self, call_id: &str, deafened: bool) {
-        for s in self.inner.of_call(call_id) {
-            self::audio::hub().set_inbox_muted(s.inbox_id, deafened);
-        }
+        self.inner
+            .update_call_audio(call_id, |state| state.deafened = deafened);
     }
 
     pub fn hangup(&self, call_id: &str) {
@@ -702,6 +713,7 @@ impl VoiceMedia {
         for k in keys {
             self.close_key(k);
         }
+        self.inner.call_audio.lock().unwrap().remove(call_id);
     }
 
     pub fn hangup_peer(&self, call_id: &str, peer_fp: &str) {
@@ -711,6 +723,7 @@ impl VoiceMedia {
     fn close_key(&self, k: Key) {
         if let Some(sess) = self.inner.remove(&k) {
             sess.closed.store(true, Ordering::SeqCst);
+            purge_video_task(&sess.sh.video_generation, &sess.video_task);
             for h in sess.tasks.lock().unwrap().drain(..) {
                 h.abort();
             }
@@ -834,7 +847,14 @@ impl VoiceMedia {
                 let want = source.to_string();
                 self.inner.core.run(async move {
                     let h = tokio::spawn(async move { video_send_task(for_task, want, gen).await });
-                    for_abort.tasks.lock().unwrap().push(h.abort_handle());
+                    if let Some(old) = for_abort
+                        .video_task
+                        .lock()
+                        .unwrap()
+                        .replace(h.abort_handle())
+                    {
+                        old.abort();
+                    }
                     Ok::<(), String>(())
                 })??;
                 return Ok("starting".to_string());
@@ -843,31 +863,32 @@ impl VoiceMedia {
             *st = "starting".to_string();
             *sess.sh.video_error.lock().unwrap() = None;
         }
-        let gen = sess.sh.video_generation.load(Ordering::SeqCst);
+        let gen = self.video_purge_source(&sess);
         let for_task = sess.clone();
         let for_abort = sess.clone();
         let want = source.to_string();
         self.inner.core.run(async move {
             let h = tokio::spawn(async move { video_send_task(for_task, want, gen).await });
-            for_abort.tasks.lock().unwrap().push(h.abort_handle());
+            if let Some(old) = for_abort
+                .video_task
+                .lock()
+                .unwrap()
+                .replace(h.abort_handle())
+            {
+                old.abort();
+            }
             Ok::<(), String>(())
         })??;
         Ok("starting".to_string())
     }
 
-    /// Incrementa a geração de vídeo, invalidando tasks de envio antigas.
-    /// Retorna o novo token de geração.
     fn video_purge_source(&self, sess: &Session) -> u64 {
-        let gen = sess.sh.video_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        // Aborta tasks de vídeo anteriores para esta sessão
-        for h in sess.tasks.lock().unwrap().drain(..) {
-            h.abort();
-        }
-        gen
+        purge_video_task(&sess.sh.video_generation, &sess.video_task)
     }
 
     pub fn video_stop(&self, call_id: &str, peer_fp: &str) {
         if let Some(sess) = self.inner.get(&(call_id.to_owned(), peer_fp.to_owned())) {
+            self.video_purge_source(&sess);
             *sess.sh.video_state.lock().unwrap() = "off".to_string();
             *sess.sh.video_want.lock().unwrap() = None;
         }
@@ -958,15 +979,52 @@ pub struct VideoFrame {
     pub seq: u64,
 }
 
+fn apply_call_audio_state(state: CallAudioState, muted: &AtomicBool, inbox_id: u64) {
+    muted.store(state.muted, Ordering::SeqCst);
+    self::audio::hub().set_inbox_muted(inbox_id, state.deafened);
+}
+
+fn purge_video_task(generation: &AtomicU64, task: &Mutex<Option<tokio::task::AbortHandle>>) -> u64 {
+    let next = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(old) = task.lock().unwrap().take() {
+        old.abort();
+    }
+    next
+}
+
 impl Inner {
     fn get(&self, k: &Key) -> Option<Arc<Session>> {
         self.sessions.lock().unwrap().get(k).cloned()
     }
     fn insert(&self, k: Key, s: Arc<Session>) {
-        self.sessions.lock().unwrap().insert(k, s);
+        let states = self.call_audio.lock().unwrap();
+        let state = states.get(&k.0).copied().unwrap_or_default();
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.insert(k, s.clone());
+        apply_call_audio_state(state, &s.muted, s.inbox_id);
     }
     fn remove(&self, k: &Key) -> Option<Arc<Session>> {
         self.sessions.lock().unwrap().remove(k)
+    }
+    fn call_audio_state(&self, call_id: &str) -> CallAudioState {
+        self.call_audio
+            .lock()
+            .unwrap()
+            .get(call_id)
+            .copied()
+            .unwrap_or_default()
+    }
+    fn update_call_audio(&self, call_id: &str, update: impl FnOnce(&mut CallAudioState)) {
+        let mut states = self.call_audio.lock().unwrap();
+        let state = states.entry(call_id.to_owned()).or_default();
+        update(state);
+        let state = *state;
+        let sessions = self.sessions.lock().unwrap();
+        for session in sessions.values() {
+            if session.call_id == call_id {
+                apply_call_audio_state(state, &session.muted, session.inbox_id);
+            }
+        }
     }
     fn all(&self) -> Vec<Arc<Session>> {
         self.sessions.lock().unwrap().values().cloned().collect()
@@ -1052,6 +1110,7 @@ async fn build_session(
     peer_fp: &str,
 ) -> Result<Arc<Session>, String> {
     let hub = self::audio::hub();
+    let call_audio = inner.call_audio_state(call_id);
 
     let mut me = MediaEngine::default();
     me.register_default_codecs().map_err(err)?;
@@ -1075,6 +1134,7 @@ async fn build_session(
         .build();
 
     let inbox_id = hub.register_inbox();
+    hub.set_inbox_muted(inbox_id, call_audio.deafened);
     struct LimpezaNoErro {
         inbox_id: Option<u64>,
         mic_id: u64,
@@ -1201,7 +1261,7 @@ async fn build_session(
         mic_id,
         mic_sub: Mutex::new(mic_rx),
         out_link: Mutex::new(*inner.probe_out.lock().unwrap()),
-        muted: AtomicBool::new(false),
+        muted: AtomicBool::new(call_audio.muted),
         closed: AtomicBool::new(false),
         tx: TxState { track: tl, sender },
         vtx: TxState {
@@ -1209,6 +1269,7 @@ async fn build_session(
             sender: vsender,
         },
         tasks: Mutex::new(Vec::new()),
+        video_task: Mutex::new(None),
         probe: probe(),
     });
 
@@ -1815,7 +1876,9 @@ async fn video_send_task(sess: Arc<Session>, want_source: String, generation: u6
     }
 
     let mut state = sh.video_state.lock().unwrap();
-    if matches!(state.as_str(), "starting" | "live") {
+    if sh.video_generation.load(Ordering::SeqCst) == generation
+        && matches!(state.as_str(), "starting" | "live")
+    {
         *state = "off".to_string();
     }
     tracing::debug!("[video] envio encerrado");

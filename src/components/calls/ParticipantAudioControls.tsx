@@ -14,10 +14,16 @@ export function ParticipantAudioControls({
   fp,
   nickname,
   callDeafened,
+  kind = 'participant',
+  combined = false,
+  offset = 0,
 }: {
   fp: string
   nickname: string
   callDeafened: boolean
+  kind?: 'participant' | 'screen' | 'effects'
+  combined?: boolean
+  offset?: number
 }) {
   const [settings, setSettings] = useState(() => getParticipantPlaybackSettings(fp))
   const [aberto, setAberto] = useState(false)
@@ -36,18 +42,25 @@ export function ParticipantAudioControls({
   }
 
   const silenciado = settings.muted || callDeafened
+  const subject = kind === 'screen'
+    ? `Áudio da tela de ${label}`
+    : kind === 'effects'
+      ? `Efeitos de ${label}`
+      : combined
+        ? `Voz e efeitos de ${label} (modo compatibilidade)`
+        : `Voz de ${label}`
 
   return (
     <div
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
-      style={{ position: 'absolute', top: 8, right: 8, zIndex: 6 }}
+      style={{ position: 'absolute', top: 8, right: 8 + offset, zIndex: 6 }}
     >
       <button
         type="button"
-        aria-label={`Controles de áudio de ${label}`}
+        aria-label={subject}
         aria-expanded={aberto}
-        title={`Áudio local de ${label}`}
+        title={`${subject} — somente neste aparelho`}
         onClick={() => setAberto((v) => !v)}
         style={{
           cursor: 'pointer', userSelect: 'none',
@@ -69,7 +82,7 @@ export function ParticipantAudioControls({
       {aberto && (
         <div
           role="group"
-          aria-label={`Áudio local de ${label}`}
+          aria-label={subject}
           style={{
             position: 'absolute', top: 30, right: 0, width: 200,
             padding: 10, borderRadius: 8, background: '#202226',
@@ -96,7 +109,7 @@ export function ParticipantAudioControls({
               max={MAX_PARTICIPANT_VOLUME}
               step={5}
               value={settings.volume}
-              aria-label={`Volume de ${label}`}
+              aria-label={`Volume de ${subject}`}
               onChange={(event) => update({ volume: Number(event.target.value) })}
               style={{ display: 'block', width: '100%', marginTop: 6, accentColor: T.accent }}
             />

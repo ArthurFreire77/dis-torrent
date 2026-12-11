@@ -149,6 +149,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn reopen_call(&self, call_id: &str, conv_id: &str) -> Result<()> {
+        self.locked().execute(
+            "UPDATE calls SET ended_at=NULL WHERE call_id=?1 AND conv_id=?2",
+            params![call_id, conv_id],
+        )?;
+        Ok(())
+    }
+
     pub fn leave_call(&self, call_id: &str, fp: &str) -> Result<()> {
         self.locked().execute(
             "DELETE FROM call_participants WHERE call_id=?1 AND fp=?2",

@@ -1,5 +1,27 @@
 export type CallVideoDirection = 'sendrecv' | 'sendonly' | 'recvonly' | 'inactive' | 'stopped'
 
+interface AudioTrackMute {
+  enabled: boolean
+}
+
+interface AudioStreamMute {
+  getAudioTracks(): AudioTrackMute[]
+}
+
+export function applyMuteToAudioStreams(
+  streams: Array<AudioStreamMute | null | undefined>,
+  muted: boolean,
+): void {
+  const seen = new Set<AudioStreamMute>()
+  for (const stream of streams) {
+    if (!stream || seen.has(stream)) continue
+    seen.add(stream)
+    try {
+      for (const track of stream.getAudioTracks()) track.enabled = !muted
+    } catch {  }
+  }
+}
+
 export interface CallVideoTransceiver {
   direction: CallVideoDirection
 }

@@ -1,7 +1,9 @@
 import { services } from './index'
 import { isAndroidRuntime } from './screenShare'
 import { isWindowsRuntime, isIOSRuntime } from '../shared/runtime'
-import { setCallVideoSending } from './callMedia'
+import { applyMuteToAudioStreams, setCallVideoSending } from './callMedia'
+import { getParticipantPlaybackSettings, playbackStreamGain } from './callPlayback'
+import { participantTileId } from './callTiles'
 import { addVoiceParticipant, removeVoiceParticipant, setParticipantNickname, updateVoiceParticipantState, type CallParticipantView } from './callParticipants'
 import { isCollectiveRoom, leaveOutcome } from './callRoomRules'
 import { shouldInitiatePair } from './callRepair'
@@ -39,7 +41,7 @@ import {
 
 export type CallKind = 'voice' | 'video' | 'screen'
 
-import { parseWireSdp, parseWireCandidate } from './callWire'
+import { parseWireSdp, parseWireCandidate, type WireSdp } from './callWire'
 import { parseVoiceCallId } from './voiceChannelRef'
 export { parseWireSdp, parseWireCandidate } from './callWire'
 export type { WireSdp } from './callWire'
@@ -217,6 +219,7 @@ function attachRemoteTrack(
   try {
     const p = state.participants.find(x => x.fp === fp)
     if (!p) {
+      if (state.callId.startsWith('voice-')) return
       state.participants.push({ fp, nickname: fp.slice(0, 6), stream })
       onUpdate({ ...state })
       return
@@ -628,6 +631,7 @@ export class CallManager {
   private pendingAccepts = new Map<string, number>()
   private pendingRingings = new Map<string, number>()
   private pendingVoiceJoins = new Map<string, Set<string>>()
+  private pendingVoiceStates = new Map<string, Map<string, { muted: boolean; deafened: boolean }>>()
   private acceptedCalls = new Set<string>()
   private lastRemoteOffer = new Map<string, string>()
   private iceRestarts = new Map<string, number>()
@@ -722,11 +726,17 @@ export class CallManager {
   /** Contexto de mixagem do soundboard (separado do relay). */
   private sfxCtx: AudioContext | null = null
   private sfxDestination: MediaStreamAudioDestinationNode | null = null
+  private fxDestination: MediaStreamAudioDestinationNode | null = null
+  private fxSenders = new Map<RTCPeerConnection, RTCRtpSender>()
+  private voiceAudioSenders = new Map<RTCPeerConnection, RTCRtpSender>()
+  private sfxMicSource: MediaStreamAudioSourceNode | null = null
+  private remoteFxStreamIds = new Map<string, string>()
   /** Sender de áudio ao qual o soundboard está ligado (o da track do mic). */
   private sfxSender: RTCRtpSender | null = null
   /** Track de microfone usada pelo sink atual (revalida troca de dispositivo). */
   private sfxMicTrack: MediaStreamTrack | null = null
   private relayQueues = new Map<string, { nextSeq: number; nextTime: number; pending: Map<number, { buf: AudioBuffer; ts: number }> }>()
+  private relayPlaybackGains = new Map<string, GainNode>()
   private relayBc: BroadcastChannel | null = null
   private iceRecoveredOff: (() => void) | null = null
   private relayWindowHandler: ((e: Event) => void) | null = null
@@ -916,21 +926,7 @@ export class CallManager {
             othersRemain: outros.length > 0,
           })
           if (decisao === 'keep' && !saiuEu) {
-            if (fp && fp !== this.myFp) {
-              this.pendingOffers.delete(fp)
-              try { this.pcs.get(fp)?.close() } catch {  }
-              this.pcs.delete(fp)
-              this.iceRestarts.delete(fp)
-              this.localIce.delete(fp)
-              this.lastRemoteOffer.delete(fp)
-              this.pendingIce.delete(fp)
-              const cur = this.state
-              if (cur && removeVoiceParticipant(cur.participants, fp)) {
-                try { this.publishRoom() } catch {  }
-                this.onUpdate({ ...cur })
-              }
-              this.onCallNotice?.(`${fp.slice(0, 8)} saiu da chamada`)
-            }
+            if (fp && fp !== this.myFp) this.removePeerEverywhere(st.callId, fp)
             return
           }
           this.applyPhase('remote-ended')
@@ -1084,7 +1080,7 @@ export class CallManager {
         if (this.state?.callId !== callId || pc.signalingState !== 'have-local-offer') continue
         const desc = pc.localDescription
         if (!desc || desc.type !== 'offer') continue
-        await services.callOffer(fp, callId, JSON.stringify(desc)).catch(() => {})
+        await services.callOffer(fp, callId, this.serializeDescription(pc, desc)).catch(() => {})
       } catch {  }
     }
   }
@@ -1319,7 +1315,7 @@ export class CallManager {
         this.iceRestarts.delete(fp)
         this.localIce.delete(fp)
         this.lastRemoteOffer.delete(fp)
-        this.createPC(fp, st.callId, true).catch(() => {})
+        this.createPC(fp, st.callId, this.myFp > fp).catch(() => {})
       }
       this.onUpdate({ ...st })
     } catch {  }
@@ -1337,7 +1333,7 @@ export class CallManager {
       if (!p) {
         // Sem aceite só entra no roster; a malha nasce no accept (evita offer precoce).
         if (this.pcs.has(fp) || nativo || !aceita) this.markJoined(fp)
-        else if (isCallPhaseActive(st.phase)) void this.createPC(fp, callId, true).catch(() => {})
+        else if (isCallPhaseActive(st.phase)) void this.createPC(fp, callId, this.myFp > fp).catch(() => {})
         return
       }
       if (p.disconnected) {
@@ -1345,7 +1341,7 @@ export class CallManager {
         this.onUpdate({ ...st })
       }
       if (!this.pcs.has(fp) && isCallPhaseActive(st.phase) && !nativo && aceita) {
-        this.createPC(fp, callId, true).catch(() => {  })
+        this.createPC(fp, callId, this.myFp > fp).catch(() => {  })
       }
     } catch {  }
   }
@@ -1372,25 +1368,64 @@ export class CallManager {
         !this.pcs.has(fp) &&
         isCallPhaseActive(st.phase)
       ) {
-        void this.createPC(fp, callId, true).catch(() => {  })
+        void this.createPC(fp, callId, this.myFp > fp).catch(() => {  })
       }
     } catch {  }
   }
 
+  private removePeerEverywhere(callId: string, fp: string): string | null {
+    const st = this.state
+    if (!st || st.callId !== callId || !fp || fp === this.myFp) return null
+    const participant = st.participants.find(p => p.fp === fp)
+    const name = participant?.nickname || fp.slice(0, 8)
+    const removed = removeVoiceParticipant(st.participants, fp)
+    this.pendingVoiceJoins.get(callId)?.delete(fp)
+    this.pendingVoiceStates.get(callId)?.delete(fp)
+    this.pendingOffers.delete(fp)
+    this.pendingAnswers.delete(fp)
+    this.pendingIce.delete(fp)
+    this.localIce.delete(fp)
+    this.lastRemoteOffer.delete(fp)
+    this.remoteFxStreamIds.delete(fp)
+    this.iceRestarts.delete(fp)
+    this.renegociacaoPendente.delete(fp)
+    this.offerQueue.delete(fp)
+    this.pairStuckSince.delete(fp)
+    this.soloWaitSince.delete(fp)
+    this.nativeVideoSeqs.delete(fp)
+    this.relayQueues.delete(fp)
+    const relayGain = this.relayPlaybackGains.get(fp)
+    if (relayGain) {
+      try { relayGain.disconnect() } catch {  }
+      this.relayPlaybackGains.delete(fp)
+    }
+    const pc = this.pcs.get(fp)
+    if (pc) {
+      this.voiceAudioSenders.delete(pc)
+      this.fxSenders.delete(pc)
+      this.screenAudioSenders.delete(pc)
+      try { pc.close() } catch {  }
+      this.pcs.delete(fp)
+    }
+    this.dropInvite(fp)
+    if (removed) {
+      if (!callId.startsWith('voice-')) this.publishRoom()
+      this.onUpdate({ ...st })
+      this.onCallNotice?.(`${name} saiu da chamada`)
+      return name
+    }
+    return null
+  }
+
   private onVoiceParticipantLeft(callId: string, fp: string) {
     try {
-      const st = this.state
-      if (!st || st.callId !== callId || !fp || fp === this.myFp) return
-      this.pendingOffers.delete(fp)
-      if (!removeVoiceParticipant(st.participants, fp)) return
-      try { this.pcs.get(fp)?.close() } catch {  }
-      this.pcs.delete(fp)
-      this.iceRestarts.delete(fp)
-      this.localIce.delete(fp)
-      this.lastRemoteOffer.delete(fp)
-      this.pendingIce.delete(fp)
-      this.renegociacaoPendente.delete(fp)
-      this.onUpdate({ ...st })
+      if (!fp || fp === this.myFp) return
+      if (!this.state || this.state.callId !== callId) {
+        this.pendingVoiceJoins.get(callId)?.delete(fp)
+        this.pendingVoiceStates.get(callId)?.delete(fp)
+        return
+      }
+      this.removePeerEverywhere(callId, fp)
     } catch {  }
   }
 
@@ -1403,6 +1438,9 @@ export class CallManager {
           let set = this.pendingVoiceJoins.get(callId)
           if (!set) { set = new Set(); this.pendingVoiceJoins.set(callId, set) }
           set.add(fp)
+          let states = this.pendingVoiceStates.get(callId)
+          if (!states) { states = new Map(); this.pendingVoiceStates.set(callId, states) }
+          states.set(fp, { muted, deafened })
         }
         return
       }
@@ -1725,10 +1763,12 @@ export class CallManager {
     }
     try {
       const states = await services.voiceStates(communityId, channelId)
-      for (const [fp] of states) {
+      for (const [fp, muted, deafened] of states) {
         if (!fp || fp === me.fingerprint) continue
         if (!this.state.participants.some((p: any) => p.fp === fp)) {
-          this.state.participants.push({ fp, nickname: fp.slice(0, 6) })
+          this.state.participants.push({ fp, nickname: fp.slice(0, 6), muted: !!muted, deafened: !!deafened })
+        } else {
+          updateVoiceParticipantState(this.state.participants, fp, !!muted, !!deafened)
         }
         // Não cria PC para todo mundo: quem tem fp maior inicia, o outro espera
         // a oferta. Criar dos dois lados dava duas m-lines e a call "conectava"
@@ -1736,21 +1776,26 @@ export class CallManager {
         const euInicio = shouldInitiatePair({
           myFp: me.fingerprint, peerFp: fp, hasPair: this.pcs.has(fp), nowMs: Date.now(),
         })
-        if (euInicio) {
-          try { await this.createPC(fp, callId, true) } catch {  }
+        if (!this.pcs.has(fp)) {
+          try { await this.createPC(fp, callId, euInicio) } catch {  }
         }
       }
     } catch {  }
     const adiantados = this.pendingVoiceJoins.get(callId)
+    const estadosAdiantados = this.pendingVoiceStates.get(callId)
     this.pendingVoiceJoins.delete(callId)
+    this.pendingVoiceStates.delete(callId)
     if (adiantados) {
       for (const fp of adiantados) {
         if (!fp || fp === me.fingerprint) continue
         if (!this.state.participants.some((p: any) => p.fp === fp)) {
-          this.state.participants.push({ fp, nickname: fp.slice(0, 6) })
+          const pending = estadosAdiantados?.get(fp)
+          this.state.participants.push({ fp, nickname: fp.slice(0, 6), muted: pending?.muted, deafened: pending?.deafened })
         }
+        const pending = estadosAdiantados?.get(fp)
+        if (pending) updateVoiceParticipantState(this.state.participants, fp, pending.muted, pending.deafened)
         if (!this.pcs.has(fp)) {
-          try { await this.createPC(fp, callId, true) } catch {  }
+          try { await this.createPC(fp, callId, me.fingerprint > fp) } catch {  }
         }
       }
     }
@@ -1796,14 +1841,30 @@ export class CallManager {
                 this.onUpdate({ ...cur })
               }
               if (this.pcs.has(fp)) continue
-              const euInicio = !!this.myFp && this.myFp > fp
-              const esperouOsOutros = !!this.myFp && this.myFp < fp && ms >= 3500
-              if (!euInicio && !esperouOsOutros) continue
+              const euInicio = shouldInitiatePair({
+                myFp: this.myFp,
+                peerFp: fp,
+                hasPair: false,
+                waitingSinceMs: cur.startAt,
+                nowMs: Date.now(),
+              })
+              if (!euInicio) continue
               try { await this.createPC(fp, callId, true) } catch {  }
             }
           }).catch(() => {  })
         }, ms)
       } catch {  }
+    }
+  }
+
+  activeCallInfo(): { callId: string; myFp: string; participantFps: string[]; participants: { fp: string; nickname?: string }[] } | null {
+    const st = this.state
+    if (!st || !isCallPhaseActive(st.phase)) return null
+    return {
+      callId: st.callId,
+      myFp: this.myFp,
+      participantFps: st.participants.map(p => p.fp).filter(Boolean),
+      participants: st.participants.map(p => ({ fp: p.fp, nickname: p.nickname })),
     }
   }
 
@@ -1884,6 +1945,7 @@ export class CallManager {
     if (this.state && this.state.callId !== callId && isCallPhaseActive(this.state.phase)) {
       throw new Error('já existe uma chamada em andamento — encerre a atual antes de atender outra')
     }
+    this.endedCalls.delete(callId)
     this.acceptedCalls.add(callId)
     await detectNativeVoice(true)
     if (nativeVoiceAvailable === true) {
@@ -2088,6 +2150,10 @@ export class CallManager {
   }
   private stopRelayFull() {
     this.stopRelaySender()
+    for (const gain of this.relayPlaybackGains.values()) {
+      try { gain.disconnect() } catch {  }
+    }
+    this.relayPlaybackGains.clear()
     try { void this.relayAudioCtx?.close() } catch {  }
     this.relayAudioCtx = null
     this.relayHeaderBytes = null
@@ -2251,17 +2317,11 @@ export class CallManager {
       void this.playRelayChunk(fromFp, chunk)
     } catch {  }
   }
-  /** Nó de mixagem do soundboard; sem track de mic viva não há o que mixar. */
   private ensureSoundboardSink(): void {
     try {
       const mic = this.localStream?.getAudioTracks().find(t => t.readyState === 'live') ?? null
-      // O sink antigo pode estar apontando para um microfone morto/trocado
-      // (recuperação de mic, troca de dispositivo). Sem revalidar, o efeito
-      // continuava "tocando" num grafo que ninguém enviava.
-      if (this.sfxDestination && this.sfxMicTrack === mic) return
-      // Sem mic ainda dá para montar o sink (só efeito). Antes `if (!mic) return`
-      // deixava o botão mudo para quem entrou sem microfone.
-      if (this.sfxDestination) this.stopSoundboard()
+      if (this.sfxDestination && this.fxDestination && this.sfxMicTrack === mic) return
+      if (this.sfxDestination) this.stopSoundboard(true)
       const AC: any = typeof AudioContext !== 'undefined' ? AudioContext : (typeof window !== 'undefined' ? (window as any).webkitAudioContext : null)
       if (!AC) return
       this.sfxCtx = this.sfxCtx && this.sfxCtx.state !== 'closed' ? this.sfxCtx : new AC()
@@ -2269,63 +2329,96 @@ export class CallManager {
       if (!ctx || ctx.state === 'closed') return
       try { if (ctx.state === 'suspended') void ctx.resume().catch(() => {}) } catch {  }
       this.sfxDestination = ctx.createMediaStreamDestination()
+      if (!this.fxDestination) this.fxDestination = ctx.createMediaStreamDestination()
+      applyMuteToAudioStreams([this.sfxDestination.stream], !!this.state?.muted)
       if (mic) {
         try {
-          const src = ctx.createMediaStreamSource(new MediaStream([mic]))
-          src.connect(this.sfxDestination)
+          this.sfxMicSource = ctx.createMediaStreamSource(new MediaStream([mic]))
+          this.sfxMicSource.connect(this.sfxDestination)
         } catch {  }
       }
       this.sfxMicTrack = mic
       this.mixSoundboardIntoPeers()
-      soundboard.attach({ ctx, destination: this.sfxDestination })
+      soundboard.attach({ ctx, destination: this.sfxDestination, effectDestination: this.fxDestination })
     } catch {  }
   }
 
-  /** Troca a track enviada pela mixada (mic+efeitos) sem renegociar o SDP. */
+  private async publishEffectsIntoPeers(): Promise<void> {
+    const stream = this.fxDestination?.stream ?? null
+    const track = stream?.getAudioTracks()[0] ?? null
+    if (!stream || !track) return
+    for (const [fp, pc] of this.pcs) {
+      try {
+        if (pc.signalingState === 'closed' || this.relayActive) continue
+        const mic = this.localStream?.getAudioTracks().find(t => t.readyState === 'live') ?? null
+        const voice = this.voiceAudioSenders.get(pc)
+        if (voice && mic && voice.track !== mic) await voice.replaceTrack(mic)
+        let sender: RTCRtpSender | null = this.fxSenders.get(pc) ?? pc.getSenders().find(s => s.track === track) ?? null
+        let negotiate = false
+        if (!sender) {
+          sender = pc.addTransceiver(track, { direction: 'sendrecv', streams: [stream] }).sender
+          negotiate = true
+        } else if (sender.track !== track) {
+          await sender.replaceTrack(track)
+        }
+        this.fxSenders.set(pc, sender)
+        if (negotiate && pc.remoteDescription && pc.signalingState === 'stable') await this.renegotiate(fp, pc)
+      } catch {  }
+    }
+  }
+
   private mixSoundboardIntoPeers(): void {
+    if (!this.relayActive) {
+      void this.publishEffectsIntoPeers().catch(() => {  })
+      return
+    }
     const mixed = this.sfxDestination?.stream.getAudioTracks()[0] ?? null
     if (!mixed) return
     for (const pc of this.pcs.values()) {
       try {
         if (pc.signalingState === 'closed') continue
-        // Sender de áudio pode existir SEM track (transceiver recvonly criado
-        // por ensureMlines). Procurar só `s.track?.kind === 'audio'` deixava
-        // esse caso de fora e o efeito não saía.
-        const sender =
-          pc.getSenders().find(s => s.track?.kind === 'audio')
+        const screenSender = this.screenAudioSenders.get(pc)
+        const fxSender = this.fxSenders.get(pc)
+        const sender = this.voiceAudioSenders.get(pc)
+          ?? pc.getSenders().find(s => s.track?.kind === 'audio' && s !== screenSender && s !== fxSender)
           ?? pc.getTransceivers().find(t =>
-            (t.sender?.track?.kind ?? t.receiver?.track?.kind) === 'audio')?.sender
+            (t.sender?.track?.kind ?? t.receiver?.track?.kind) === 'audio' && t.sender !== screenSender && t.sender !== fxSender)?.sender
           ?? null
         if (!sender) continue
-        if (sender.track === mixed) continue
-        if (this.screenAudioSenders.get(pc) === sender) continue
-        void sender.replaceTrack(mixed).catch(() => {  })
+        if (sender.track !== mixed) void sender.replaceTrack(mixed).catch(() => {  })
+        this.voiceAudioSenders.set(pc, sender)
         this.sfxSender = sender
+        if (fxSender) void fxSender.replaceTrack(null).catch(() => {  })
       } catch {  }
     }
   }
 
-  private stopSoundboard(): void {
+  private stopSoundboard(preserveFx = false): void {
     try { soundboard.stop() } catch {  }
     try { soundboard.detach() } catch {  }
+    try { this.sfxMicSource?.disconnect() } catch {  }
+    this.sfxMicSource = null
     this.sfxSender = null
     this.sfxMicTrack = null
+    this.sfxDestination = null
+    if (preserveFx) return
     try { if (this.sfxCtx && this.sfxCtx.state !== 'closed') void this.sfxCtx.close().catch(() => {}) } catch {  }
     this.sfxCtx = null
-    this.sfxDestination = null
+    this.fxDestination = null
+    this.fxSenders.clear()
   }
 
   /** Toca um efeito do soundboard. `toPeers=false` = só local (prévia). */
   async playSound(meta: SoundMeta, toPeers = true): Promise<boolean> {
-    if (!toPeers) {
-      return soundboard.play(meta, false)
-    }
+    if (!toPeers) return soundboard.play(meta, false)
     this.ensureSoundboardSink()
-    return soundboard.play(meta, !!this.sfxDestination)
+    if (!this.relayActive) await this.publishEffectsIntoPeers()
+    return soundboard.play(meta, this.relayActive ? !!this.sfxDestination : !!this.fxDestination)
   }
 
   soundboardLive(): boolean {
-    return !!this.sfxDestination
+    if (this.state?.nativeMedia) return false
+    return this.relayActive ? !!this.sfxDestination && !this.state?.muted : !!this.fxDestination
   }
 
   private ensureAudioCtx(): AudioContext | null {
@@ -2391,7 +2484,15 @@ export class CallManager {
         if (entry.nextTime < now + 0.02) entry.nextTime = now + 0.05
         const src = ctx.createBufferSource()
         src.buffer = item.buf
-        try { src.connect(ctx.destination) } catch {  }
+        let gain = this.relayPlaybackGains.get(fp) ?? null
+        if (!gain) {
+          gain = ctx.createGain()
+          gain.connect(ctx.destination)
+          this.relayPlaybackGains.set(fp, gain)
+        }
+        const playback = getParticipantPlaybackSettings(participantTileId(fp))
+        gain.gain.value = this.state?.deafened || playback.muted ? 0 : playbackStreamGain(playback.volume)
+        try { src.connect(gain) } catch {  }
         try { src.start(entry.nextTime) } catch {  }
         entry.nextTime += item.buf.duration
         this.markRelayAudioLive()
@@ -2411,18 +2512,31 @@ export class CallManager {
         const novo = await getLocalMedia({ audio: audioConstraintsFromPrefs(depois) })
         const track = novo?.getAudioTracks()[0]
         if (track) {
+          track.enabled = !this.state?.muted
           if (this.localStream) {
             try { this.localStream.addTrack(track) } catch {  }
             if (audioTrack) { try { this.localStream.removeTrack(audioTrack); audioTrack.stop() } catch {  } }
           } else {
             try { this.localStream = new MediaStream([track]) } catch {  }
           }
-          for (const pc of this.pcs.values()) {
-            try {
-              const sender = pc.getSenders().find((s) => s.track?.kind === 'audio') ?? null
-              if (sender) await sender.replaceTrack(track)
-            } catch {  }
+          this.ensureSoundboardSink()
+          const mixed = this.relayActive ? this.sfxDestination?.stream.getAudioTracks()[0] ?? null : null
+          if (!mixed) {
+            for (const pc of this.pcs.values()) {
+              try {
+                const screenSender = this.screenAudioSenders.get(pc)
+                const fxSender = this.fxSenders.get(pc)
+                const sender = this.voiceAudioSenders.get(pc)
+                  ?? pc.getSenders().find((s) => s.track?.kind === 'audio' && s !== screenSender && s !== fxSender)
+                  ?? null
+                if (sender) {
+                  await sender.replaceTrack(track)
+                  this.voiceAudioSenders.set(pc, sender)
+                }
+              } catch {  }
+            }
           }
+          applyMuteToAudioStreams([this.localStream, this.sfxDestination?.stream], !!this.state?.muted)
         }
       } catch (e) {
         setCallMediaPrefs({ audioInputId: antes.audioInputId })
@@ -2755,7 +2869,6 @@ export class CallManager {
 
   canAccept(callId: string): string | null {
     if (this.accepting.has(callId)) return 'aceitando…'
-    if (this.endedCalls.has(callId)) return 'essa chamada já foi encerrada'
     if (this.state && this.state.callId !== callId && isCallPhaseActive(this.state.phase)) {
       return 'já existe uma chamada em andamento — encerre a atual antes de atender outra'
     }
@@ -2779,6 +2892,7 @@ export class CallManager {
           this.scheduleMicRecovery(callId)
           return
         }
+        track.enabled = !st.muted
         if (this.localStream) {
           try { this.localStream.addTrack(track) } catch {  }
         } else {
@@ -2788,6 +2902,7 @@ export class CallManager {
         // O mic mudou: o sink apontava para a track morta. Sem reconstruir,
         // o efeito tocava num grafo que ninguém enviava.
         try { this.ensureSoundboardSink() } catch {  }
+        applyMuteToAudioStreams([this.localStream, this.sfxDestination?.stream], st.muted)
         const anexados = this.attachMissingLocalTracks()
         for (const fp of anexados) {
           const pc = this.pcs.get(fp)
@@ -2840,6 +2955,9 @@ export class CallManager {
       this.stopCallForeground()
       this.pcs.forEach((pc) => { try { pc.close() } catch {  } })
       this.pcs.clear()
+      this.voiceAudioSenders.clear()
+      this.fxSenders.clear()
+      this.remoteFxStreamIds.clear()
       this.localStream?.getTracks().forEach((t) => { try { t.stop() } catch {  } })
       this.localStream = null
       this.resetScreenRuntime()
@@ -2850,6 +2968,7 @@ export class CallManager {
       this.pendingAnswers.clear()
       this.pendingRingings.clear()
       this.pendingVoiceJoins.clear()
+      this.pendingVoiceStates.clear()
       this.acceptedCalls.clear()
       this.lastRemoteOffer.clear()
       this.iceReports.clear()
@@ -2918,51 +3037,13 @@ export class CallManager {
   }
 
   async leaveVoice(communityId: string, channelId: string) {
-    await services.voiceLeave(communityId, channelId)
-    if (this.state?.callId.startsWith('voice-')) {
-      this.stopQualityMonitor()
-      this.stopReconnectWatchdog()
-      this.stopConnectWatchdog()
-      this.stopOutgoingWatchdog()
-      this.stopIncomingWatchdog()
-      this.clearIceRestartTimers()
-      this.stopMicRecovery()
-      this.stopCallForeground()
-      try { this.stopRelayFull() } catch {  }
-      this.badWindows = 0
-      this.prevLost.clear()
-      try { this.lastStats.clear() } catch {  }
-      this.lastFailureCause = null
-      try { this.lastNativeStats = null } catch {  }
-      this.qualityNotice = null
-      this.pendingIce.clear()
-      this.localIce.clear()
-      this.pendingOffers.clear()
-      this.pendingAnswers.clear()
-      this.pendingRingings.clear()
-      this.pendingVoiceJoins.clear()
-      this.acceptedCalls.clear()
-      this.lastRemoteOffer.clear()
-      this.iceReports.clear()
-      this.iceRestarts.clear()
-      this.pairStuckSince.clear()
-      this.soloWaitSince.clear()
-      this.pcs.forEach(pc => { try { pc.close() } catch {  } })
-      this.pcs.clear()
-      this.localStream?.getTracks().forEach(t => { try { t.stop() } catch {  } })
-      this.resetScreenRuntime()
-      this.localStream = null
-      this.closeRoom()
-      this.state = null
-      this.lastPhase = 'ended'
-      this.leavingCalls.clear()
-      this.accepting.clear()
-      this.cameraBusy = false
-      this.onUpdate(null as any)
-    }
+    const ref = this.state ? parseVoiceCallId(this.state.callId, this.state.convId) : null
+    if (!ref || ref.communityId !== communityId || ref.channelId !== channelId) return
+    await this.leave()
   }
 
   private resetScreenRuntime(): void {
+    this.screenGen += 1
     this.stopScreenStatsTimer()
     try { if (this.screenRecoveryTimer) clearTimeout(this.screenRecoveryTimer) } catch {  }
     this.screenRecoveryTimer = null
@@ -2990,12 +3071,11 @@ export class CallManager {
     if (!this.state) return
     this.state.muted = !this.state.muted
     const muted = this.state.muted
-    const seen = new Set<MediaStream>()
-    for (const s of [this.localStream, this.relayRecStream]) {
-      if (!s || seen.has(s)) continue
-      seen.add(s)
-      try { s.getAudioTracks().forEach(t => { t.enabled = !muted }) } catch {  }
-    }
+    applyMuteToAudioStreams([
+      this.localStream,
+      this.relayRecStream,
+      this.sfxDestination?.stream,
+    ], muted)
     if ((this.state as any)?.nativeMedia) {
       services.voiceSetMuted(this.state.callId, muted).catch(() => {})
     }
@@ -3014,14 +3094,11 @@ export class CallManager {
     if (!this.state) return
     this.state.deafened = !this.state.deafened
     if (this.state.deafened) this.state.muted = true
-    try {
-      const seen = new Set<MediaStream>()
-      for (const s of [this.localStream, this.relayRecStream]) {
-        if (!s || seen.has(s)) continue
-        seen.add(s)
-        s.getAudioTracks().forEach(t => { t.enabled = !this.state!.muted })
-      }
-    } catch {  }
+    applyMuteToAudioStreams([
+      this.localStream,
+      this.relayRecStream,
+      this.sfxDestination?.stream,
+    ], this.state.muted)
     if ((this.state as any)?.nativeMedia) {
       services.voiceSetDeafened(this.state.callId, this.state.deafened).catch(() => {})
       if (this.state.deafened) services.voiceSetMuted(this.state.callId, true).catch(() => {})
@@ -3056,16 +3133,17 @@ export class CallManager {
         this.onCallNotice?.(lastErr ? `vídeo nativo falhou: ${lastErr}` : 'vídeo nativo falhou')
         throw new Error(lastErr ? `não foi possível ligar o vídeo nativo: ${lastErr}` : 'não foi possível ligar o vídeo nativo')
       }
+      if (ok < targets.length) this.onCallNotice?.(`o vídeo abriu para ${ok} de ${targets.length} participantes${lastErr ? ` — ${lastErr}` : ''}`)
+      if (source === 'camera') st.cameraOn = true
+      else st.sharing = true
     } else {
       for (const p of targets) {
         try { await services.voiceVideoStop(st.callId, p.fp) } catch {  }
       }
       if (source === 'camera') st.cameraOn = false
-      else {
-        st.sharing = false
-        this.broadcastScreenSignal(false)
-      }
+      else st.sharing = false
     }
+    this.broadcastScreenSignal(st.sharing, st.cameraOn)
     this.onUpdate({ ...st })
   }
 
@@ -3122,17 +3200,8 @@ export class CallManager {
           if (addVoiceParticipant(cur.participants, fp)) changed = true
           if (updateVoiceParticipantState(cur.participants, fp, !!muted, !!deafened)) changed = true
         }
-        // Saiu gente: some da tela. Antes o roster só ADICIONAVA, então quem
-        // saía continuava aparecendo para sempre em quem ficou.
-        const restantes = (cur.participants ?? []).filter((p: any) => {
-          if (!p?.fp || p.fp === this.myFp) return true
-          if (noMotor.has(p.fp)) return true
-          changed = true
-          try { this.pcs.get(p.fp)?.close() } catch {  }
-          this.pcs.delete(p.fp)
-          return false
-        })
-        if (restantes.length !== (cur.participants ?? []).length) cur.participants = restantes
+        const ausentes = cur.participants.filter(p => p.fp && p.fp !== this.myFp && !noMotor.has(p.fp))
+        for (const participant of ausentes) this.removePeerEverywhere(callId, participant.fp)
         if (changed) this.onUpdate({ ...cur })
         // Entrou alguém e ainda não há PC: monta a malha (quem tem fp maior
         // inicia), senão a pessoa fica na lista sem nunca conectar.
@@ -3373,6 +3442,7 @@ export class CallManager {
     } finally {
       this.cameraBusy = false
     }
+    this.broadcastScreenSignal(!!this.state.sharing, !!this.state.cameraOn)
     this.onUpdate({ ...this.state })
   }
 
@@ -3509,19 +3579,23 @@ export class CallManager {
     try {
       return await md.getDisplayMedia(constraints) as MediaStream
     } catch (e) {
+      const first = classifyScreenShareError(e)
+      if (first.code === 'denied' || first.code === 'cancelled' || first.code === 'no-source') throw first
+      let last: unknown = e
       const derived = derivedDisplayConstraints(constraints)
       if (derived) {
         try {
           return await md.getDisplayMedia(derived) as MediaStream
-        } catch { /* cai para o último degrau */ }
+        } catch (next) { last = next }
       }
       try {
         return await md.getDisplayMedia({ video: true, audio: false } as never) as MediaStream
-      } catch {
+      } catch (next) {
+        last = next
         try {
           return await md.getDisplayMedia({ video: true } as never) as MediaStream
-        } catch {
-          throw e
+        } catch (finalError) {
+          throw finalError ?? last
         }
       }
     }
@@ -3947,9 +4021,16 @@ export class CallManager {
     } catch (e) {
       const err = classifyScreenShareError(e)
       this.setScreenError(err.code, err.message)
-      if (this.state && !wasSharing && gen === this.screenGen) {
+      if (this.state && gen === this.screenGen) {
+        this.stopScreenStatsTimer()
+        try { await this.clearScreenAudioSenders() } catch {  }
+        this.stopScreenStreamOnly()
+        this.screenMonitor.detach()
+        this.screenLastSize = ''
         this.state.sharing = false
-        this.broadcastScreenSignal(false)
+        try { await this.restoreCameraAfterScreen() } catch {  }
+        const cameraOn = !!this.localStream?.getVideoTracks().some(cam => cam.readyState === 'live' && cam.enabled)
+        this.broadcastScreenSignal(false, cameraOn)
         this.onUpdate({ ...this.state })
       }
       throw err
@@ -4172,13 +4253,21 @@ export class CallManager {
         services.callAddParticipant(porta, callId, fp, '').catch(() => {})
       }
       if (!this.pcs.has(porta)) {
-        void this.createPC(porta, callId, true).catch(() => {  })
+        void this.createPC(porta, callId, this.myFp > porta).catch(() => {  })
       }
     }
   }
 
   private isPolite(peerFp: string): boolean {
     return this.myFp > peerFp
+  }
+
+  private serializeDescription(pc: RTCPeerConnection, desc: { type: string; sdp?: string }): string {
+    const fxStreamId = this.fxDestination?.stream.id ?? ''
+    if (this.relayActive || !fxStreamId || !this.fxSenders.has(pc) || !desc.sdp?.includes(fxStreamId)) {
+      return JSON.stringify(desc)
+    }
+    return JSON.stringify({ ...desc, fxStreamId })
   }
 
   private attachLocalStreamToPC(pc: RTCPeerConnection) {
@@ -4193,22 +4282,41 @@ export class CallManager {
       for (const s of streams) {
         for (const t of s.getTracks()) {
           try {
-            if (t.kind === 'audio' && mixed && s === this.localStream) {
-              const ja = pc.getSenders().some(x => x.track === t)
-              if (ja) continue
-              // Reusa a m-line de ÁUDIO que já existe (inclusive recvonly),
-              // nunca um sender de vídeo. `!x.track` sozinho pegava o primeiro
-              // sender vazio, que podia ser o de vídeo.
-              const senderAudio = pc
-                .getTransceivers()
-                .find(tr => (tr.sender?.track?.kind ?? tr.receiver?.track?.kind) === 'audio')
-                ?.sender ?? null
-              if (senderAudio) { void senderAudio.replaceTrack(mixed).catch(() => {  }); continue }
-              pc.addTrack(mixed, this.sfxDestination!.stream)
-              continue
+            if (t.kind === 'video' && s === this.localStream && this.screenStream && this.state?.sharing) continue
+            if (t.kind === 'audio' && s === this.localStream) {
+              const fxSender = this.fxSenders.get(pc)
+              const screenSender = this.screenAudioSenders.get(pc)
+              let voiceSender = this.voiceAudioSenders.get(pc) ?? null
+              if (this.relayActive && mixed) {
+                voiceSender = voiceSender ?? pc.getTransceivers().find(tr =>
+                  (tr.sender?.track?.kind ?? tr.receiver?.track?.kind) === 'audio'
+                  && tr.sender !== screenSender && tr.sender !== fxSender)?.sender ?? null
+                if (voiceSender) {
+                  void voiceSender.replaceTrack(mixed).catch(() => {  })
+                } else {
+                  voiceSender = pc.addTrack(mixed, this.sfxDestination!.stream)
+                }
+                this.voiceAudioSenders.set(pc, voiceSender)
+                continue
+              }
+              if (voiceSender) {
+                if (voiceSender.track !== t) void voiceSender.replaceTrack(t).catch(() => {  })
+                continue
+              }
+              const existingVoice = pc.getSenders().find(x => x.track === t)
+              if (existingVoice) {
+                this.voiceAudioSenders.set(pc, existingVoice)
+                continue
+              }
             }
             const already = pc.getSenders().some(x => x.track === t)
-            if (already) continue
+            if (already) {
+              if (t.kind === 'audio' && s === this.screenStream) {
+                const sender = pc.getSenders().find(x => x.track === t)
+                if (sender) this.screenAudioSenders.set(pc, sender)
+              }
+              continue
+            }
             if (t.kind === 'video') {
               const tr = this.findVideoTransceiver(pc)
               if (tr && !tr.sender.track) {
@@ -4217,13 +4325,14 @@ export class CallManager {
                 continue
               }
             }
-            pc.addTrack(t, s)
+            const added = pc.addTrack(t, s)
+            if (t.kind === 'audio' && s === this.localStream) this.voiceAudioSenders.set(pc, added)
+            if (t.kind === 'audio' && s === this.screenStream) this.screenAudioSenders.set(pc, added)
           } catch {  }
         }
       }
     } catch {  }
     this.ensureMlines(pc)
-    // Garante que TODOS os senders de áudio apontem para a mixada.
     this.mixSoundboardIntoPeers()
   }
 
@@ -4273,6 +4382,40 @@ export class CallManager {
         // Stream sem nenhuma trilha viva não é mídia: é resíduo de negociação.
         const temViva = (st.getTracks?.() ?? []).some((t) => t.readyState === 'live')
         if (!temViva) return
+        for (const track of st.getVideoTracks()) {
+          const sync = () => {
+            const current = this.state
+            const participant = current?.participants.find(p => p.fp === fp)
+            if (!current || !participant) return
+            const active = track.readyState === 'live' && track.enabled && !track.muted
+            let changed = false
+            if (participant.stream === st) {
+              participant.cameraOn = active
+              changed = true
+            }
+            if (participant.screenStream === st) {
+              participant.sharing = active
+              changed = true
+            }
+            if (changed) this.onUpdate({ ...current })
+          }
+          track.addEventListener('ended', sync)
+          track.addEventListener('mute', sync)
+          track.addEventListener('unmute', sync)
+        }
+        if (this.remoteFxStreamIds.get(fp) === st.id) {
+          if (st.getVideoTracks().length > 0) return
+          let participant = this.state?.participants.find(p => p.fp === fp)
+          if (!participant && !callId.startsWith('voice-')) {
+            this.markJoined(fp)
+            participant = this.state?.participants.find(p => p.fp === fp)
+          }
+          if (participant) {
+            participant.fxStream = st
+            if (this.state) this.onUpdate({ ...this.state })
+          }
+          return
+        }
         if (this.state) attachRemoteTrack(this.state, (s) => this.onUpdate(s), fp, st)
       } catch {  }
       try {
@@ -4528,7 +4671,7 @@ export class CallManager {
         const offer = await applyOfferInStable(pc, opts)
         if (!offer) return false
         if ((this.state && this.state.callId !== callId) || this.pcs.get(fp) !== pc) return false
-        await services.callOffer(fp, callId, JSON.stringify(offer))
+        await services.callOffer(fp, callId, this.serializeDescription(pc, offer))
         await this.flushPendingAnswer(fp, pc, callId)
         return true
       })
@@ -4550,6 +4693,11 @@ export class CallManager {
         return
       }
       try { anterior.close() } catch {  }
+      this.voiceAudioSenders.delete(anterior)
+      this.fxSenders.delete(anterior)
+      this.remoteFxStreamIds.delete(fp)
+      const participant = this.state?.participants.find(p => p.fp === fp)
+      if (participant) participant.fxStream = undefined
     }
     const pc = newPeerConnection()
     this.pcs.set(fp, pc)
@@ -4622,7 +4770,7 @@ export class CallManager {
             this.renegociacaoPendente.delete(fp)
             continue
           }
-          await services.callOffer(fp, st.callId, JSON.stringify({ type: 'offer', sdp: local.sdp })).catch(() => {})
+          await services.callOffer(fp, st.callId, this.serializeDescription(pc, { type: 'offer', sdp: local.sdp })).catch(() => {})
           const feitas = pend.tentativas + 1
           if (feitas >= CallManager.MAX_RENEGOCIACOES) this.renegociacaoPendente.delete(fp)
           else this.renegociacaoPendente.set(fp, { since: Date.now(), mode: 'new', tentativas: feitas })
@@ -4775,7 +4923,7 @@ export class CallManager {
       // remoteDescription é SDP puro: comparar os dois crus nunca casava e a
       // answer nunca era reenviada.
       if (!remote?.sdp || remote.sdp !== offerSdp) return
-      await services.callAnswer(fp, callId, JSON.stringify({ type: 'answer', sdp: local.sdp })).catch(() => {})
+      await services.callAnswer(fp, callId, this.serializeDescription(pc, { type: 'answer', sdp: local.sdp })).catch(() => {})
     } catch {  }
   }
 
@@ -4800,7 +4948,9 @@ export class CallManager {
       }
       return
     }
-    this.markJoined(fromFp)
+    if (!callId.startsWith('voice-') || this.state.participants.some(p => p.fp === fromFp)) {
+      this.markJoined(fromFp)
+    }
 
     let pc = this.pcs.get(fromFp)
     if (pc && (pc.connectionState === 'closed' || pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed')) {
@@ -4845,7 +4995,7 @@ export class CallManager {
     callId: string,
     sdpStr: string,
     pc: RTCPeerConnection,
-    offer: RTCSessionDescriptionInit,
+    offer: WireSdp,
   ): Promise<void> {
     if (this.pcs.get(fromFp) !== pc) return
     const polite = this.isPolite(fromFp)
@@ -4869,6 +5019,9 @@ export class CallManager {
         return
       }
     }
+    const previousFx = this.remoteFxStreamIds.get(fromFp)
+    if (offer.fxStreamId) this.remoteFxStreamIds.set(fromFp, offer.fxStreamId)
+    else this.remoteFxStreamIds.delete(fromFp)
     try {
       await pc.setRemoteDescription(offer)
       if (this.state?.callId !== callId || this.pcs.get(fromFp) !== pc) return
@@ -4879,9 +5032,11 @@ export class CallManager {
       if (pc.signalingState !== 'have-remote-offer') return
       await pc.setLocalDescription(answer)
       if (this.state?.callId !== callId || this.pcs.get(fromFp) !== pc) return
-      await services.callAnswer(fromFp, callId, JSON.stringify(answer))
+      await services.callAnswer(fromFp, callId, this.serializeDescription(pc, answer))
       this.renegociacaoPendente.delete(fromFp)
     } catch (e) {
+      if (previousFx) this.remoteFxStreamIds.set(fromFp, previousFx)
+      else this.remoteFxStreamIds.delete(fromFp)
       console.warn(`[call] falha ao responder offer de ${fromFp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
     }
   }
@@ -4897,18 +5052,25 @@ export class CallManager {
     }
     const ans = parseWireSdp(sdpStr, 'answer')
     if (!ans) return
+    const previousFx = this.remoteFxStreamIds.get(fromFp)
     try {
       if (pc.signalingState !== 'have-local-offer') {
         if (pc.signalingState !== 'stable') this.marcarRenegociacaoPendente(fromFp)
         return
       }
+      if (ans.fxStreamId) this.remoteFxStreamIds.set(fromFp, ans.fxStreamId)
+      else this.remoteFxStreamIds.delete(fromFp)
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fromFp) !== pc) return
-      this.markJoined(fromFp)
+      if (!callId.startsWith('voice-') || this.state.participants.some(p => p.fp === fromFp)) {
+        this.markJoined(fromFp)
+      }
       this.pendingAnswers.delete(fromFp)
       this.renegociacaoPendente.delete(fromFp)
       await this.flushPendingIce(fromFp, pc, callId)
     } catch (e) {
+      if (previousFx) this.remoteFxStreamIds.set(fromFp, previousFx)
+      else this.remoteFxStreamIds.delete(fromFp)
       console.warn(`[call] falha ao aplicar answer de ${fromFp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
       this.marcarRenegociacaoPendente(fromFp, 'resend')
     }
@@ -4924,13 +5086,20 @@ export class CallManager {
     if (pc.signalingState !== 'have-local-offer') return
     const ans = parseWireSdp(pend.sdp, 'answer')
     if (!ans) return
+    const previousFx = this.remoteFxStreamIds.get(fp)
     try {
+      if (ans.fxStreamId) this.remoteFxStreamIds.set(fp, ans.fxStreamId)
+      else this.remoteFxStreamIds.delete(fp)
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fp) !== pc) return
-      this.markJoined(fp)
+      if (!callId.startsWith('voice-') || this.state.participants.some(p => p.fp === fp)) {
+        this.markJoined(fp)
+      }
       this.renegociacaoPendente.delete(fp)
       await this.flushPendingIce(fp, pc, callId)
     } catch (e) {
+      if (previousFx) this.remoteFxStreamIds.set(fp, previousFx)
+      else this.remoteFxStreamIds.delete(fp)
       console.warn(`[call] falha ao aplicar answer retida de ${fp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
       this.marcarRenegociacaoPendente(fp, 'resend')
     }
@@ -5156,7 +5325,7 @@ export class CallManager {
     this.startQualityMonitor()
     this.ensureRelayTransport()
     for (const fp of new Set([...alvos, ...fps.filter((f) => f && f !== me.fingerprint)])) {
-      await this.createPC(fp, callId, true).catch(() => {  })
+      await this.createPC(fp, callId, me.fingerprint > fp).catch(() => {  })
     }
     try {
       for (const fp of [...this.pendingOffers.keys()]) {
@@ -5212,6 +5381,7 @@ export class CallManager {
     this.pendingAnswers.clear()
     this.pendingRingings.clear()
     this.pendingVoiceJoins.clear()
+    this.pendingVoiceStates.clear()
     this.offerQueue.clear()
     this.acceptedCalls.clear()
     this.lastRemoteOffer.clear()
@@ -5224,6 +5394,9 @@ export class CallManager {
     this.stopRenegociacaoRetry()
     this.pcs.forEach(pc => { try { pc.close() } catch {  } })
     this.pcs.clear()
+    this.voiceAudioSenders.clear()
+    this.fxSenders.clear()
+    this.remoteFxStreamIds.clear()
     this.localStream?.getTracks().forEach(t => { try { t.stop() } catch {  } })
     this.resetScreenRuntime()
     this.localStream = null
@@ -5238,6 +5411,8 @@ export class CallManager {
       }
     }
     this.state = null
+    this.accepting.clear()
+    this.cameraBusy = false
     nativeRoute = null
     this.onUpdate(null as any)
   }

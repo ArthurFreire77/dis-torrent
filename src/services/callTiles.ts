@@ -5,6 +5,7 @@ export interface CallTileParticipantInput {
   nickname?: string
   stream?: MediaStream | null
   screenStream?: MediaStream | null
+  fxStream?: MediaStream | null
   videoUrl?: string | null
   screenVideoUrl?: string | null
   sharing?: boolean
@@ -38,6 +39,9 @@ export interface CallTile {
   stream?: MediaStream
   audioStream?: MediaStream
   audioKey?: string
+  effectsAudioStream?: MediaStream
+  effectsAudioKey?: string
+  hasEffectsAudio?: boolean
   videoUrl?: string
   isLocal: boolean
   sharing: boolean
@@ -60,6 +64,10 @@ export function participantTileId(fp: string): string {
 
 export function screenTileId(fp: string): string {
   return `s:${fp}`
+}
+
+export function effectsAudioKey(fp: string): string {
+  return `fx:${fp}`
 }
 
 export function screenTileLabel(nickname: string, isLocal: boolean): string {
@@ -123,6 +131,7 @@ export function buildCallTiles(input: BuildCallTilesInput): CallTile[] {
       ...raw,
       stream: raw.stream ?? prev.stream ?? null,
       screenStream: raw.screenStream ?? prev.screenStream ?? null,
+      fxStream: raw.fxStream ?? prev.fxStream ?? null,
       videoUrl: raw.videoUrl ?? prev.videoUrl ?? null,
       screenVideoUrl: raw.screenVideoUrl ?? prev.screenVideoUrl ?? null,
       nickname: raw.nickname || prev.nickname,
@@ -201,6 +210,9 @@ export function buildCallTiles(input: BuildCallTilesInput): CallTile[] {
       stream: participantStream ?? undefined,
       audioStream: personAudioStream ?? undefined,
       audioKey: participantTileId(p.fp),
+      effectsAudioStream: !isLocal && streamHasLiveAudio(p.fxStream) ? p.fxStream ?? undefined : undefined,
+      effectsAudioKey: effectsAudioKey(p.fp),
+      hasEffectsAudio: !isLocal && streamHasLiveAudio(p.fxStream),
       videoUrl: participantVideoUrl,
       isLocal,
       sharing,

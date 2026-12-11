@@ -2,6 +2,8 @@ export interface CallParticipantView {
   fp: string
   nickname: string
   stream?: MediaStream
+  fxStream?: MediaStream
+  screenStream?: MediaStream
   speaking?: boolean
   muted?: boolean
   deafened?: boolean

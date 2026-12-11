@@ -49,11 +49,11 @@ test('câmera ocupada é retentada ANTES de cair para só voz', () => {
 })
 
 test('sair do canal limpa o estado que impedia reentrar', () => {
-  const bloco = blocoDe('async leaveVoice', 3200)
-  assert.match(bloco, /this\.leavingCalls\.clear\(\)/, 'sem isto a reentrada era tratada como duplicada')
-  assert.match(bloco, /this\.accepting\.clear\(\)/)
-  assert.match(bloco, /this\.cameraBusy = false/, 'troca travada impedia ligar a câmera depois')
-  assert.match(bloco, /this\.state = null/)
+  assert.match(blocoDe('async leaveVoice', 400), /await this\.leave\(\)/, 'usa o cleanup unificado para permitir reentrar')
+  const cleanup = blocoDe('private cleanup', 4500)
+  assert.match(cleanup, /this\.accepting\.clear\(\)/)
+  assert.match(cleanup, /this\.cameraBusy = false/, 'troca travada impedia ligar a câmera depois')
+  assert.match(cleanup, /this\.state = null/)
 })
 
 test('pseudo-id de câmera nunca vira deviceId exato', () => {
@@ -171,7 +171,7 @@ test('inverter câmera é AO VIVO, não só na próxima transmissão', () => {
 
 test('câmera no canal de servidor: reusa a m-line de vídeo existente', () => {
   const attach = manager.slice(manager.indexOf('private attachLocalStreamToPC'))
-  const bloco = attach.slice(0, 2200)
+  const bloco = attach.slice(0, 3400)
   assert.match(
     bloco,
     /findVideoTransceiver\(pc\)/,

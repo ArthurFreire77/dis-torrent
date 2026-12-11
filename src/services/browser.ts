@@ -1257,6 +1257,36 @@ export const browserServices: DisTorrentServices = {
     if (kind) emit({ type: 'call_incoming', call_id: callId, from_fp: fromFp, target_fp: targetFp, kind } as any)
     return Promise.resolve()
   },
+  soundShareOffer: (targetFp, offer) => {
+    const ev: any = {
+      type: 'sound_share_offer',
+      call_id: offer.callId,
+      transfer_id: offer.transferId,
+      name: offer.name,
+      ext: offer.ext,
+      size: offer.size,
+      seconds: offer.seconds,
+      hash: offer.hash,
+      chunks: offer.chunks,
+      from_fp: store.load()?.fingerprint ?? 'local',
+      target_fp: targetFp,
+    }
+    emit(ev)
+    try { bc?.postMessage(ev) } catch {  }
+    return Promise.resolve()
+  },
+  soundShareRespond: (targetFp, callId, transferId, accepted) => {
+    const ev: any = { type: 'sound_share_response', call_id: callId, transfer_id: transferId, accepted, from_fp: store.load()?.fingerprint ?? 'local', target_fp: targetFp }
+    emit(ev)
+    try { bc?.postMessage(ev) } catch {  }
+    return Promise.resolve()
+  },
+  soundShareChunk: (targetFp, callId, transferId, index, dataB64) => {
+    const ev: any = { type: 'sound_share_chunk', call_id: callId, transfer_id: transferId, index, data_b64: dataB64, from_fp: store.load()?.fingerprint ?? 'local', target_fp: targetFp }
+    emit(ev)
+    try { bc?.postMessage(ev) } catch {  }
+    return Promise.resolve()
+  },
   screenShareOffer: (targetFp, callId, sdp) => {
     emit({ type: 'screen_share_offer', call_id: callId, from_fp: store.load()?.fingerprint ?? 'local', target_fp: targetFp, sdp } as any)
     return Promise.resolve()
@@ -1387,14 +1417,7 @@ export const browserServices: DisTorrentServices = {
     } catch {  }
     return Promise.resolve({ trust: 'new', score: 0, reports: 0 })
   },
-  safetyNumber: (peerFp) => {
-    const me = store.load()
-    if (!me) return Promise.reject(new Error('sem identidade'))
-    const pres = getPresenceMap().get(peerFp)
-    const peerPub = pres?.pubkey_hex
-    if (!peerPub) return Promise.reject(new Error('peer sem chave pública local — verifique no app nativo'))
-    return Promise.resolve(formatSafetyNumber(me.fingerprint, me.pubkey_hex, peerFp, peerPub))
-  },
+  safetyNumber: () => Promise.reject(new Error('safety number autenticado disponível somente no app nativo')),
   moderate: (cid, action: ModerationAction, target, reason) => {
     appendLocalAudit(cid, action, target, reason ?? '')
     try {
@@ -1965,16 +1988,6 @@ function appendLocalAudit(communityId: string, action: string, target: string, r
     })
     localStorage.setItem(k, JSON.stringify(list.slice(-500)))
   } catch {  }
-}
-
-async function formatSafetyNumber(fpA: string, pubA: string, fpB: string, pubB: string): Promise<string> {
-  const [x, y] = fpA <= fpB ? [[fpA, pubA], [fpB, pubB]] : [[fpB, pubB], [fpA, pubA]]
-  const data = new TextEncoder().encode(`storm/safety-number/v1|${x[0]}|${x[1]}|${y[0]}|${y[1]}`)
-  const d = await crypto.subtle.digest('SHA-256', data as BufferSource)
-  const v = new DataView(d)
-  const groups: string[] = []
-  for (let i = 0; i < 8; i++) groups.push(String(v.getUint32(i * 4) % 100_000).padStart(5, '0'))
-  return groups.join(' ')
 }
 
 export type { EngineEvent }

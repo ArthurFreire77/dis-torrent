@@ -6,6 +6,7 @@ use base64::{engine::general_purpose, Engine as _};
 use std::io::Write;
 
 const MAX_SOUND_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SOUND_BASE64_CHARS: usize = ((MAX_SOUND_BYTES as usize + 2) / 3) * 4;
 const MAX_SOUND_SECONDS: f64 = 10.0;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_SOUNDS: usize = 120;
@@ -150,6 +151,23 @@ pub(crate) fn sound_list(app: AppHandle) -> Result<Vec<SoundView>, String> {
     Ok(all)
 }
 
+fn base64_exceeds_sound_limit(input: &str) -> bool {
+    if input.len() > MAX_SOUND_BASE64_CHARS {
+        return true;
+    }
+    if input.is_empty() || input.len() % 4 != 0 {
+        return false;
+    }
+    let padding = if input.ends_with("==") {
+        2
+    } else if input.ends_with('=') {
+        1
+    } else {
+        0
+    };
+    (input.len() / 4 * 3).saturating_sub(padding) as u64 > MAX_SOUND_BYTES
+}
+
 #[tauri::command]
 pub(crate) fn sound_save(
     app: AppHandle,
@@ -158,6 +176,9 @@ pub(crate) fn sound_save(
     seconds: f64,
     source: Option<String>,
 ) -> Result<SoundView, String> {
+    if base64_exceeds_sound_limit(&bytes_b64) {
+        return Err("som codificado acima do limite de 2 MB".into());
+    }
     let bytes = general_purpose::STANDARD
         .decode(bytes_b64.as_bytes())
         .map_err(|_| "bytes do som não estão em base64 válido".to_string())?;
@@ -279,24 +300,52 @@ pub(crate) struct SoundData {
     pub seconds: f64,
 }
 
+fn validate_sound_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if !url.to_ascii_lowercase().starts_with("https://") {
+        return Err("só é possível baixar sons por https".into());
+    }
+    distorrent_core::bots::url_allowed(url, true)
+        .map_err(|e| format!("destino de áudio recusado: {e}"))?;
+    Ok(url.to_string())
+}
+
 /// Baixa um som por https; o conteúdo é revalidado (magic bytes + teto) e nada é executado.
 #[tauri::command]
 pub(crate) async fn sound_download(url: String) -> Result<SoundDownload, String> {
-    let url = url.trim().to_string();
-    let lower = url.to_ascii_lowercase();
-    if !lower.starts_with("https://") {
-        return Err("só é possível baixar sons por https".into());
-    }
+    let mut current = validate_sound_url(&url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("cliente http: {e}"))?;
-    let resp = client
-        .get(&url)
-        .header("accept", "audio/*")
-        .send()
-        .await
-        .map_err(|e| format!("download falhou: {e}"))?;
+    let mut redirects = 0;
+    let mut resp = loop {
+        let resp = client
+            .get(&current)
+            .header("accept", "audio/*")
+            .send()
+            .await
+            .map_err(|e| format!("download falhou: {e}"))?;
+        if !resp.status().is_redirection() {
+            break resp;
+        }
+        if redirects >= 3 {
+            return Err("áudio excedeu o limite de três redirects".into());
+        }
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| "redirect de áudio sem destino".to_string())?;
+        let next = resp
+            .url()
+            .join(location)
+            .map_err(|_| "redirect de áudio inválido".to_string())?;
+        current = validate_sound_url(next.as_str())?;
+        redirects += 1;
+    };
+    let url = current;
     if !resp.status().is_success() {
         return Err(format!("o servidor respondeu {}", resp.status()));
     }
@@ -309,12 +358,20 @@ pub(crate) async fn sound_download(url: String) -> Result<SoundDownload, String>
             ));
         }
     }
-    let bytes = resp
-        .bytes()
+    let mut bytes = Vec::with_capacity(
+        resp.content_length()
+            .unwrap_or(64 * 1024)
+            .min(MAX_SOUND_BYTES) as usize,
+    );
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("download interrompido: {e}"))?;
-    if bytes.len() as u64 > MAX_SOUND_BYTES {
-        return Err("arquivo acima do limite de 2 MB".into());
+        .map_err(|e| format!("download interrompido: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) as u64 > MAX_SOUND_BYTES {
+            return Err("arquivo acima do limite de 2 MB — download interrompido".into());
+        }
+        bytes.extend_from_slice(&chunk);
     }
     let Some((ext, mime)) = sniff_audio(&bytes) else {
         return Err("o link não aponta para um áudio (WAV/OGG/FLAC/M4A/MP3)".into());
@@ -346,6 +403,62 @@ pub(crate) struct SoundDownload {
     pub mime: String,
     pub bytes_b64: String,
     pub bytes: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub(crate) fn sound_share_offer(
+    target_fp: String,
+    call_id: String,
+    transfer_id: String,
+    name: String,
+    ext: String,
+    size: u64,
+    seconds: f64,
+    hash: String,
+    chunks: u32,
+    state: State<AppState>,
+) -> Result<(), String> {
+    engine(&state)?
+        .sound_share_offer(
+            &target_fp,
+            &call_id,
+            &transfer_id,
+            &name,
+            &ext,
+            size,
+            seconds,
+            &hash,
+            chunks,
+        )
+        .map_err(err)
+}
+
+#[tauri::command]
+pub(crate) fn sound_share_respond(
+    target_fp: String,
+    call_id: String,
+    transfer_id: String,
+    accepted: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
+    engine(&state)?
+        .sound_share_respond(&target_fp, &call_id, &transfer_id, accepted)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub(crate) fn sound_share_chunk(
+    target_fp: String,
+    call_id: String,
+    transfer_id: String,
+    index: u32,
+    data_b64: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    engine(&state)?
+        .sound_share_chunk(&target_fp, &call_id, &transfer_id, index, &data_b64)
+        .map_err(err)
 }
 
 #[cfg(test)]
@@ -407,6 +520,23 @@ mod tests {
         assert_eq!(sanitize_sound_name("  buzininha  "), "buzininha");
         assert_eq!(sanitize_sound_name("\u{7}\u{1}"), "som");
         assert!(sanitize_sound_name(&"x".repeat(200)).chars().count() <= MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn base64_acima_do_teto_e_cortado_antes_da_decodificacao() {
+        let encoded = general_purpose::STANDARD.encode(vec![0u8; MAX_SOUND_BYTES as usize + 1]);
+        assert!(base64_exceeds_sound_limit(&encoded));
+        let within = general_purpose::STANDARD.encode(vec![0u8; MAX_SOUND_BYTES as usize]);
+        assert!(!base64_exceeds_sound_limit(&within));
+    }
+
+    #[test]
+    fn download_recusa_http_e_destinos_privados() {
+        assert!(validate_sound_url("https://cdn.exemplo.com/som.mp3").is_ok());
+        assert!(validate_sound_url("http://cdn.exemplo.com/som.mp3").is_err());
+        assert!(validate_sound_url("https://127.0.0.1/som.mp3").is_err());
+        assert!(validate_sound_url("https://192.168.1.20/som.mp3").is_err());
+        assert!(validate_sound_url("https://localhost/som.mp3").is_err());
     }
 
     #[test]

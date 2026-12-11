@@ -180,6 +180,30 @@ pub enum EngineEvent {
         candidate: String,
         mid: String,
     },
+    SoundShareOffer {
+        call_id: String,
+        transfer_id: String,
+        name: String,
+        ext: String,
+        size: u64,
+        seconds: f64,
+        hash: String,
+        chunks: u32,
+        from_fp: String,
+    },
+    SoundShareResponse {
+        call_id: String,
+        transfer_id: String,
+        accepted: bool,
+        from_fp: String,
+    },
+    SoundShareChunk {
+        call_id: String,
+        transfer_id: String,
+        index: u32,
+        data_b64: String,
+        from_fp: String,
+    },
     CallParticipantAdded {
         call_id: String,
         fp: String,
@@ -443,6 +467,9 @@ pub fn frame_class(frame: &SecureFrame) -> u8 {
         | CallOffer { .. }
         | CallAnswer { .. }
         | CallIce { .. }
+        | SoundShareOffer { .. }
+        | SoundShareResponse { .. }
+        | SoundShareChunk { .. }
         | CallAddParticipant { .. }
         | CallRoom { .. }
         | ScreenShareOffer { .. }
@@ -608,6 +635,9 @@ mod voice;
 
 #[path = "engine/calls_queue.rs"]
 mod calls_queue;
+
+#[path = "engine/sound_share.rs"]
+mod sound_share;
 
 #[path = "engine/voice_channels.rs"]
 mod voice_channels;
@@ -2611,6 +2641,9 @@ fn call_id_do_frame(frame: &SecureFrame) -> Option<String> {
         | SecureFrame::CallOffer { call_id, .. }
         | SecureFrame::CallAnswer { call_id, .. }
         | SecureFrame::CallIce { call_id, .. }
+        | SecureFrame::SoundShareOffer { call_id, .. }
+        | SecureFrame::SoundShareResponse { call_id, .. }
+        | SecureFrame::SoundShareChunk { call_id, .. }
         | SecureFrame::CallAddParticipant { call_id, .. }
         | SecureFrame::ScreenShareOffer { call_id, .. }
         | SecureFrame::ScreenShareAnswer { call_id, .. } => Some(call_id.clone()),

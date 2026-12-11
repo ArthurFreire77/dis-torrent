@@ -133,6 +133,51 @@ fn entrar_na_sala_registra_o_par_nativo() {
 }
 
 #[test]
+fn sair_e_reentrar_na_mesma_sala_reabre_a_chamada() {
+    let (host, _d1) = mk_engine("reenter-host");
+    let (guest, _d2) = mk_engine("reenter-guest");
+    let conv = grupo_com(&host, &guest);
+    espelhar(&host, &guest, &conv);
+    let fp_host = host.identity.fingerprint.clone();
+    let fp_guest = guest.identity.fingerprint.clone();
+
+    guest
+        .store
+        .create_call("call-reenter", "voice", &conv, &fp_host)
+        .unwrap();
+    guest.store.join_call("call-reenter", &fp_guest).unwrap();
+    host.publish_room("call-reenter", &conv, "voice", vec![fp_host.clone()]);
+    guest.room_receive(
+        &fp_host,
+        "call-reenter",
+        &conv,
+        "voice",
+        "open",
+        vec![fp_host.clone(), fp_guest.clone()],
+    );
+
+    guest.call_end("call-reenter").unwrap();
+    guest.leave_room(&conv);
+    assert!(!guest.store.peer_in_active_call(&fp_guest));
+
+    guest.store.join_call("call-reenter", &fp_guest).unwrap();
+    assert!(
+        !guest.store.peer_in_active_call(&fp_guest),
+        "join_call atrasado não pode reabrir uma chamada encerrada"
+    );
+    guest
+        .store
+        .reopen_call("call-reenter", "outra-conversa")
+        .unwrap();
+    assert!(!guest.store.peer_in_active_call(&fp_guest));
+    guest.store.leave_call("call-reenter", &fp_guest).unwrap();
+
+    let (call_id, _) = guest.room_join(&conv, "voice").expect("reentra na sala");
+    assert_eq!(call_id, "call-reenter");
+    assert!(guest.store.peer_in_active_call(&fp_guest));
+}
+
+#[test]
 fn sala_fechada_impede_entrar() {
     let (host, _d1) = mk_engine("join-close-host");
     let (guest, _d2) = mk_engine("join-close-guest");

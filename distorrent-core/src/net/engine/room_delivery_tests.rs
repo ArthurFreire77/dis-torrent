@@ -261,6 +261,49 @@ fn dm_anuncia_para_o_par_certo() {
 }
 
 #[test]
+fn snapshot_antigo_nao_sobrescreve_roster_mais_novo() {
+    let (host, _dh) = mk_engine("sala-order-host");
+    let (guest, _dg) = mk_engine("sala-order-guest");
+    let conv = grupo_com(&host, &guest);
+    espelhar_grupo(&host, &guest, &conv);
+    let fp_host = host.identity.fingerprint.clone();
+    let fp_guest = guest.identity.fingerprint.clone();
+
+    guest.room_receive_at(
+        &fp_host,
+        "call-order",
+        &conv,
+        "voice",
+        "open",
+        vec![fp_host.clone(), fp_guest.clone()],
+        200,
+    );
+    guest.room_receive_at(
+        &fp_host,
+        "call-order",
+        &conv,
+        "voice",
+        "open",
+        vec![fp_host.clone()],
+        100,
+    );
+
+    let participantes = guest
+        .rooms_snapshot()
+        .into_iter()
+        .find_map(|ev| match ev {
+            EngineEvent::CallRoom {
+                conv_id,
+                participants,
+                ..
+            } if conv_id == conv => Some(participants),
+            _ => None,
+        })
+        .expect("sala continua aberta");
+    assert!(participantes.contains(&fp_guest));
+}
+
+#[test]
 fn frame_call_room_serializa_com_o_nome_que_o_frontend_espera() {
     let ev = EngineEvent::CallRoom {
         call_id: "c1".into(),

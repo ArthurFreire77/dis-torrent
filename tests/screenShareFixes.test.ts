@@ -33,6 +33,10 @@ test('regressão: "tela inteira" NÃO esconde os monitores no seletor do sistema
   assert.equal(window.monitorTypeSurfaces, 'exclude', 'só janela pode excluir monitores')
 })
 
+test('regressão: captura começa sem áudio do sistema para não recapturar o app', () => {
+  assert.equal(SCREEN_DEFAULT_OPTIONS.audio, 'none')
+})
+
 test('regressão: áudio do sistema pede restrictOwnAudio (evita eco de retorno)', () => {
   const withSystem = buildDisplayMediaConstraints(opts({ audio: 'system' }), ENV)
   assert.equal(withSystem.restrictOwnAudio, true)

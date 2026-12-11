@@ -20,10 +20,18 @@ pub(super) async fn handle_frame(
         kind,
         state,
         participants,
-        ..
+        ts,
     } = &frame
     {
-        engine.room_receive(peer_fp, call_id, conv_id, kind, state, participants.clone());
+        engine.room_receive_at(
+            peer_fp,
+            call_id,
+            conv_id,
+            kind,
+            state,
+            participants.clone(),
+            *ts,
+        );
         return Ok(());
     }
     if matches!(
@@ -35,6 +43,9 @@ pub(super) async fn handle_frame(
             | SecureFrame::CallOffer { .. }
             | SecureFrame::CallAnswer { .. }
             | SecureFrame::CallIce { .. }
+            | SecureFrame::SoundShareOffer { .. }
+            | SecureFrame::SoundShareResponse { .. }
+            | SecureFrame::SoundShareChunk { .. }
             | SecureFrame::CallAddParticipant { .. }
             | SecureFrame::ScreenShareOffer { .. }
             | SecureFrame::ScreenShareAnswer { .. }
@@ -135,6 +146,9 @@ pub(super) async fn handle_frame(
         | SecureFrame::CallOffer { .. }
         | SecureFrame::CallAnswer { .. }
         | SecureFrame::CallIce { .. }
+        | SecureFrame::SoundShareOffer { .. }
+        | SecureFrame::SoundShareResponse { .. }
+        | SecureFrame::SoundShareChunk { .. }
         | SecureFrame::CallAddParticipant { .. }
         | SecureFrame::CallRoom { .. }
         | SecureFrame::ScreenShareOffer { .. }

@@ -221,6 +221,13 @@ pub(super) async fn handle_calls(
             });
         }
 
+        SecureFrame::SoundShareOffer { .. }
+        | SecureFrame::SoundShareResponse { .. }
+        | SecureFrame::SoundShareChunk { .. } => {
+            let event = engine.sound_share_event(peer_fp, frame)?;
+            let _ = engine.events.send(event);
+        }
+
         SecureFrame::CallAddParticipant { call_id, fp, kind } => {
             let estou_na_chamada = engine
                 .store

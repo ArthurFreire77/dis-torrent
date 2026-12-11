@@ -136,6 +136,7 @@ impl NetworkEngine {
                 "ninguém na sala para entrar".into(),
             ));
         }
+        self.store.reopen_call(&room.call_id, conv_id)?;
         let _ = kind;
         #[cfg(target_os = "linux")]
         for fp in &alvos {
@@ -336,6 +337,28 @@ impl NetworkEngine {
         state: &str,
         participants: Vec<String>,
     ) {
+        self.room_receive_at(
+            peer_fp,
+            call_id,
+            conv_id,
+            kind,
+            state,
+            participants,
+            crate::identity::now_ms(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn room_receive_at(
+        &self,
+        peer_fp: &str,
+        call_id: &str,
+        conv_id: &str,
+        kind: &str,
+        state: &str,
+        participants: Vec<String>,
+        snapshot_ms: i64,
+    ) {
         if conv_id.is_empty() {
             return;
         }
@@ -353,6 +376,16 @@ impl NetworkEngine {
                 .unwrap_or(false)
             || self.room_dm_matches(conv_id, peer_fp);
         if !membro {
+            return;
+        }
+        let desatualizado = {
+            let rooms = self.call_rooms.lock().unwrap_or_else(|e| e.into_inner());
+            rooms
+                .get(conv_id)
+                .map(|r| snapshot_ms < r.snapshot_ms)
+                .unwrap_or(false)
+        };
+        if desatualizado {
             return;
         }
         let _ = self
@@ -416,9 +449,15 @@ impl NetworkEngine {
                     if !entrou && !saiu {
                         atual
                     } else {
-                        rooms.set_participants(conv_id, participants.clone());
+                        rooms.set_participants_at(
+                            conv_id,
+                            participants.clone(),
+                            crate::identity::now_ms(),
+                            snapshot_ms,
+                        );
                         let mut r = atual;
                         r.participants = participants;
+                        r.snapshot_ms = snapshot_ms;
                         r.kind = if kind.is_empty() {
                             r.kind
                         } else {
@@ -430,13 +469,14 @@ impl NetworkEngine {
                         r
                     }
                 }
-                _ => rooms.open(
+                _ => rooms.open_at(
                     call_id,
                     conv_id,
                     kind,
                     peer_fp,
                     participants,
                     crate::identity::now_ms(),
+                    snapshot_ms,
                 ),
             }
         };

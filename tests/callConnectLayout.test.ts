@@ -12,19 +12,20 @@ test('os DOIS lados abrem o par (não só o fingerprint maior)', () => {
   const bloco = roster.slice(0, 1800)
   assert.match(bloco, /!this\.pcs\.has\(fp\)/, 'abre o par quando não existe')
   assert.match(bloco, /isCallPhaseActive\(st\.phase\)/, 'só com chamada ativa')
-  assert.doesNotMatch(bloco, /this\.myFp > fp/, 'a regra do fp maior não pode mais bloquear a abertura')
+  assert.match(bloco, /createPC\(fp, callId, this\.myFp > fp\)/, 'os dois abrem; só um inicia a oferta')
+  assert.doesNotMatch(bloco, /&& this\.myFp > fp/, 'a regra do fp maior não bloqueia a abertura do par')
 
   const added = manager.slice(manager.indexOf('private onParticipantAdded'))
   const bloco2 = added.slice(0, 2200)
   assert.match(bloco2, /!this\.pcs\.has\(fp\)/)
-  assert.doesNotMatch(bloco2, /this\.myFp > fp/)
+  assert.match(bloco2, /createPC\(fp, callId, this\.myFp > fp\)/)
+  assert.doesNotMatch(bloco2, /&& this\.myFp > fp/)
 })
 
-test('quem ENTRA também oferece (informação fresca do roster)', () => {
+test('quem ENTRA abre o par e obedece o iniciador determinístico', () => {
   const join = manager.slice(manager.indexOf('async joinVoice'))
   const trecho = join.slice(0, 9000)
-  assert.match(trecho, /this\.createPC\(fp, callId, true\)/, 'o joiner abre o par')
-  assert.doesNotMatch(trecho, /const iniciar = !!this\.myFp && this\.myFp > fp/, 'sem a trava do fp maior')
+  assert.match(trecho, /this\.createPC\(fp, callId, euInicio\)/, 'o joiner abre o par sem criar glare')
 })
 
 test('entrar no canal abre par mesmo quando o roster chega atrasado', () => {

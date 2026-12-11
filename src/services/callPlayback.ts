@@ -95,12 +95,18 @@ export function playbackGain(volume: number): { elementVolume: number; gain: num
   return { elementVolume: 1, gain: v / 100 }
 }
 
+export function playbackStreamGain(volume: number): number {
+  const { elementVolume, gain } = playbackGain(volume)
+  return elementVolume * gain
+}
+
 interface BoostGraph {
   context: AudioContext
   source: MediaElementAudioSourceNode
   gain: GainNode
   /** Ligado pela stream (call): o elemento fica mudo e o grafo toca. */
   stream?: boolean
+  sourceStream?: MediaStream
 }
 
 const boostGraphs = new WeakMap<HTMLMediaElement, BoostGraph>()
@@ -122,7 +128,17 @@ function audioContextCtor(): typeof AudioContext | null {
 
 function graphFor(element: HTMLMediaElement): BoostGraph | null {
   const existente = boostGraphs.get(element)
-  if (existente) return existente
+  const streamAtual = typeof MediaStream !== 'undefined' && element.srcObject instanceof MediaStream
+    ? element.srcObject
+    : null
+  if (existente) {
+    const mesmaOrigem = !!existente.stream === !!streamAtual
+      && (!streamAtual || existente.sourceStream === streamAtual)
+    if (mesmaOrigem) return existente
+    try { existente.source.disconnect() } catch {  }
+    try { existente.gain.disconnect() } catch {  }
+    boostGraphs.delete(element)
+  }
   if (boostFailed.has(element)) return null
   const Ctor = audioContextCtor()
   if (!Ctor) return null
@@ -147,6 +163,7 @@ function graphFor(element: HTMLMediaElement): BoostGraph | null {
       source: source as MediaElementAudioSourceNode,
       gain,
       stream: stream instanceof MediaStream,
+      sourceStream: stream instanceof MediaStream ? stream : undefined,
     }
     boostGraphs.set(element, graph)
     return graph
@@ -171,11 +188,7 @@ function isMediaElement(value: unknown): value is HTMLMediaElement {
 }
 
 function applyBoost(element: HTMLMediaElement, gain: number): void {
-  if (gain <= 1) {
-    const graph = boostGraphs.get(element)
-    if (graph) try { graph.gain.gain.value = 1 } catch {  }
-    return
-  }
+  if (gain <= 1 && !boostGraphs.has(element)) return
   const graph = graphFor(element)
   if (!graph) return
   try {
@@ -208,7 +221,7 @@ export function applyParticipantPlayback(
     // sairia DUAS vezes) e o volume/mute vai todo pelo GainNode.
     const pelaStream = !!graph?.stream
     if (pelaStream) {
-      try { graph!.gain.gain.value = mudo ? 0 : gain } catch {  }
+      try { graph!.gain.gain.value = mudo ? 0 : playbackStreamGain(settings.volume) } catch {  }
       element.muted = true
       element.volume = 1
     } else {
@@ -219,6 +232,17 @@ export function applyParticipantPlayback(
   }
   element.muted = mudo
   element.volume = elementVolume
+}
+
+export function releaseParticipantPlayback(element: HTMLMediaElement | null): void {
+  if (!element) return
+  const graph = boostGraphs.get(element)
+  if (graph) {
+    try { graph.source.disconnect() } catch {  }
+    try { graph.gain.disconnect() } catch {  }
+  }
+  boostGraphs.delete(element)
+  boostFailed.delete(element)
 }
 
 export function applyMountedParticipantPlayback(

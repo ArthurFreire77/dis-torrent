@@ -2940,13 +2940,14 @@ export default function ThemeShell({ designId }: {designId:string}){
               }}
               onSoundboard={() => setShowSoundboard((v) => !v)}
               soundboardOpen={showSoundboard}
-              soundboard={showSoundboard ? (
+              soundboard={(
                 <SoundboardPanel
-                  open
+                  open={showSoundboard}
                   onClose={() => setShowSoundboard(false)}
+                  onIncomingOffer={() => setShowSoundboard(true)}
                   palette={{ input: inputBg, border: borderColor, text, muted, accent: t.accent, panel: t.panel }}
                 />
-              ) : undefined}
+              )}
               onToggleCamera={() => { void callManager.toggleCamera().catch((e: any) => setError(String(e?.message ?? e))) }}
               onToggleScreen={() => {
                 if (activeCall?.sharing) { void callManager.stopScreenShare().catch((e: any) => setError(String(e?.message ?? e))); return }
@@ -3825,13 +3826,12 @@ export default function ThemeShell({ designId }: {designId:string}){
           {/* O painel precisa ser montado no MESMO return que o botão: o dock da
               conversa alternava `showSoundboard` e nada aparecia (bug do ícone
               de música). O canal já monta o dele dentro do VoiceStage. */}
-          {showSoundboard && (
-            <SoundboardPanel
-              open
-              onClose={() => setShowSoundboard(false)}
-              palette={{ input: inputBg, border: borderColor, text, muted, accent: t.accent, panel: t.panel }}
-            />
-          )}
+          <SoundboardPanel
+            open={showSoundboard}
+            onClose={() => setShowSoundboard(false)}
+            onIncomingOffer={() => setShowSoundboard(true)}
+            palette={{ input: inputBg, border: borderColor, text, muted, accent: t.accent, panel: t.panel }}
+          />
         </div>
       )}
 

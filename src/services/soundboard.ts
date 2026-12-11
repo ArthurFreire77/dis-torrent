@@ -1,10 +1,12 @@
 // Soundboard: toca local e mistura na track do mic via Web Audio (sem renegociar).
-import { checkSoundUpload, playableSeconds, type SoundMeta } from './soundboardRules'
+import { checkSoundUpload, playableSeconds, soundSizeError, type SoundMeta } from './soundboardRules'
 import { base64ToBytes, bytesToBase64 } from '../shared/base64'
 
 interface SoundSink {
-  /** Destino para onde o efeito é enviado (a track do mic). */
+  /** Destino mixado usado pelo relay. */
   destination: MediaStreamAudioDestinationNode | null
+  /** Trilha independente de efeitos no WebRTC. */
+  effectDestination?: MediaStreamAudioDestinationNode | null
   /** Contexto do sink; nulo quando não há chamada. */
   ctx: AudioContext | null
 }
@@ -13,6 +15,8 @@ const noopSink: SoundSink = { destination: null, ctx: null }
 
 let sink: SoundSink = noopSink
 let buffers = new Map<string, AudioBuffer>()
+let bufferedBytes = 0
+const MAX_BUFFERED_BYTES = 32 * 1024 * 1024
 let localCtx: AudioContext | null = null
 let playing: AudioBufferSourceNode | null = null
 let playingId: string | null = null
@@ -40,6 +44,24 @@ async function decode(meta: SoundMeta, bytes: Uint8Array): Promise<AudioBuffer |
   try { return await ctx.decodeAudioData(ab) } catch { return null }
 }
 
+function cacheDecoded(id: string, buf: AudioBuffer): boolean {
+  const previous = buffers.get(id)
+  if (previous) bufferedBytes -= previous.length * previous.numberOfChannels * 4
+  buffers.delete(id)
+  const size = buf.length * buf.numberOfChannels * 4
+  while (buffers.size > 0 && bufferedBytes + size > MAX_BUFFERED_BYTES) {
+    const oldest = buffers.keys().next().value as string | undefined
+    if (!oldest) break
+    const old = buffers.get(oldest)
+    if (old) bufferedBytes -= old.length * old.numberOfChannels * 4
+    buffers.delete(oldest)
+  }
+  if (size > MAX_BUFFERED_BYTES) return false
+  buffers.set(id, buf)
+  bufferedBytes += size
+  return true
+}
+
 export const soundboard = {
   /** Liga o destino de mixagem criado pelo callManager. */
   attach(s: SoundSink): void {
@@ -56,11 +78,12 @@ export const soundboard = {
   },
 
   isLive(): boolean {
-    return !!sink.destination
+    return !!(sink.effectDestination ?? sink.destination)
   },
 
   clearCache(): void {
     buffers = new Map()
+    bufferedBytes = 0
   },
 
   /**
@@ -71,8 +94,7 @@ export const soundboard = {
     if (buffers.has(meta.id)) return true
     const buf = await decode(meta, await soundRead(meta.id).then(base64ToBytes).catch(() => new Uint8Array(0)))
     if (!buf) return false
-    buffers.set(meta.id, buf)
-    return true
+    return cacheDecoded(meta.id, buf)
   },
 
   /** Toca um som; com chamada viva o efeito também vai para os peers. */
@@ -86,7 +108,7 @@ export const soundboard = {
       if (!bytes.length) return false
       buf = await decode(meta, bytes)
       if (!buf) return false
-      buffers.set(meta.id, buf)
+      cacheDecoded(meta.id, buf)
     }
     try {
       playing?.stop()
@@ -97,29 +119,32 @@ export const soundboard = {
     gain.gain.value = 0.9
     src.connect(gain)
     gain.connect(ctx.destination)
-    if (toPeers && sink.destination && sink.ctx && sink.ctx !== ctx) {
-      // Contexto diferente: replica o buffer no destino do mic.
-      try {
-        const clone = sink.ctx.createBuffer(buf.numberOfChannels, buf.length, buf.sampleRate)
-        for (let c = 0; c < buf.numberOfChannels; c++) clone.copyToChannel(buf.getChannelData(c), c)
-        const remote = sink.ctx.createBufferSource()
-        remote.buffer = clone
-        const rg = sink.ctx.createGain()
-        rg.gain.value = 0.85
-        remote.connect(rg)
-        rg.connect(sink.destination)
-        remote.start(0, 0, playableSeconds(meta.seconds))
-      } catch {  }
-    } else if (toPeers && sink.destination) {
-      try {
-        const remote = ctx.createBufferSource()
-        remote.buffer = buf
-        const rg = ctx.createGain()
-        rg.gain.value = 0.85
-        remote.connect(rg)
-        rg.connect(sink.destination)
-        remote.start(0, 0, playableSeconds(meta.seconds))
-      } catch {  }
+    const remoteDestinations = [sink.effectDestination, sink.destination]
+      .filter((item, index, all): item is MediaStreamAudioDestinationNode => !!item && all.indexOf(item) === index)
+    if (toPeers) for (const remoteDestination of remoteDestinations) {
+      if (sink.ctx && sink.ctx !== ctx) {
+        try {
+          const clone = sink.ctx.createBuffer(buf.numberOfChannels, buf.length, buf.sampleRate)
+          for (let c = 0; c < buf.numberOfChannels; c++) clone.copyToChannel(buf.getChannelData(c), c)
+          const remote = sink.ctx.createBufferSource()
+          remote.buffer = clone
+          const rg = sink.ctx.createGain()
+          rg.gain.value = 0.85
+          remote.connect(rg)
+          rg.connect(remoteDestination)
+          remote.start(0, 0, playableSeconds(meta.seconds))
+        } catch {  }
+      } else {
+        try {
+          const remote = ctx.createBufferSource()
+          remote.buffer = buf
+          const rg = ctx.createGain()
+          rg.gain.value = 0.85
+          remote.connect(rg)
+          rg.connect(remoteDestination)
+          remote.start(0, 0, playableSeconds(meta.seconds))
+        } catch {  }
+      }
     }
     try { src.start(0, 0, playableSeconds(meta.seconds)) } catch { return false }
     playing = src
@@ -140,8 +165,13 @@ export const soundboard = {
 
   /** Converte o arquivo escolhido pelo usuário em metadados + bytes. */
   async prepare(file: Blob & { name?: string }): Promise<{ meta: Omit<SoundMeta, 'id' | 'created_at'>; bytes: Uint8Array }> {
+    const sizeError = soundSizeError(file.size)
+    if (sizeError) throw new Error(sizeError)
     const bytes = new Uint8Array(await file.arrayBuffer())
+    const preliminary = checkSoundUpload({ bytes, name: file.name })
+    if (!preliminary.ok) throw new Error(preliminary.reason ?? 'som inválido')
     const decoded = await decodeDuration(bytes)
+    if (decoded === null) throw new Error('não foi possível decodificar este áudio — tente WAV, OGG, FLAC, M4A ou MP3 válido')
     const check = checkSoundUpload({ bytes, decodedSeconds: decoded, name: file.name })
     if (!check.ok) throw new Error(check.reason ?? 'som inválido')
     const name = (file.name ?? 'som').replace(/\.[^.]+$/, '').slice(0, 40) || 'som'
@@ -162,16 +192,23 @@ let durationCtx: AudioContext | null = null
 
 /** Duração real do arquivo (o header só serve para WAV). */
 export async function decodeDuration(bytes: Uint8Array): Promise<number | null> {
+  let timer: ReturnType<typeof setTimeout> | null = null
   try {
     const AC: typeof AudioContext | undefined =
       (typeof AudioContext !== 'undefined' && AudioContext) ||
       (typeof window !== 'undefined' ? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext : undefined)
     if (!AC) return null
-    durationCtx = durationCtx ?? new AC()
+    durationCtx = durationCtx && durationCtx.state !== 'closed' ? durationCtx : new AC()
     const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-    const buf = await durationCtx.decodeAudioData(ab)
-    return buf.duration
-  } catch { return null }
+    const decoding = durationCtx.decodeAudioData(ab)
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), 12_000)
+    })
+    const buf = await Promise.race([decoding, timeout])
+    return buf?.duration ?? null
+  } catch { return null } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 // Ponte com o Tauri; sem `invoke` (navegador) o soundboard fica vazio.

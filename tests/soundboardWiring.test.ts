@@ -12,30 +12,48 @@ const mobile = readFileSync(new URL('../src/mobile/MobileShell.tsx', import.meta
 const rust = readFileSync(new URL('../src-tauri/src/commands_sound.rs', import.meta.url), 'utf8')
 
 describe('soundboard: mixagem na chamada', () => {
-  test('o efeito entra na track do mic via replaceTrack (sem renegociar)', () => {
+  test('WebRTC tem trilha própria e relay mantém a mixada', () => {
     assert.match(callManager, /ensureSoundboardSink\(\)/, 'cria o nó de mixagem')
-    assert.match(callManager, /createMediaStreamDestination\(\)/, 'usa Web Audio para mixar')
-    assert.match(callManager, /replaceTrack\(mixed\)/, 'troca a track enviada pela mixada')
+    assert.match(callManager, /createMediaStreamDestination\(\)/, 'usa Web Audio')
+    assert.match(callManager, /replaceTrack\(mixed\)/, 'relay troca para a mixada')
+    assert.match(callManager, /addTransceiver\(track, \{ direction: 'sendrecv', streams: \[stream\] \}\)/, 'WebRTC cria a m-line de efeitos')
     assert.match(callManager, /playSound\(/, 'o painel chama playSound')
+  })
+
+  test('mute também desliga a track mixada que sai pelos peers', () => {
+    assert.match(callManager, /applyMuteToAudioStreams\(\[[\s\S]*?this\.sfxDestination\?\.stream[\s\S]*?\], muted\)/)
+    assert.match(callManager, /applyMuteToAudioStreams\(\[this\.sfxDestination\.stream\], !!this\.state\?\.muted\)/)
+  })
+
+  test('mute do microfone não desliga a trilha independente de efeitos', () => {
+    const mute = callManager.slice(callManager.indexOf('toggleMute()'), callManager.indexOf('toggleDeafen()'))
+    assert.doesNotMatch(mute, /\bfxDestination/)
+    assert.match(callManager, /stopSoundboard\(true\)/, 'troca de mic preserva a stream de efeitos')
+  })
+
+  test('ofertas e answers anunciam fxStreamId quando a m-line existe', () => {
+    assert.match(callManager, /serializeDescription\(pc, desc/)
+    assert.match(callManager, /fxStreamId \}\)/)
+    assert.match(callManager, /remoteFxStreamIds\.get\(fp\) === st\.id/)
   })
 
   test('não troca a track de áudio da TELA pela mixada', () => {
     assert.match(
       callManager,
-      /screenAudioSenders\.get\(pc\) === sender\) continue/,
+      /s\.track\?\.kind === 'audio' && s !== screenSender/,
       'o sender da tela não pode ser sequestrado pelo soundboard',
     )
   })
 
   test('limpeza fecha o contexto e desliga o sink', () => {
-    assert.match(callManager, /private stopSoundboard\(\)/)
+    assert.match(callManager, /private stopSoundboard\(preserveFx = false\)/)
     assert.match(callManager, /try \{ this\.stopSoundboard\(\) \}/, 'cleanup chama stopSoundboard')
   })
 
   test('sink é revalidado quando o microfone morre ou é trocado', () => {
     assert.match(
       callManager,
-      /this\.sfxDestination && this\.sfxMicTrack === mic\) return/,
+      /this\.sfxDestination && this\.fxDestination && this\.sfxMicTrack === mic\) return/,
       'sem revalidar, o efeito tocava num grafo que ninguém enviava',
     )
     assert.match(callManager, /this\.sfxMicTrack = mic/, 'guarda a track usada pelo sink')
@@ -59,7 +77,7 @@ describe('soundboard: mixagem na chamada', () => {
       /pc\.addTrack\(mixed/,
       'sem sender recvonly, a mixada entra como track nova',
     )
-    assert.match(attach.slice(0, 2600), /mixSoundboardIntoPeers\(\)/, 'reforça em todos os PCs')
+    assert.match(attach.slice(0, 3600), /mixSoundboardIntoPeers\(\)/, 'reforça em todos os PCs')
   })
 
   test('sender de áudio SEM track também recebe a mixada', () => {
@@ -75,7 +93,7 @@ describe('soundboard: mixagem na chamada', () => {
   test('o sink existe mesmo sem microfone', () => {
     const sink = callManager.slice(callManager.indexOf('private ensureSoundboardSink'))
     // O comentário cita o código antigo; o que vale é o código executável.
-    const codigo = sink.slice(0, 1200).replace(/\/\/[^\n]*/g, '')
+    const codigo = sink.slice(0, 1600).replace(/\/\/[^\n]*/g, '')
     assert.doesNotMatch(
       codigo,
       /if \(!mic\) return/,
@@ -86,6 +104,13 @@ describe('soundboard: mixagem na chamada', () => {
 })
 
 describe('soundboard: segurança do arquivo', () => {
+  test('upload valida tamanho e magic bytes antes de decodificar', () => {
+    const prepare = soundboard.slice(soundboard.indexOf('async prepare(file:'), soundboard.indexOf('let durationCtx'))
+    assert.ok(prepare.indexOf('soundSizeError(file.size)') < prepare.indexOf('file.arrayBuffer()'))
+    assert.ok(prepare.indexOf('checkSoundUpload({ bytes, name: file.name })') < prepare.indexOf('decodeDuration(bytes)'))
+    assert.match(prepare, /decoded === null/)
+  })
+
   test('Rust revalida magic bytes e tamanho, não confia na extensão', () => {
     assert.match(rust, /fn sniff_audio/)
     assert.match(rust, /MAX_SOUND_BYTES/)
@@ -183,7 +208,7 @@ describe('soundboard: UI presente nos dois shells', () => {
     const depoisDoDock = shell.slice(dock)
     assert.match(
       depoisDoDock.slice(0, 4000),
-      /showSoundboard && \(\s*<SoundboardPanel/,
+      /<SoundboardPanel\s+open=\{showSoundboard\}/,
       'o painel do dock precisa ser montado no mesmo return do botão',
     )
   })

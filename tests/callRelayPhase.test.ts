@@ -96,6 +96,7 @@ test('relay conecta quando um chunk remoto válido é decodificado e agendado', 
     currentTime: 1,
     destination: {},
     decodeAudioData: async () => ({ duration: 0.5 }),
+    createGain: () => ({ gain: { value: 1 }, connect() {}, disconnect() {} }),
     createBufferSource: () => ({
       connect() {},
       start() { started += 1 },

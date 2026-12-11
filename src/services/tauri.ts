@@ -383,6 +383,11 @@ export const tauriServices: DisTorrentServices = {
   callAnswer: (targetFp, callId, sdp) => invoke<void>('call_answer', { targetFp: targetFp, callId: callId, sdp }),
   callIce: (targetFp, callId, candidate, mid) => invoke<void>('call_ice', { targetFp: targetFp, callId: callId, candidate, mid }),
   callAddParticipant: (targetFp, callId, fp, kind) => invoke<void>('call_add_participant', { targetFp, callId, fp, kind }),
+  soundShareOffer: (targetFp, offer) => invoke<void>('sound_share_offer', { targetFp, ...offer }),
+  soundShareRespond: (targetFp, callId, transferId, accepted) =>
+    invoke<void>('sound_share_respond', { targetFp, callId, transferId, accepted }),
+  soundShareChunk: (targetFp, callId, transferId, index, dataB64) =>
+    invoke<void>('sound_share_chunk', { targetFp, callId, transferId, index, dataB64 }),
   screenShareOffer: (targetFp, callId, sdp) => invoke<void>('screen_share_offer', { targetFp, callId, sdp }),
   screenShareAnswer: (targetFp, callId, sdp) => invoke<void>('screen_share_answer', { targetFp, callId, sdp }),
   voiceJoin: (cid, ch) => invoke<void>('voice_join', { communityId: cid, channelId: ch }),

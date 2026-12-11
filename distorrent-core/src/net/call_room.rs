@@ -8,6 +8,8 @@ pub struct Room {
     pub host_fp: String,
     pub participants: Vec<String>,
     pub updated_ms: i64,
+    // Ordena snapshots remotos sem misturar o relógio deles com o TTL local.
+    pub snapshot_ms: i64,
 }
 
 #[derive(Debug, Default)]
@@ -25,6 +27,28 @@ impl Rooms {
         participants: Vec<String>,
         now_ms: i64,
     ) -> Room {
+        self.open_at(
+            call_id,
+            conv_id,
+            kind,
+            publisher_fp,
+            participants,
+            now_ms,
+            now_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_at(
+        &mut self,
+        call_id: &str,
+        conv_id: &str,
+        kind: &str,
+        publisher_fp: &str,
+        participants: Vec<String>,
+        now_ms: i64,
+        snapshot_ms: i64,
+    ) -> Room {
         match self.map.get_mut(conv_id) {
             Some(r) if r.call_id == call_id => {
                 if r.host_fp == publisher_fp {
@@ -36,6 +60,7 @@ impl Rooms {
                         r.host_fp = r.participants.first().cloned().unwrap_or_default();
                     }
                     r.updated_ms = now_ms;
+                    r.snapshot_ms = snapshot_ms;
                 }
                 r.clone()
             }
@@ -47,6 +72,7 @@ impl Rooms {
                     host_fp: publisher_fp.to_string(),
                     participants,
                     updated_ms: now_ms,
+                    snapshot_ms,
                 };
                 self.map.insert(conv_id.to_string(), r.clone());
                 r
@@ -59,6 +85,17 @@ impl Rooms {
     }
 
     pub fn set_participants(&mut self, conv_id: &str, participants: Vec<String>) {
+        let now_ms = crate::identity::now_ms();
+        self.set_participants_at(conv_id, participants, now_ms, now_ms);
+    }
+
+    pub fn set_participants_at(
+        &mut self,
+        conv_id: &str,
+        participants: Vec<String>,
+        now_ms: i64,
+        snapshot_ms: i64,
+    ) {
         if let Some(r) = self.map.get_mut(conv_id) {
             r.participants = participants;
             // Quem era host e não está mais na lista não pode continuar
@@ -66,7 +103,8 @@ impl Rooms {
             if !r.participants.iter().any(|p| p == &r.host_fp) {
                 r.host_fp = r.participants.first().cloned().unwrap_or_default();
             }
-            r.updated_ms = crate::identity::now_ms();
+            r.updated_ms = now_ms;
+            r.snapshot_ms = snapshot_ms;
         }
     }
 
@@ -79,6 +117,7 @@ impl Rooms {
             r.host_fp = r.participants.first().cloned().unwrap_or_default();
         }
         r.updated_ms = crate::identity::now_ms();
+        r.snapshot_ms = r.updated_ms;
         let vazio = r.participants.is_empty();
         let clone = r.clone();
         if vazio {

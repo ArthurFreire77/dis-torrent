@@ -5,6 +5,14 @@
 use super::*;
 
 impl NetworkEngine {
+    pub(super) fn voice_channel_is_valid(&self, community_id: &str, channel_id: &str) -> bool {
+        matches!(
+            self.store.channel_meta(channel_id),
+            Ok(Some((cid, _, kind, _)))
+                if cid == community_id && (kind == "voice" || kind == "video")
+        )
+    }
+
     pub(super) fn voice_signal_allowed(&self, call_id: &str, peer_fp: &str) -> bool {
         let Some((community_id, channel_id)) = self
             .voice_channel_calls
@@ -23,11 +31,7 @@ impl NetworkEngine {
         {
             return false;
         }
-        matches!(
-            self.store.channel_meta(&channel_id),
-            Ok(Some((cid, _, kind, _)))
-                if cid == community_id && (kind == "voice" || kind == "video")
-        )
+        self.voice_channel_is_valid(&community_id, &channel_id)
     }
 
     pub fn voice_join(self: &Arc<Self>, community_id: &str, channel_id: &str) -> Result<()> {
@@ -51,17 +55,13 @@ impl NetworkEngine {
             if fp == self.identity.fingerprint {
                 continue;
             }
-            if self.link_tx(&fp).is_some() {
-                self.cmd_tx
-                    .send(EngineCmd::SendToPeer(
-                        fp,
-                        SecureFrame::VoiceJoin {
-                            community_id: community_id.into(),
-                            channel_id: channel_id.into(),
-                        },
-                    ))
-                    .ok();
-            }
+            self.queue_or_send_call_frame(
+                &fp,
+                SecureFrame::VoiceJoin {
+                    community_id: community_id.into(),
+                    channel_id: channel_id.into(),
+                },
+            );
         }
         let _ = self.events.send(EngineEvent::VoiceJoined {
             community_id: community_id.into(),
@@ -139,17 +139,13 @@ impl NetworkEngine {
             if fp == self.identity.fingerprint {
                 continue;
             }
-            if self.link_tx(&fp).is_some() {
-                self.cmd_tx
-                    .send(EngineCmd::SendToPeer(
-                        fp,
-                        SecureFrame::VoiceLeave {
-                            community_id: community_id.into(),
-                            channel_id: channel_id.into(),
-                        },
-                    ))
-                    .ok();
-            }
+            self.queue_or_send_call_frame(
+                &fp,
+                SecureFrame::VoiceLeave {
+                    community_id: community_id.into(),
+                    channel_id: channel_id.into(),
+                },
+            );
         }
         let _ = self.events.send(EngineEvent::VoiceLeft {
             community_id: community_id.into(),
@@ -390,5 +386,141 @@ impl NetworkEngine {
         self.store
             .list_voice_states(community_id, channel_id)
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PEER: &str = "peer-de-voz";
+
+    fn engine(nick: &str) -> (Arc<NetworkEngine>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("distorrent.db")).unwrap());
+        let kp = Keypair::generate();
+        let engine = NetworkEngine::new(store, kp, nick.to_string(), dir.path().to_path_buf());
+        (engine, dir)
+    }
+
+    fn community(engine: &NetworkEngine, name: &str) -> (String, String, String) {
+        let community_id = engine.create_community(name, &[]).unwrap();
+        let text_id = engine.store.channel_rows(&community_id).unwrap()[0]
+            .id
+            .clone();
+        let voice_id = engine
+            .channel_create(&community_id, "voz", "", "", "voice")
+            .unwrap()
+            .id;
+        (community_id, text_id, voice_id)
+    }
+
+    async fn assert_frames_rejected(
+        engine: &Arc<NetworkEngine>,
+        community_id: &str,
+        channel_id: &str,
+    ) {
+        let frames = vec![
+            SecureFrame::VoiceJoin {
+                community_id: community_id.into(),
+                channel_id: channel_id.into(),
+            },
+            SecureFrame::VoiceLeave {
+                community_id: community_id.into(),
+                channel_id: channel_id.into(),
+            },
+            SecureFrame::VoiceState {
+                community_id: community_id.into(),
+                channel_id: channel_id.into(),
+                muted: true,
+                deafened: true,
+                speaking: false,
+            },
+        ];
+        let mut events = engine.subscribe();
+        for frame in frames {
+            assert!(f_voice::handle_voice(engine, PEER, "pk", "Peer", frame)
+                .await
+                .is_err());
+        }
+        assert!(engine
+            .store
+            .list_voice_states(community_id, channel_id)
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn frames_de_voz_rejeitam_canal_inexistente() {
+        let (engine, _dir) = engine("voice-invalid");
+        let (community_id, _, _) = community(&engine, "Sala");
+        engine
+            .store
+            .upsert_member(&community_id, PEER, "Peer", "member")
+            .unwrap();
+
+        assert_frames_rejected(&engine, &community_id, "canal-inexistente").await;
+    }
+
+    #[tokio::test]
+    async fn frames_de_voz_rejeitam_canal_de_texto() {
+        let (engine, _dir) = engine("voice-text");
+        let (community_id, text_id, _) = community(&engine, "Sala");
+        engine
+            .store
+            .upsert_member(&community_id, PEER, "Peer", "member")
+            .unwrap();
+
+        assert_frames_rejected(&engine, &community_id, &text_id).await;
+    }
+
+    #[tokio::test]
+    async fn frames_de_voz_rejeitam_canal_de_outra_comunidade() {
+        let (engine, _dir) = engine("voice-cross-community");
+        let (community_id, _, _) = community(&engine, "Alpha");
+        let (other_community_id, _, other_voice_id) = community(&engine, "Beta");
+        engine
+            .store
+            .upsert_member(&community_id, PEER, "Peer", "member")
+            .unwrap();
+        engine
+            .store
+            .upsert_member(&other_community_id, PEER, "Peer", "member")
+            .unwrap();
+
+        assert_frames_rejected(&engine, &community_id, &other_voice_id).await;
+    }
+
+    #[test]
+    fn saida_offline_enfileira_leave_e_rejoin_em_ordem() {
+        let (engine, _dir) = engine("voice-offline-leave");
+        let (community_id, _, channel_id) = community(&engine, "Sala");
+        engine
+            .store
+            .upsert_member(&community_id, PEER, "Peer", "member")
+            .unwrap();
+        engine.voice_join(&community_id, &channel_id).unwrap();
+        engine.pending_calls.lock().unwrap().clear();
+
+        engine.voice_leave(&community_id, &channel_id).unwrap();
+        engine.voice_join(&community_id, &channel_id).unwrap();
+
+        let pending = engine.pending_calls.lock().unwrap();
+        let queue = pending.get(PEER).expect("sinais offline enfileirados");
+        assert_eq!(queue.len(), 2);
+        assert!(matches!(
+            &queue[0],
+            SecureFrame::VoiceLeave { community_id: cid, channel_id: ch }
+                if cid == &community_id && ch == &channel_id
+        ));
+        assert!(matches!(
+            &queue[1],
+            SecureFrame::VoiceJoin { community_id: cid, channel_id: ch }
+                if cid == &community_id && ch == &channel_id
+        ));
     }
 }

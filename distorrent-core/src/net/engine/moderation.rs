@@ -146,6 +146,14 @@ impl NetworkEngine {
             .store
             .get_peer(peer_fp)?
             .ok_or_else(|| DistorrentError::Protocol("peer desconhecido".into()))?;
+        let key_ok = hex::decode(peer.pubkey_hex.trim())
+            .map(|bytes| bytes.len() == 32)
+            .unwrap_or(false);
+        if !key_ok || !crate::identity::fingerprint_matches(peer_fp, &peer.pubkey_hex) {
+            return Err(DistorrentError::Crypto(
+                "peer sem par fingerprint/pubkey válido".into(),
+            ));
+        }
         Ok(crate::names::safety_number(
             &me.fingerprint,
             &me.pubkey_hex,
@@ -366,5 +374,60 @@ impl NetworkEngine {
             until_ms,
             reason: reason.into(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safety_number_exige_par_fingerprint_pubkey_valido() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("distorrent.db")).unwrap());
+        let engine = NetworkEngine::new(
+            store,
+            Keypair::generate(),
+            "safety-test".into(),
+            dir.path().to_path_buf(),
+        );
+        let peer_key = Keypair::generate();
+        let fp = peer_key.fingerprint();
+        engine
+            .store
+            .upsert_peer(&crate::storage::PeerRecord {
+                fp: fp.clone(),
+                pubkey_hex: peer_key.public_hex(),
+                nickname: "peer".into(),
+                addr: None,
+                last_seen: 0,
+                origin: "test".into(),
+            })
+            .unwrap();
+        assert!(engine.safety_number(&fp).is_ok());
+        engine
+            .store
+            .upsert_peer(&crate::storage::PeerRecord {
+                fp: "fingerprint-errado".into(),
+                pubkey_hex: peer_key.public_hex(),
+                nickname: "peer".into(),
+                addr: None,
+                last_seen: 0,
+                origin: "test".into(),
+            })
+            .unwrap();
+        assert!(engine.safety_number("fingerprint-errado").is_err());
+        engine
+            .store
+            .upsert_peer(&crate::storage::PeerRecord {
+                fp: "sem-chave".into(),
+                pubkey_hex: String::new(),
+                nickname: "peer".into(),
+                addr: None,
+                last_seen: 0,
+                origin: "test".into(),
+            })
+            .unwrap();
+        assert!(engine.safety_number("sem-chave").is_err());
     }
 }
