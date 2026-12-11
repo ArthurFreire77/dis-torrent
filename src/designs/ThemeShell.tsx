@@ -41,6 +41,8 @@ import { callRooms, roomSummary, salaTemAlguemParaEntrar, syncCallRooms, ROOM_SY
 import ScreenSharePicker from '../components/ScreenSharePicker'
 import DownloadsPanel from '../components/DownloadsPanel'
 import { FileCard } from '../components/FileCard'
+import { StickerCard } from '../components/social/StickerCard'
+import { StickerPicker } from '../components/social/StickerPicker'
 import CreateServerWizard from '../components/CreateServerWizard'
 import { DynamicStyles } from '../shared/dynamicStyles'
 import { UpdateOverlay, useUpdateGate } from '../components/UpdateGate'
@@ -84,8 +86,11 @@ import { MetricsPanel } from '../components/dev/MetricsPanel'
 import { callManager, setCallIdentity, supportsScreenShare, diagnoseCallsSupport, detectNativeVoice, getCallsSupport, getCallsUnavailableMessage, hasRelayConfigured, CALLS_UNAVAILABLE_MSG, SCREEN_UNAVAILABLE_MSG, screenShareUnavailableReason, ICE_RELAY_MSG, ICE_FAILED_MSG, getStoredQuality, getTurnUrl, isValidTurnUrl, getCallMediaPrefs, type CallQuality, type IncomingCall } from '../services/callManager'
 import CallSettingsPanel from '../components/calls/CallSettingsPanel'
 import { SoundboardPanel } from '../components/calls/SoundboardPanel'
-import { fileSwarm, encodeFileBody, parseFileBody } from '../services/fileSwarm'
-import { isMediaName, shouldAutoFetchMedia } from '../services/fileRules'
+import { fileSwarm, encodeFileBody, parseFileBody, type SwarmFile } from '../services/fileSwarm'
+import { isMediaName, mimeFor, shouldAutoFetchMedia } from '../services/fileRules'
+import { encodeStickerBody, isStickerBody, parseStickerBody, stickerFileMetas } from '../services/stickerBody'
+import { stickerMaxBytesForName, isStickerMediaName } from '../services/stickerRules'
+import { saveStickerFromBlob, stickerFiles, type StickerView } from '../services/stickers'
 import { sfxMessage, sfxRingStart, sfxRingStop, sfxCallConnect, sfxCallEnd } from '../services/sfx'
 import { throttleTrailing } from '../shared/perf'
 import { addFolder, folderOf, isMutedServer, moveServerToFolder, removeFolder, renameFolder, shouldNotify, toggleMuteChannel, toggleMuteServer, usePrefs } from '../shared/prefs'
@@ -451,10 +456,14 @@ export default function ThemeShell({ designId }: {designId:string}){
   useEffect(() => {
     let changed = false
     for (const m of messages) {
-      const fmeta = parseFileBody(m.body)
-      if (!fmeta || fileSwarm.files.has(fmeta.file_id)) continue
+      const sticker = parseStickerBody(m.body)
+      const fmeta = sticker ? null : parseFileBody(m.body)
+      const metas = sticker ? stickerFileMetas(sticker) : fmeta ? [fmeta] : []
       const fromFp = m.direction === 'out' ? (identity?.fingerprint ?? '') : m.author_fp
-      if (fileSwarm.onAnnounce(fmeta.file_id, fmeta.name, fmeta.size, fmeta.chunks, fmeta.hash, fromFp)) changed = true
+      for (const meta of metas) {
+        if (fileSwarm.files.has(meta.file_id)) continue
+        if (fileSwarm.onAnnounce(meta.file_id, meta.name, meta.size, meta.chunks, meta.hash, fromFp)) changed = true
+      }
     }
     if (changed) setFileList([...fileSwarm.files.values()])
   }, [messages, identity])
@@ -788,10 +797,10 @@ export default function ThemeShell({ designId }: {designId:string}){
     return () => { try { un() } catch {  } }
   }, [])
 
-  const mountPreview = useCallback((fileId: string, blob: Blob) => {
+  const mountPreview = useCallback((fileId: string, blob: Blob, name: string) => {
     if (previewsRef.current[fileId]) return
     let url = ''
-    try { url = URL.createObjectURL(blob) } catch { return }
+    try { url = URL.createObjectURL(new Blob([blob], { type: mimeFor(name) })) } catch { return }
     previewUrlsRef.current.push(url)
     previewsRef.current[fileId] = url
     setPreviews({ ...previewsRef.current })
@@ -801,7 +810,7 @@ export default function ThemeShell({ designId }: {designId:string}){
       if (!isMediaName(sf.name)) continue
       if (previewsRef.current[sf.file_id]) continue
       const blob = fileSwarm.blobFor(sf.file_id)
-      if (blob) { mountPreview(sf.file_id, blob); continue }
+      if (blob) { mountPreview(sf.file_id, blob, sf.name); continue }
       if (!shouldAutoFetchMedia(sf.name, sf.size)) continue
       const tries = previewFetchingRef.current.get(sf.file_id) ?? 0
       if (tries >= 3) continue
@@ -809,7 +818,7 @@ export default function ThemeShell({ designId }: {designId:string}){
       void fileSwarm.prepareMedia(sf)
         .then(() => {
           const b = fileSwarm.blobFor(sf.file_id)
-          if (b) { mountPreview(sf.file_id, b); previewFetchingRef.current.delete(sf.file_id) }
+          if (b) { mountPreview(sf.file_id, b, sf.name); previewFetchingRef.current.delete(sf.file_id) }
         })
         .catch(() => {  })
     }
@@ -848,7 +857,7 @@ export default function ThemeShell({ designId }: {designId:string}){
           id: String(evAny.id ?? ''),
           conversationId: ev.conv_id,
           title: chName ? `#${chName}` : author,
-          preview: String(evAny.body ?? ''),
+          preview: isStickerBody(String(evAny.body ?? '')) ? 'Figurinha' : String(evAny.body ?? ''),
           mentioned,
           serverId: cid,
           ts: Number(evAny.ts) || Date.now(),
@@ -1318,6 +1327,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const msgListRef = useRef<MessageListHandle | null>(null)
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
+  const [showStickerPicker, setShowStickerPicker] = useState(false)
   const [composerMenu, setComposerMenu] = useState(false)
   const [autocompleteIdx, setAutocompleteIdx] = useState(0)
   const [activeAutocomplete, setActiveAutocomplete] = useState<{ kind: 'mention' | 'emoji' | 'slash'; query: string; start: number; end: number } | null>(null)
@@ -1678,6 +1688,34 @@ export default function ThemeShell({ designId }: {designId:string}){
     } catch (err: any) { setError(String(err?.message ?? err)) }
   }
 
+  function sharedFileMeta(sf: SwarmFile) {
+    return { file_id: sf.file_id, name: sf.name, size: sf.size, chunks: sf.chunks, hash: sf.hash }
+  }
+
+  async function sendStickerNow(st: StickerView) {
+    if (!selConv) throw new Error('abra uma conversa antes de enviar figurinha')
+    const files = await stickerFiles(st)
+    const imageSf = await fileSwarm.shareFile(files.image)
+    const audioSf = files.audio ? await fileSwarm.shareFile(files.audio) : null
+    setFileList([...fileSwarm.files.values()])
+    const body = encodeStickerBody({
+      v: 1,
+      name: st.name,
+      animated: st.animated,
+      image: sharedFileMeta(imageSf),
+      ...(audioSf ? { audio: sharedFileMeta(audioSf) } : {}),
+      sound: !!audioSf || st.video_audio,
+    })
+    const chCid = selCommunity && communities.some(c =>
+      c.id === selCommunity && c.channels.some(([cid]) => cid === selConv),
+    ) ? selCommunity : null
+    const m = chCid
+      ? await services.sendChannelMessage(chCid, selConv, body)
+      : await services.messageSend(selConv, body)
+    append(m)
+    refreshConvos()
+  }
+
   const [friendSuccess, setFriendSuccess] = useState<string | null>(null)
 
   async function addFriend() {
@@ -1881,7 +1919,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   async function createThreadFrom(m: StoredMessage) {
     if (!selCommunity || !selConv) { setError('threads são de servidor — abra um canal de comunidade'); return }
     try {
-      const t = await services.threadCreate(selCommunity, selConv, m.body.slice(0, 40) || 'thread')
+      const t = await services.threadCreate(selCommunity, selConv, isStickerBody(m.body) ? 'figurinha' : (m.body.slice(0, 40) || 'thread'))
       setOpenThread(t)
     } catch (e: any) { setError(String(e?.message ?? e)) }
   }
@@ -3055,6 +3093,18 @@ export default function ThemeShell({ designId }: {designId:string}){
                 fontScale={prefs.fontScale}
                 pollChannel={view === 'servidores' && selCommunity ? { communityId: selCommunity, channelId: selConv } : undefined}
                 renderFile={(m, _grouped) => {
+                  const sticker = parseStickerBody(m.body)
+                  if (sticker) {
+                    return (
+                      <StickerCard
+                        meta={sticker}
+                        imageUrl={previews[sticker.image.file_id]}
+                        mine={m.direction === 'out'}
+                        onToast={setNotice}
+                        palette={{ text, heading: t.heading, muted, accent: t.accent, input: inputBg, border: borderColor, main: t.main, green: t.green, red: t.red, yellow: t.yellow }}
+                      />
+                    )
+                  }
                   const fmeta = parseFileBody(m.body)
                   if (!fmeta) return null
                   const sf = fileSwarm.files.get(fmeta.file_id) ?? null
@@ -3074,6 +3124,20 @@ export default function ThemeShell({ designId }: {designId:string}){
                       await startDownload(fmeta)
                     } catch (e: any) { setError(String(e?.message ?? e)) }
                   }
+                  const salvarFigurinha = async () => {
+                    setError(null)
+                    try {
+                      if (!sf) throw new Error('o anúncio deste arquivo ainda não chegou')
+                      let blob = fileSwarm.blobFor(fmeta.file_id)
+                      if (!blob) {
+                        await fileSwarm.fetchOnly(fmeta.file_id, undefined, 60_000)
+                        blob = await fileSwarm.ensureBlobFor(fmeta.file_id)
+                      }
+                      if (!blob) throw new Error('arquivo incompleto — tente de novo em instantes')
+                      const view = await saveStickerFromBlob(fmeta.name, blob)
+                      setNotice(`figurinha “${view.name}” salva — abra o seletor de figurinhas para enviar`)
+                    } catch (e: any) { setError(String(e?.message ?? e)) }
+                  }
                   return (
                     <FileCard
                       name={fmeta.name}
@@ -3088,7 +3152,12 @@ export default function ThemeShell({ designId }: {designId:string}){
                       onDownload={() => void baixar()}
                       onRetry={() => { void resendMessage(m) }}
                       extra={(
-                        <button onClick={() => setShowDownloads(true)} style={{ background: 'transparent', color: muted, border: `1px solid ${borderColor}`, padding: '7px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>Painel de downloads</button>
+                        <>
+                          <button onClick={() => setShowDownloads(true)} style={{ background: 'transparent', color: muted, border: `1px solid ${borderColor}`, padding: '7px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>Painel de downloads</button>
+                          {announced && isStickerMediaName(fmeta.name) && fmeta.size <= stickerMaxBytesForName(fmeta.name) && (
+                            <button onClick={() => void salvarFigurinha()} title="Guardar este arquivo como figurinha" style={{ background: 'transparent', color: t.accent, border: `1px solid ${t.accent}`, padding: '7px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>Salvar como figurinha</button>
+                          )}
+                        </>
                       )}
                     />
                   )
@@ -3138,7 +3207,9 @@ export default function ThemeShell({ designId }: {designId:string}){
                   <span style={{ color: muted }}>↩</span>
                   <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <b style={{ color: t.heading }}>{nameOfFp(replyTo.direction === 'out' ? (identity?.fingerprint ?? '') : replyTo.author_fp)}</b>{' '}
-                    <span style={{ color: muted }}>{replyTo.body.slice(0, 80)}</span>
+                    <span style={{ color: muted, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {isStickerBody(replyTo.body) ? <><Icon d={Icons.sticker} size={12} /> Figurinha</> : replyTo.body.slice(0, 80)}
+                    </span>
                   </span>
                   <button onClick={() => setReplyTo(null)} style={{ background: 'transparent', border: 'none', color: muted, cursor: 'pointer' }}>×</button>
                 </div>
@@ -3230,12 +3301,23 @@ export default function ThemeShell({ designId }: {designId:string}){
               )}
               <div style={{ position: 'relative', display: 'flex', alignItems: 'flex-end', gap: 8, background: t.composer, borderRadius: 8, padding: '8px 10px' }}>
                 <input type="file" ref={(el:any)=> fileInputRef.current = el} onChange={onPickFile} style={{ display: 'none' }} />
-                <button onClick={() => setShowEmojiPicker(v => !v)} className="composer-icon" title="Mais: arquivo, enquete, emoji" aria-label="Mais" aria-expanded={showEmojiPicker} style={{ background: showEmojiPicker ? t.accent : t.accent, color: '#fff', borderRadius: '50%', width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}><Icon d={Icons.plus} size={16} /></button>
+                <button onClick={() => { setShowEmojiPicker(v => !v); setShowStickerPicker(false) }} className="composer-icon" title="Mais: arquivo, enquete, emoji" aria-label="Mais" aria-expanded={showEmojiPicker} style={{ background: showEmojiPicker ? t.accent : t.accent, color: '#fff', borderRadius: '50%', width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}><Icon d={Icons.plus} size={16} /></button>
                 {showEmojiPicker && (
                   <div style={{ position: 'absolute', bottom: 'calc(100% + 6px)', left: 8, zIndex: 60, background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 8, boxShadow: '0 12px 34px rgba(0,0,0,.55)', padding: 8, width: 210 }}>
                     <button onClick={() => { fileInputRef.current?.click(); setShowEmojiPicker(false) }} style={composerMenuStyle}><Icon d={Icons.attach} size={14} /> Enviar arquivo</button>
+                    <button onClick={() => { setShowStickerPicker(true); setShowEmojiPicker(false) }} style={composerMenuStyle}><Icon d={Icons.sticker} size={14} /> Figurinhas</button>
                     {selCommunity && <button onClick={() => { setShowPollForm(v => !v); setShowEmojiPicker(false) }} style={composerMenuStyle}><Icon d={Icons.grid} size={14} /> Criar enquete</button>}
                     <button onClick={() => { setComposerMenu(v => !v); setShowEmojiPicker(false) }} style={composerMenuStyle}><Icon d={Icons.smile} size={14} /> Emoji</button>
+                  </div>
+                )}
+                {showStickerPicker && (
+                  <div style={{ position: 'absolute', bottom: 'calc(100% + 6px)', right: 8, zIndex: 70 }}>
+                    <StickerPicker
+                      palette={{ input: inputBg, border: borderColor, text, heading: t.heading, muted, accent: t.accent, main: t.main, green: t.green, red: t.red, yellow: t.yellow }}
+                      onSend={sendStickerNow}
+                      onClose={() => setShowStickerPicker(false)}
+                      onToast={setNotice}
+                    />
                   </div>
                 )}
                 <textarea
@@ -3251,24 +3333,23 @@ export default function ThemeShell({ designId }: {designId:string}){
                 />
                 {}
                 {activeCall && <button onClick={async () => { try { if (!supportsScreenShare() && !activeCall.sharing) { setError(SCREEN_UNAVAILABLE_MSG); return } await callManager.toggleScreen(); setError(null) } catch (e: any) { setError(String(e?.message ?? e)) } }} disabled={!supportsScreenShare() && !activeCall.sharing} title={supportsScreenShare() ? 'Compartilhar sua tela com quem está na chamada (o vídeo da tela substitui o da câmera)' : 'Seu navegador não permite compartilhar tela — use a câmera'} aria-label="Compartilhar tela" style={{ background: activeCall.sharing ? t.green : 'transparent', border: `1px solid ${borderColor}`, color: activeCall.sharing ? '#fff' : (supportsScreenShare() ? muted : t.muted), opacity: supportsScreenShare() || activeCall.sharing ? 1 : 0.5, cursor: supportsScreenShare() || activeCall.sharing ? 'pointer' : 'not-allowed', padding: '5px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4, alignSelf: 'center' }}><Icon d={Icons.screen} size={12} /> Tela</button>}
-                <button onClick={() => { setShowEmojiPicker(true); setComposerMenu(v => !v) }} className="composer-icon" title="Emoji (Ctrl+E)" aria-label="Emoji" aria-expanded={composerMenu} style={{ alignSelf: 'center' }}><Icon d={Icons.smile} size={18} /></button>
+                <button onClick={() => { setShowStickerPicker(v => !v); setShowEmojiPicker(false) }} className="composer-icon" title="Figurinhas" aria-label="Figurinhas" aria-expanded={showStickerPicker} style={{ alignSelf: 'center' }}><Icon d={Icons.sticker} size={18} /></button>
+                <button onClick={() => { setShowEmojiPicker(true); setComposerMenu(v => !v); setShowStickerPicker(false) }} className="composer-icon" title="Emoji (Ctrl+E)" aria-label="Emoji" aria-expanded={composerMenu} style={{ alignSelf: 'center' }}><Icon d={Icons.smile} size={18} /></button>
                 <button onClick={send} disabled={!input.trim() || !!intro?.blocked} title={intro?.blocked ? 'Limite de mensagens iniciais — peça amizade' : input.trim() ? 'Enviar (Enter)' : 'Digite uma mensagem'} aria-label="Enviar" style={{ opacity: !input.trim() || intro?.blocked ? 0.45 : 1, cursor: !input.trim() || intro?.blocked ? 'not-allowed' : 'pointer', background: input.trim() && !intro?.blocked ? t.accent : 'transparent', color: input.trim() && !intro?.blocked ? '#fff' : muted, borderRadius: 8, padding: '6px 10px', flexShrink: 0, alignSelf: 'flex-end' }}><Icon d={Icons.send} size={16} /></button>
               </div>
               {}
-              {input.trim().length > 0 && (
-                <div style={{ display: 'flex', gap: 2, marginTop: 4, paddingLeft: 4, flexWrap: 'wrap' }}>
-                  {FORMAT_BUTTONS.map(fb => (
-                    <button
-                      key={fb.id}
-                      onClick={() => wrapComposer(fb.id)}
-                      title={fb.title}
-                      aria-label={fb.title}
-                      className="composer-icon"
-                      style={{ color: muted, padding: '3px 5px', fontSize: 12, fontWeight: 800 }}
-                    >{fb.glyph}</button>
-                  ))}
-                </div>
-              )}
+              <div style={{ display: 'flex', gap: 2, marginTop: 4, paddingLeft: 4, flexWrap: 'wrap' }}>
+                {FORMAT_BUTTONS.map(fb => (
+                  <button
+                    key={fb.id}
+                    onClick={() => wrapComposer(fb.id)}
+                    title={fb.title}
+                    aria-label={fb.title}
+                    className="composer-icon"
+                    style={{ color: muted, padding: '3px 5px', fontSize: 12, fontWeight: 800 }}
+                  >{fb.glyph}</button>
+                ))}
+              </div>
               <div style={{ fontSize: 10, color: muted, marginTop: 6, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                 <span>
                   {selPeer
@@ -4418,7 +4499,11 @@ export default function ThemeShell({ designId }: {designId:string}){
         <div onClick={() => setForwardMsg(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', zIndex: 250, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div onClick={e => e.stopPropagation()} style={{ background: t.main, border: `1px solid ${borderColor}`, borderRadius: 12, padding: 20, width: 420, maxWidth: '92vw' }}>
             <div style={{ fontSize: 16, fontWeight: 900, color: t.heading, marginBottom: 10 }}>↪ Encaminhar mensagem</div>
-            <div style={{ fontSize: 12.5, color: text, background: inputBg, borderRadius: 8, padding: 10, marginBottom: 12, maxHeight: 120, overflowY: 'auto' }}>{forwardMsg.body.slice(0, 400)}</div>
+            <div style={{ fontSize: 12.5, color: text, background: inputBg, borderRadius: 8, padding: 10, marginBottom: 12, maxHeight: 120, overflowY: 'auto' }}>
+              {isStickerBody(forwardMsg.body)
+                ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Icon d={Icons.sticker} size={12} /> Figurinha</span>
+                : forwardMsg.body.slice(0, 400)}
+            </div>
             <select value={forwardTarget} onChange={e => setForwardTarget(e.target.value)} style={{ width: '100%', background: inputBg, color: text, border: `1px solid ${borderColor}`, borderRadius: 6, padding: '8px 10px', fontSize: 13, marginBottom: 12 }}>
               <option value="">escolha o destino…</option>
               {conversations.map(c => <option key={c.id} value={c.id}>{c.title || c.id.slice(0, 8)} (DM)</option>)}

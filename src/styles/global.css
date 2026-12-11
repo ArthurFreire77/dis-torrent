@@ -108,6 +108,8 @@ button{ touch-action:manipulation; user-select:none }
 .dl-bar::after{ content:''; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255,255,255,.55), transparent); animation: shimmer 1.2s linear infinite }
 @keyframes dl-pop { 0%{ transform:scale(.82) } 60%{ transform:scale(1.06) } 100%{ transform:scale(1) } }
 .dl-pop{ animation: dl-pop .28s ease-out }
+@keyframes sticker-bounce { 0%,100%{ transform:scale(1) rotate(-1.5deg) } 50%{ transform:scale(1.04) rotate(1.5deg) } }
+.sticker-bounce{ animation: sticker-bounce .55s ease-in-out infinite }
 
 /* Aura do avatar (perfil decorado). O anel fica atrás da imagem e não
    intercepta clique: o wrapper é que recebe o posicionamento. */

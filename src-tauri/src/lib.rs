@@ -20,6 +20,7 @@ pub mod commands_net;
 pub mod commands_server;
 pub mod commands_social;
 pub mod commands_sound;
+pub mod commands_stickers;
 pub mod commands_voice;
 mod download_spool;
 mod download_target;
@@ -1365,6 +1366,11 @@ fn main() {
             commands_sound::sound_share_offer,
             commands_sound::sound_share_respond,
             commands_sound::sound_share_chunk,
+            commands_stickers::sticker_list,
+            commands_stickers::sticker_save,
+            commands_stickers::sticker_favorite,
+            commands_stickers::sticker_delete,
+            commands_stickers::sticker_read,
             commands_net::friends_list,
             commands_social::friend_request,
             commands_social::friend_respond,

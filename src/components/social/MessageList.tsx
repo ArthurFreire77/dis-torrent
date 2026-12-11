@@ -1,6 +1,7 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { services } from '../../services'
 import { FILE_PREFIX } from '../../services/fileSwarm'
+import { isStickerBody } from '../../services/stickerBody'
 import type {
   BotView,
   EmojiView,
@@ -272,15 +273,16 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
         const meta = metas[m.id]
         const body = meta?.deleted ? '' : (bodies[m.id] ?? m.body)
         const prev = idx > 0 ? visible[idx - 1] : null
-        const grouped = !!prev && !prev.body.startsWith(FILE_PREFIX)
+        const stickerMsg = isStickerBody(m.body)
+        const grouped = !!prev && !prev.body.startsWith(FILE_PREFIX) && !isStickerBody(prev.body)
           && agruparComAnterior(m, prev, { anteriorApagada: !!metas[prev.id]?.deleted })
         const newDay = !prev || new Date(prev.ts).toDateString() !== new Date(m.ts).toDateString()
         const replyRef = meta?.reply_to ? messages.find(x => x.id === meta.reply_to) : undefined
         const rx = reactions[m.id] ?? []
-        const isFile = m.body.startsWith(FILE_PREFIX)
+        const isFile = m.body.startsWith(FILE_PREFIX) || stickerMsg
         const pres = presence[authorFp] as never
         const showUnread = unreadBefore !== null && m.ts >= unreadBefore
-        const wantsUnfurl = body.includes('<@') || body.includes('http://') || body.includes('https://')
+        const wantsUnfurl = !stickerMsg && (body.includes('<@') || body.includes('http://') || body.includes('https://'))
         const vistos = mine && !autor.bot ? receiptsOf(m) : null
         const statusMostrado = vistos && m.status !== 'ok' ? groupStatus(m.status, vistos) : m.status
 
@@ -350,7 +352,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3, fontSize: 11.5, color: T_MUTED }}>
                     <span style={{ width: 22, height: 10, borderLeft: `2px solid ${T_MUTED}`, borderTop: `2px solid ${T_MUTED}`, borderTopLeftRadius: 6 }} />
                     <span style={{ fontWeight: 700, color: T_TEXT }}>{nameOf(replyRef.direction === 'out' ? myFp : replyRef.author_fp)}</span>
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 380 }}>{replyRef.body.slice(0, 120)}</span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 380 }}>{isStickerBody(replyRef.body) ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Icon d={Icons.sticker} size={12} /> Figurinha</span> : replyRef.body.slice(0, 120)}</span>
                   </div>
                 )}
 

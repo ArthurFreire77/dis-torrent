@@ -14,6 +14,8 @@ import ScreenStage from '../components/calls/ScreenStage'
 import { buildCallTiles, sortTilesForPin } from '../services/callTiles'
 import { callRooms, salaTemAlguemParaEntrar, syncCallRooms, ROOM_SYNC_MS, type CallRoomView } from '../services/callRooms'
 import { FileCard } from '../components/FileCard'
+import { StickerCard } from '../components/social/StickerCard'
+import { StickerPicker } from '../components/social/StickerPicker'
 import DownloadsPanel from '../components/DownloadsPanel'
 import CallPhaseBadge from '../components/CallPhaseBadge'
 import { UpdateOverlay, useUpdateGate } from '../components/UpdateGate'
@@ -26,6 +28,8 @@ import { UpdateSettingsBox } from '../components/UpdateSettingsBox'
 import { coalesceAsyncRefresh, throttleTrailing } from '../shared/perf'
 import { pastedImages } from '../shared/clipboardImage'
 import { fileSwarm, encodeFileBody, parseFileBody, type FileMsgMeta } from '../services/fileSwarm'
+import { encodeStickerBody, isStickerBody, parseStickerBody, stickerFileMetas } from '../services/stickerBody'
+import { stickerFiles, type StickerView } from '../services/stickers'
 import ScreenSharePicker from '../components/ScreenSharePicker'
 import { SoundboardPanel } from '../components/calls/SoundboardPanel'
 import { callIsActive, callMediaLive } from '../services/callUiState'
@@ -95,7 +99,7 @@ interface AutoItemMobile {
   fp?: string
 }
 
-import { isImageName, isVideoName, shouldAutoFetchMedia } from '../services/fileRules'
+import { isImageName, isVideoName, mimeFor, shouldAutoFetchMedia } from '../services/fileRules'
 
 const t = themedPalette({
   rail: '#0f1115', sidebar: '#1a1d23', main: '#14161a', composer: '#1f2126',
@@ -149,7 +153,7 @@ const ConvRow = memo(function ConvRow({ c, online, selected, avatarB64, myFp, on
           <span style={{ fontWeight: 700, fontSize: 14, color: t.heading, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.title}</span>
           <span style={{ fontSize: 10, color: t.muted, flexShrink: 0 }}>{(c as any).last_ts ? fmtTime((c as any).last_ts) : ''}</span>
         </div>
-        <div style={{ fontSize: 12, color: t.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>{(c as any).last_body || 'Toque para conversar'}</div>
+        <div style={{ fontSize: 12, color: t.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>{isStickerBody(String((c as any).last_body ?? '')) ? 'Figurinha' : ((c as any).last_body || 'Toque para conversar')}</div>
       </div>
       {((c as any).unread_count ?? 0) > 0 && <span className="m-badge">{(c as any).unread_count > 9 ? '9+' : (c as any).unread_count}</span>}
       {room && onJoinRoom && salaTemAlguemParaEntrar(room, myFp) && (        <button
@@ -322,6 +326,7 @@ export default function MobileShell() {
   const [threadInput, setThreadInput] = useState('')
   const myPresence: PresenceStatus = prefs.myPresence
   const [composerEmoji, setComposerEmoji] = useState(false)
+  const [showStickerPicker, setShowStickerPicker] = useState(false)
   const [typingPeers, setTypingPeers] = useState<Record<string, { nick: string; at: number }>>({})
   const typingTimeouts = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   const [flash, setFlash] = useState<string | null>(null)
@@ -374,9 +379,9 @@ export default function MobileShell() {
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const previewsRef = useRef<Record<string, string>>({})
   const previewUrlsRef = useRef<string[]>([])
-  const mountPreview = useCallback((fileId: string, blob: Blob) => {
+  const mountPreview = useCallback((fileId: string, blob: Blob, name: string) => {
     if (previewsRef.current[fileId]) return
-    const url = URL.createObjectURL(blob)
+    const url = URL.createObjectURL(new Blob([blob], { type: mimeFor(name) }))
     previewUrlsRef.current.push(url)
     previewsRef.current[fileId] = url
     setPreviews({ ...previewsRef.current })
@@ -735,7 +740,7 @@ export default function MobileShell() {
       if (previewsRef.current[sf.file_id]) continue
       const blob = fileSwarm.blobFor(sf.file_id)
       if (blob) {
-        mountPreview(sf.file_id, blob)
+        mountPreview(sf.file_id, blob, sf.name)
         continue
       }
       if (!shouldAutoFetchMedia(sf.name, sf.size)) continue
@@ -745,7 +750,7 @@ export default function MobileShell() {
       void fileSwarm.prepareMedia(sf)
         .then(() => {
           const b = fileSwarm.blobFor(sf.file_id)
-          if (b) { mountPreview(sf.file_id, b); previewFetchingRef.current.delete(sf.file_id) }
+          if (b) { mountPreview(sf.file_id, b, sf.name); previewFetchingRef.current.delete(sf.file_id) }
         })
         .catch(() => {  })
     }
@@ -757,10 +762,14 @@ export default function MobileShell() {
   useEffect(() => {
     let changed = false
     for (const m of messages) {
-      const fmeta = parseFileBody(m.body)
-      if (!fmeta || fileSwarm.files.has(fmeta.file_id)) continue
+      const sticker = parseStickerBody(m.body)
+      const fmeta = sticker ? null : parseFileBody(m.body)
+      const metas = sticker ? stickerFileMetas(sticker) : fmeta ? [fmeta] : []
       const fromFp = m.direction === 'out' ? (identity?.fingerprint ?? '') : m.author_fp
-      if (fileSwarm.onAnnounce(fmeta.file_id, fmeta.name, fmeta.size, fmeta.chunks, fmeta.hash, fromFp)) changed = true
+      for (const meta of metas) {
+        if (fileSwarm.files.has(meta.file_id)) continue
+        if (fileSwarm.onAnnounce(meta.file_id, meta.name, meta.size, meta.chunks, meta.hash, fromFp)) changed = true
+      }
     }
     if (changed) swarmNotifyRef.current()
   }, [messages, identity])
@@ -781,7 +790,7 @@ export default function MobileShell() {
           id: String(evAny.id ?? ''),
           conversationId: ev.conv_id,
           title: chName ? `#${chName}` : (evAny.nickname || (evAny.author_fp ?? '').slice(0, 8) || 'DisTorrent'),
-          preview: String(evAny.body ?? ''),
+          preview: isStickerBody(String(evAny.body ?? '')) ? 'Figurinha' : String(evAny.body ?? ''),
           mentioned,
           ts: Number(evAny.ts) || Date.now(),
         })
@@ -1311,6 +1320,33 @@ export default function MobileShell() {
     } catch (err: any) { setError(String(err?.message ?? err)) }
   }
 
+  async function sendStickerNow(st: StickerView) {
+    if (!selConv) throw new Error('abra uma conversa antes de enviar figurinha')
+    const files = await stickerFiles(st)
+    const imageSf = await fileSwarm.shareFile(files.image)
+    const audioSf = files.audio ? await fileSwarm.shareFile(files.audio) : null
+    setFileList([...fileSwarm.files.values()])
+    const meta = (sf: { file_id: string; name: string; size: number; chunks: number; hash: string }) => ({
+      file_id: sf.file_id, name: sf.name, size: sf.size, chunks: sf.chunks, hash: sf.hash,
+    })
+    const body = encodeStickerBody({
+      v: 1,
+      name: st.name,
+      animated: st.animated,
+      image: meta(imageSf),
+      ...(audioSf ? { audio: meta(audioSf) } : {}),
+      sound: !!audioSf || st.video_audio,
+    })
+    const communityId = selCommunity && communities.some(c =>
+      c.id === selCommunity && c.channels.some(([cid]) => cid === selConv),
+    ) ? selCommunity : null
+    const m = communityId
+      ? await services.sendChannelMessage(communityId, selConv, body)
+      : await services.messageSend(selConv, body)
+    append(m)
+    refreshConvos()
+  }
+
   async function handleComposerPaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
     const dt = e.clipboardData
     const imagens = pastedImages(dt, new Date())
@@ -1619,7 +1655,8 @@ export default function MobileShell() {
     })
     const authorName = autor.nome
     const authorFp = autor.fp
-    const fmeta = parseFileBody(m.body)
+    const sticker = parseStickerBody(m.body)
+    const fmeta = sticker ? null : parseFileBody(m.body)
     const body = social.bodies.get(m.id) ?? m.body
     const meta = social.meta.get(m.id)
     let pct = 0, announced = false, speed = 0, dlStatus = 'idle', dlError: string | undefined
@@ -1639,7 +1676,7 @@ export default function MobileShell() {
       }
     }
     const prev = idx > 0 ? messages[idx - 1] : null
-    const grouped = agruparComAnterior(m, prev, {
+    const grouped = !sticker && agruparComAnterior(m, prev, {
       anteriorApagada: !!social.meta.get(prev?.id ?? '')?.deleted,
     })
     const replyId = meta?.reply_to
@@ -1647,19 +1684,29 @@ export default function MobileShell() {
     const replyTo = replyId
       ? {
           name: replyMsg ? (replyMsg.author_fp === myFp ? (identity?.nickname ?? 'você') : (selConvObj?.title ?? replyMsg.author_fp.slice(0, 8))) : 'mensagem',
-          body: replyMsg ? (social.bodies.get(replyMsg.id) ?? replyMsg.body) : '',
+          body: replyMsg ? (isStickerBody(replyMsg.body) ? 'Figurinha' : (social.bodies.get(replyMsg.id) ?? replyMsg.body)) : '',
         }
       : null
 
-    const renderFile = fmeta
-      ? (msg: StoredMessage) => (
-          <MobileFileCard
-            m={msg} mine={mine}
-            fmeta={fmeta} pct={pct} speed={speed} status={dlStatus} error={dlError} announced={announced}
-            previewUrl={previews[fmeta.file_id]} onDownload={downloadFile} onRetry={resendMessage}
+    const renderFile = sticker
+      ? () => (
+          <StickerCard
+            meta={sticker}
+            imageUrl={previews[sticker.image.file_id]}
+            mine={mine}
+            onToast={setNotice}
+            palette={{ text: t.text, heading: t.heading, muted: t.muted, accent: t.accent, input: t.input, border: t.border, main: t.main, green: t.green, red: t.red, yellow: t.yellow }}
           />
         )
-      : undefined
+      : fmeta
+        ? (msg: StoredMessage) => (
+            <MobileFileCard
+              m={msg} mine={mine}
+              fmeta={fmeta} pct={pct} speed={speed} status={dlStatus} error={dlError} announced={announced}
+              previewUrl={previews[fmeta.file_id]} onDownload={downloadFile} onRetry={resendMessage}
+            />
+          )
+        : undefined
 
     return (
       <div key={m.id} id={`mmsg-${m.id}`} style={flash === m.id ? { boxShadow: 'inset 0 0 0 2px #f0b232', borderRadius: 8 } : undefined}>
@@ -1698,10 +1745,10 @@ export default function MobileShell() {
         onEdit={(nb) => { void actions.edit(selConv ?? '', m.id, nb) }}
         onDelete={() => { void actions.remove(selConv ?? '', m.id) }}
         onPin={() => { void actions.setPinned(selConv ?? '', m.id, !meta?.pinned) }}
-        onReply={() => setReplyToMsg({ id: m.id, name: authorName, body }) }
-        onCopy={() => { void navigator.clipboard?.writeText(body); setNotice('Texto copiado'); setTimeout(() => setNotice(null), 1800) }}
+        onReply={() => setReplyToMsg({ id: m.id, name: authorName, body: sticker ? 'Figurinha' : body }) }
+        onCopy={() => { void navigator.clipboard?.writeText(sticker ? 'Figurinha' : body); setNotice('Texto copiado'); setTimeout(() => setNotice(null), 1800) }}
         onReport={() => { void actions.report(m.author_fp, selCommunity ?? undefined, 'spam/abuso') }}
-        onForward={() => setForwardFrom({ id: m.id, name: authorName, body })}
+        onForward={() => setForwardFrom({ id: m.id, name: authorName, body: sticker ? 'Figurinha' : body })}
         onOpenProfile={(fp) => setProfilePeer({ fp, name: authorName })}
         onOpenThread={isChannel ? () => openThread(selConv ?? '', `Discussão de ${authorName}`) : undefined}
       />
@@ -2493,7 +2540,7 @@ export default function MobileShell() {
               )}
             </div>
           )}
-          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, background: t.composer, borderRadius: 8, padding: '8px 10px' }}>
+          <div style={{ position: 'relative', display: 'flex', alignItems: 'flex-end', gap: 8, background: t.composer, borderRadius: 8, padding: '8px 10px' }}>
             <input type="file" ref={(el: any) => fileInputRef.current = el} onChange={onPickFile} style={{ display: 'none' }} />
             <button aria-label="Anexar" title="Anexar arquivo (todos semeiam)" onClick={() => fileInputRef.current?.click()} style={{ width: 28, height: 28, borderRadius: '50%', background: t.accent, color: '#fff', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}><Icon d={Icons.plus} size={16} /></button>
             <textarea
@@ -2528,7 +2575,18 @@ export default function MobileShell() {
               aria-label="Mensagem"
               style={{ flex: 1, minWidth: 0, background: 'transparent', border: 'none', outline: 'none', color: t.text, fontSize: 15, fontFamily: 'Inter, sans-serif', resize: 'none', maxHeight: 140, lineHeight: 1.4 }}
             />
-            <button aria-label="Emoji" onClick={() => setComposerEmoji((v) => !v)} style={{ background: 'transparent', border: 'none', color: composerEmoji ? t.accent : t.muted, display: 'flex', flexShrink: 0, cursor: 'pointer', padding: 2 }}><Icon d={Icons.smile} size={18} /></button>
+            <button aria-label="Emoji" onClick={() => { setComposerEmoji((v) => !v); setShowStickerPicker(false) }} style={{ background: 'transparent', border: 'none', color: composerEmoji ? t.accent : t.muted, display: 'flex', flexShrink: 0, cursor: 'pointer', padding: 2 }}><Icon d={Icons.smile} size={18} /></button>
+            <button aria-label="Figurinhas" title="Figurinhas" onClick={() => { setShowStickerPicker((v) => !v); setComposerEmoji(false) }} style={{ background: 'transparent', border: 'none', color: showStickerPicker ? t.accent : t.muted, display: 'flex', flexShrink: 0, cursor: 'pointer', padding: 2 }}><Icon d={Icons.sticker} size={18} /></button>
+            {showStickerPicker && (
+              <div style={{ position: 'absolute', bottom: 'calc(100% + 8px)', right: 0, zIndex: 90 }}>
+                <StickerPicker
+                  palette={{ input: t.input, border: t.border, text: t.text, heading: t.heading, muted: t.muted, accent: t.accent, main: t.main, green: t.green, red: t.red, yellow: t.yellow }}
+                  onSend={sendStickerNow}
+                  onClose={() => setShowStickerPicker(false)}
+                  onToast={setNotice}
+                />
+              </div>
+            )}
             <button onClick={send} disabled={!input.trim() || !!intro?.blocked} aria-label="Enviar"
               style={{ background: input.trim() && !intro?.blocked ? t.accent : 'transparent', color: input.trim() && !intro?.blocked ? '#fff' : t.muted, border: 'none', borderRadius: 8, padding: '6px 8px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, cursor: !input.trim() || intro?.blocked ? 'default' : 'pointer', opacity: !input.trim() || intro?.blocked ? 0.45 : 1 }}>
               <Icon d={Icons.send} size={16} />

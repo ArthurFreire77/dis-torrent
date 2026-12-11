@@ -932,31 +932,7 @@ export function activeToken(
   return null
 }
 
-export function applyFormat(
-  text: string,
-  start: number,
-  end: number,
-  mode: 'bold' | 'italic' | 'under' | 'strike' | 'code' | 'spoiler' | 'quote',
-): { text: string; caret: number } {
-  const sel = text.slice(start, end)
-  const mark: Record<string, string> = {
-    bold: '**', italic: '*', under: '__', strike: '~~', code: '`', spoiler: '||', quote: '> ',
-  }
-  const m = mark[mode]
-  if (mode === 'quote') {
-    const lineStart = text.lastIndexOf('\n', start - 1) + 1
-    return { text: text.slice(0, lineStart) + '> ' + text.slice(lineStart), caret: end + 2 }
-  }
-  const before = text.slice(Math.max(0, start - m.length), start)
-  const after = text.slice(end, end + m.length)
-  if (before === m && after === m) {
-    return {
-      text: text.slice(0, start - m.length) + sel + text.slice(end + m.length),
-      caret: start - m.length,
-    }
-  }
-  const next = text.slice(0, start) + m + sel + m + text.slice(end)
-  return { text: next, caret: start + m.length + sel.length + m.length }
-}
+export { applyFormat } from './formatRules'
+export type { ComposerFormatMode } from './formatRules'
 
 export const _internals = { classifyBlocks, parseInline, listInfo, ZWJ_TAIL }

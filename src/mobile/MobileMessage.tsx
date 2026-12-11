@@ -6,6 +6,7 @@ import { EmojiPicker } from '../shared/EmojiPicker'
 import { QUICK_REACTIONS } from '../shared/emojiSet'
 import { ReactionWhoPopover, LinkUnfurl, ReceiptsPanel } from '../components/social/Social'
 import { FILE_PREFIX } from '../services/fileSwarm'
+import { isStickerBody } from '../services/stickerBody'
 import {
   buildReceipts, groupStatus, receiptsHeadline, statusGlyph, statusTitle, statusTitleFor,
 } from '../components/social/messageStatus'
@@ -91,7 +92,8 @@ const MobileMessage = memo(function MobileMessage(props: MobileMessageProps) {
   const [emojiOpen, setEmojiOpen] = useState(false)
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const isFile = !!renderFile && body.startsWith(FILE_PREFIX)
+  const isSticker = isStickerBody(body)
+  const isFile = !!renderFile && (body.startsWith(FILE_PREFIX) || isSticker)
   const deleted = !!meta?.deleted
   const edited = !!meta?.edited_at && !deleted
 
@@ -262,7 +264,7 @@ const MobileMessage = memo(function MobileMessage(props: MobileMessageProps) {
         )}
 
         {}
-        {!editing && !deleted && <LinkUnfurl body={body} />}
+        {!editing && !deleted && !isSticker && <LinkUnfurl body={body} />}
 
         {onOpenThread && (
           <button
