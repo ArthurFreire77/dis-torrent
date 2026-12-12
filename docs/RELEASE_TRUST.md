@@ -364,7 +364,7 @@ Chaves de `kv` usadas por esta camada:
 | `release.manifest.<hash>` | wire hex do manifesto assinado verificado |
 | `release.self_integrity` | SHA-256 esperado do executável (64 hex) |
 | `release.peer_policy` | `block_unverified` \| `block_revoked` \| `warn` |
-| `release.update_pending` | registro do update baixado (ver `docs/UPDATER.md`) |
+| `release.update_pending` | registro do update baixado (ver §14 deste documento) |
 
 O antigo `release.applied_epoch` foi **removido** de `store.rs`: não tinha leitor
 e manter um campo morto dava a impressão de controle que não existia. O controle
@@ -680,8 +680,9 @@ payload é recusado. O fixture `tests/fixtures/rotation_vector.json` é gerado p
 `tools/release-trust/emit-rotation-vector.mjs` e contém só chaves públicas e
 assinaturas.
 
-**`scripts/scan-secrets.mjs` roda em CI** (job `web` do `ci.yml` e job
-`secrets-scan` do `release.yml`, que bloqueia o job `release`).
+**`scripts/scan-secrets.mjs` é obrigatório antes de publicar.** Exit 1 significa
+segredo no diff ou na árvore; não gere o manifesto nem envie a release enquanto
+ele não passar.
 
 ---
 
@@ -697,55 +698,252 @@ assinaturas.
 3. **Não há atestação de hardware.** `proof_available` é sempre `false`.
 4. **Não há build reprodutível verificado.** O `commit` no manifesto é assinado,
    mas nada no cliente reconstrói o binário para comparar.
-5. **Não há transparência de log** (nenhum append-only público de manifestos):
-   quem controla o GitHub pode esconder uma release, embora não consiga assinar
-   uma falsa sem 2 de 3 chaves offline.
-6. **O limiar protege contra 1 chave, não contra 2.** Uma chave isolada não
+5. **O limiar protege contra 1 chave, não contra 2.** Uma chave isolada não
    assina release nem roda rotação; duas chaves comprometidas (ou dois
    operadores coagidos) assinam qualquer coisa que o conjunto novo permitir.
-7. **Não há revogação de chave emergencial sem publicar um `TrustSet` novo**, o
+6. **Não há revogação de chave emergencial sem publicar um `TrustSet` novo**, o
    que exige 2 assinaturas do conjunto antigo — se duas chaves forem perdidas
    ao mesmo tempo, não há recuperação criptográfica.
-8. **Não há sandbox de execução.** Depois que `update_apply` inicia o
+7. **Não há sandbox de execução.** Depois que `update_apply` inicia o
    instalador, o app não controla mais o que ele faz. Um `.deb` é entregue ao
    gerenciador do sistema sem validação de pacote.
 
 ---
 
-## 13. Estado deste build (pendências conhecidas e verificáveis)
+## 13. Pendências conhecidas
 
-Itens verificados nesta árvore de trabalho. O que já foi corrigido está anotado
-como corrigido, para não ser "redescoberto" como bug:
+- `SelfIntegrityState` fica `UNAVAILABLE`: nenhum caminho grava o SHA-256 do
+  executável. Gravar o hash do instalador daria `DIVERGE` garantido.
+- Não há build reprodutível verificado; o `commit` é assinado, não
+  reconstruído.
+- Não há atestação de hardware (`proof_available` é sempre `false`).
+- Não há log público de transparência de releases.
+- `update_check` não tem mutex: duas chamadas simultâneas (boot + clique)
+  podem duplicar requisições e o registro `release.update_pending`.
+- `update_download` não retoma: apaga o `.part` e recomeça.
+- `.deb` não é validado como pacote; só hash + allowlist.
+- A comparação de certificado do APK usa o primeiro signer e não valida
+  linhagem de rotação de chave.
 
-1. ~~`transport::PROTO_V` era `4`~~ — **corrigido**: agora vale `5`
-   (`net/transport.rs`), igual a `ATTEST_PROTO_V`. Builds que anunciam 4 não
-   são desafiados (e ficam `NAO_VERIFICADO`, o estado honesto).
-2. ~~Desafio enviado antes de `peer_protos` ser preenchido~~ — **corrigido**:
-   `register_and_run` preenche `peer_protos` primeiro e só depois chama
-   `send_build_challenge`, com comentário explícito sobre a ordem.
-3. ~~Rotação descartava as assinaturas~~ — **corrigido**:
-   `TrustUpdate::from_wire` lê o bloco `u32 count` + `(key_id, sig)` depois do
-   `reason` e recusa payload sem assinatura.
-4. ~~`revoked_key_ids` e `min_security_epoch` sem uso~~ — **corrigido**:
-   `verify_manifest` descarta assinaturas de chave revogada e aplica
-   `max(piso_local, min_security_epoch)`.
-5. **`release.applied_epoch` removido.** O contador não tinha leitor e foi
-   retirado em vez de ficar como campo morto (`store.rs`).
-6. **`set_expected_self_sha256` não tem chamador.** O `update_apply` deixou de
-   gravar o hash do instalador (seria `DIVERGE` garantido) e nenhum caminho grava
-   o hash do executável. `SelfIntegrityState` fica `UNAVAILABLE` por falta de
-   referência (§10). É uma limitação declarada, não um "ok" implícito.
-7. ~~`scripts/scan-secrets.mjs` não rodava em CI~~ — **corrigido**: o job `web`
-   do `ci.yml` roda o scanner e o job `secrets-scan` do `release.yml` bloqueia a
-   publicação.
-8. **Não há build reprodutível verificado** (§12, item 4).
+---
 
-Com 1 e 2 corrigidos, o caminho de atestação existe de ponta a ponta **e a raiz
-de confiança está embutida** (epoch 1, 2-de-3). Verificado com as chaves reais
-em `production_key_accepts.rs`: o manifesto assinado por 2 das 3 chaves passa
-por `verify_manifest` contra a constante compilada; com 1 assinatura ou com 1
-byte alterado, não passa.
+## 14. Contrato do atualizador
 
-Ainda assim, `RELEASE_VERIFICADA` só aparece quando o peer apresenta um
-manifesto que o RECEPTOR consegue verificar. Peer que não apresenta nada fica
-`NAO_VERIFICADO` — e é isso que o estado diz.
+Implementação: `src-tauri/src/updater.rs` + `distorrent-core/src/release/`
+(`store.rs`, `trust.rs`, `manifest.rs`) + `distorrent-core/src/net/release_trust.rs`.
+Fronteira de UI: `src/services/updater.ts`, `src/services/updateRules.ts` e
+`src/components/UpdateGate.tsx`.
+
+### 14.1 Fluxo de checagem
+
+```
+update_check
+  ├─ carrega ReleaseTrust do SQLite (chaves embutidas + rotação + piso)
+  ├─ respeita a janela de 6 h / backoff; a lista de releases vem do cache,
+  │  mas o manifesto ainda é baixado e re-verificado
+  ├─ GET api.github.com/.../releases?per_page=20 (If-None-Match quando há ETag)
+  ├─ escolhe até 3 candidatas com tag > versão atual; se não houver, até 3 do
+  │  cache (para detectar revogação da versão instalada)
+  │    ├─ exige o asset "distorrent-manifest.bin"
+  │    ├─ baixa (≤ 128 KiB) de host da allowlist
+  │    ├─ SignedManifest::from_wire (forma canônica obrigatória)
+  │    ├─ ReleaseTrust::accept → verify_manifest com as chaves LOCAIS
+  │    │     status tem de ser RELEASE_VERIFICADA
+  │    ├─ versão do manifesto == tag da release (sem "v")
+  │    ├─ asset para (os, arch) desta máquina precisa existir
+  │    └─ URL do asset na allowlist
+  ├─ confere digest e size do GitHub contra o manifesto
+  └─ grava release.update_pending, emite "distorrent://update" e devolve UpdateInfo
+```
+
+- **A tag não é fonte de versão.** Se o manifesto declara versão diferente da
+  tag, a release é recusada.
+- **O asset é escolhido do manifesto**, não da lista do GitHub. A lista serve
+  para localizar o manifesto e conferir `digest`/`size` do arquivo escolhido.
+- **Plataforma e arquitetura vêm do binário em execução** (`platform_tag()` e
+  `arch_tag()`). O asset precisa de `os` igual e `arch` igual ou `universal`.
+- **Sem chaves de confiança**, `escolher` falha imediatamente e nenhum update é
+  oferecido; `update_download` e `update_apply` também recusam.
+- **Nada mais novo:** o código ainda examina até 3 releases do cache para saber
+  se a versão instalada foi revogada.
+- **Rótulo do arquivo não manda em nada.** Se o nome do asset traz outra
+  versão, `label_mismatch` é marcado e a UI avisa; a versão usada é a do
+  manifesto.
+
+### 14.2 Comandos Tauri
+
+| Comando | Entrada | O que o chamador não controla |
+|---|---|---|
+| `update_check()` | — | — |
+| `update_download(name)` | só o nome do asset | URL, hash, tamanho, versão, manifesto |
+| `update_verify_ready(path)` | caminho | valida e devolve o `PendingUpdate`; não executa |
+| `update_apply(path)` | caminho | tem de ser o arquivo registrado |
+| `update_trust_info()` | — | — |
+| `update_trust_apply(wire_hex)` | payload de rotação assinado | chaves do conjunto atual |
+| `peer_trust_info()` / `peer_trust_policy_set(policy)` | política | — |
+| `update_cleanup()` | — | — |
+
+`update_download` confere, em ordem:
+
+1. existe `release.update_pending` no `kv`;
+2. `name == pending.asset_name`;
+3. extensão aceita para a plataforma (`.exe`, `.appimage`, `.deb`, `.apk`);
+4. `Path::file_name(name) == name` (rejeita `..` e separador de caminho);
+5. `trust.verification_available()`;
+6. `pending.security_epoch >= trust.epoch_floor()`;
+7. o manifesto em cache ainda tem o mesmo `manifest_hash`;
+8. o asset existe no manifesto e `sha256`/`size` batem com o `pending`;
+9. URL na allowlist;
+10. `0 < size <= 512 MiB`.
+
+Se um peer empurrar um manifesto verificado mais novo entre a checagem e o
+download, o `manifest_hash` do pending deixa de casar e o download é recusado
+com “o manifesto verificado não está mais em cache — rode a checagem de novo”.
+É recusa segura; basta checar outra vez.
+
+### 14.3 Allowlist e download
+
+Hosts permitidos:
+
+```rust
+const ALLOWED_HOSTS = [
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+```
+
+`url_allowed` exige HTTPS, host exato (sem `ends_with`), sem `user:pass` e
+caminho oficial do repositório em `github.com`/`api.github.com`. Os dois hosts
+de CDN aceitam qualquer caminho. O cliente usa `redirect::Policy::custom` e
+revalida **cada** redirect contra a mesma allowlist, até 5 saltos.
+
+Download:
+
+- arquivo em `<updates_dir>/<nome>.part`;
+- SHA-256 calculado durante a escrita;
+- `Content-Length`, quando presente, tem de ser igual a `asset.size`;
+- o total escrito não pode passar de `asset.size`;
+- ao final, `total == asset.size` **e** `sha256 == asset.sha256`; divergência
+  apaga o `.part` e devolve erro;
+- só então `rename(.part → final)`, atômico;
+- `release.update_pending` é regravado com o caminho absoluto e o hash conferido.
+
+`updates_dir` é `<app_data_dir>/updates` no desktop e `<filesDir>/updates` no
+Android. Não existe download fora dessa pasta. `update_cleanup` apaga todos os
+arquivos dela. O teto é 512 MiB e não há retomada: o `.part` é removido no
+início de cada download.
+
+### 14.4 Validação imediatamente antes de executar
+
+`verify_before_apply` (chamado por `update_apply` e `update_verify_ready`):
+
+1. existe `release.update_pending`;
+2. `pending.path == path` (a UI não escolhe outro arquivo);
+3. `trust.verification_available()`;
+4. o manifesto em cache ainda tem o mesmo `manifest_hash`;
+5. `symlink_metadata` recusa symlink por si só;
+6. tem de ser arquivo comum;
+7. `canonicalize(path)` começa com `canonicalize(updates_dir)` — fecha `..`,
+   symlink no meio e junction;
+8. `metadata.len() == pending.size`;
+9. SHA-256 do conteúdo == `pending.sha256`.
+
+Falha em qualquer passo = instalação recusada. O arquivo não é apagado nessa
+etapa (o usuário pode tentar de novo); o download que falhou no hash é apagado
+na origem.
+
+### 14.5 Aplicação por plataforma
+
+**Windows.** Só `.exe`. `instalação_por_usuario()` recusa se o executável atual
+está em `Program Files`, `Program Files (x86)` ou `System32`, com instrução para
+baixar e executar manualmente. Antes de executar, tenta um snapshot
+`.stormvault`; falha do snapshot é registrada e a atualização segue. O Inno roda
+com `/SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`. É
+instalação por usuário: sem UAC, sem admin.
+
+**Linux.** `.AppImage`: se `APPIMAGE` aponta para um arquivo existente, copia o
+novo para `.<nome>.novo-<pid>`, marca `0755`, faz `rename` por cima do AppImage
+em uso e reabre com `--atualizado` (sinal `ATUALIZADO_E_REINICIADO`). Sem
+`APPIMAGE` ou se a troca falhar, cai para `xdg-open`. `.deb`: `xdg-open`; o app
+não roda `dpkg` nem pede root.
+
+**Android.** O Rust não instala: depois de `verify_before_apply`, devolve
+`INSTALAR_APK_VALIDADO` para o JS chamar `updater|installApk`.
+`UpdaterPlugin.installApk` compara o SHA-256 do certificado do app instalado com
+o do APK baixado e recusa se forem diferentes, antes de qualquer intent. Exige
+`canRequestPackageInstalls()`; se faltar, abre
+`ACTION_MANAGE_UNKNOWN_APP_SOURCES` e recusa com instrução. Entrega o APK por
+`FileProvider` + `ACTION_VIEW`, com fallback para `ACTION_INSTALL_PACKAGE`. A
+instalação é sempre com consentimento do usuário.
+
+**Outras plataformas.** “Atualização automática não disponível nesta
+plataforma”.
+
+### 14.6 Cache, janela e backoff
+
+| Chave `kv` | Conteúdo |
+|---|---|
+| `update.releases_cache` | lista de releases da última consulta |
+| `update.releases_etag` | ETag para `If-None-Match` |
+| `update.last_check_ms` | timestamp da última checagem |
+| `update.backoff_ms` | backoff atual |
+| `release.manifest.<hash>` | manifesto verificado em cache |
+| `release.epoch_floor` | piso monotônico de epoch |
+| `release.update_pending` | download verificado |
+
+- **Janela de 6 h:** dentro dela, `update_check` não chama a API de releases e
+  usa a lista em cache. Isso não significa “sem rede”: `escolher` ainda baixa o
+  manifesto de até 3 candidatas e re-verifica.
+- **ETag/304:** usa a lista em cache e zera o backoff.
+- **Backoff exponencial com jitter** em falha de rede ou status não-2xx: começa
+  em 60 s, dobra até 1 h e soma até 20 % de jitter. O valor persiste entre
+  reinícios; `espera = max(6 h, backoff)`.
+- **Cache de manifestos:** até 8 entradas; cada uma é re-verificada no boot,
+  então cache adulterado no disco não vira confiança.
+
+### 14.7 Recusas
+
+| Situação | Resultado |
+|---|---|
+| release sem `distorrent-manifest.bin` | nenhum update; mensagem de procedência indisponível |
+| assinaturas abaixo do limiar | nenhum update |
+| manifesto inválido/fora da forma canônica | release ignorada; tenta a próxima (até 3) |
+| build sem chaves | nenhum update; download e apply recusados |
+| versão do manifesto ≠ tag | recusa |
+| versão revogada | recusa |
+| epoch abaixo do piso | “downgrade recusado” |
+| `digest`/`size` do GitHub ≠ manifesto | recusa na checagem |
+| URL fora da allowlist | recusa |
+| hash/tamanho do download ≠ manifesto | `.part` apagado |
+| arquivo mudou depois do download | `update_apply` recusa pelo hash |
+| caminho fora de `<app_data>/updates` | `update_apply` recusa |
+| symlink | `update_apply` recusa |
+| `.exe` em `Program Files` | `update_apply` recusa e explica |
+
+### 14.8 UI
+
+`src/services/updater.ts` expõe `download(info)` e `apply(path)`.
+`UpdateInfo` carrega `verified`, `manifest_hash`, `security_epoch`,
+`valid_signatures`, `trust_epoch`, `commit`, `channel`, `self_integrity`,
+`verification_available` e `verification_note`. A UI usa isso para **exibir**
+procedência; não tem canal para alterar URL, hash, tamanho ou versão.
+`download` só recebe `info.asset_name`; um `UpdateInfo` forjado no front-end não
+muda o que o Rust baixa, porque o Rust relê `release.update_pending` e compara
+nome, hash, tamanho e epoch.
+
+No Android, `apply` trata `INSTALAR_APK_VALIDADO` como sucesso da validação e só
+então chama o plugin; a UI não escolhe caminho nem certificado. No modo
+navegador, `updateCheck`, `updateDownload` e `updateApply` recusam com
+“atualização automática só existe no app nativo”.
+
+### 14.9 Fronteira com o Defender
+
+O manifesto Ed25519 e o Authenticode cobrem coisas diferentes: o primeiro
+autentica o artefato publicado; o segundo autentica o executável no disco para o
+Windows. O projeto não tem certificado de code signing, então o instalador sai
+`NotSigned`. O procedimento de scan com Mark-of-the-Web e a decisão de
+compressão do Inno (`lzma2/fast`) estão em [`SECURITY.md`](../SECURITY.md),
+seção 10. Não publique sem `scripts/build-installer.ps1 -Scan` retornar
+`found no threats`.

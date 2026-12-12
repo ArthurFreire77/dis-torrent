@@ -2,7 +2,7 @@
 # Segredos — NUNCA versionar
 # ─────────────────────────────────────────────────────────────────────────────
 # AGENTS.md é LOCAL de propósito (guia de agents com caminhos/senha da
-# máquina) — o deploy e as regras versionadas vivem em CONTRIBUTING/EXECUTAR.
+# máquina) — o deploy e as regras versionadas vivem em CONTRIBUTING/README.
 AGENTS.md
 # .opencode/ é LOCAL pelo mesmo motivo: as skills trazem caminhos absolutos
 # desta máquina (E:\Programas\..., C:\Users\lucas\...) e o runner de verificação.

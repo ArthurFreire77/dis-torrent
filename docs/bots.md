@@ -19,6 +19,24 @@ Arquivos que mandam (nesta ordem de autoridade):
 
 ---
 
+## 0. Comece aqui
+
+1. No servidor, abra **Bots → Criar bot**. Dê um nome, escolha avatar e cargo.
+2. Na aba **Comandos**, adicione um comando `ping` do tipo `reply` com
+   `pong`. Ligue o bot no cartão.
+3. Use o prefixo configurado (`!ping` por padrão) num canal de texto. A
+   mensagem sai com o nome e o avatar do bot.
+4. Conceda na aba **Permissões** apenas os bits que o bot precisa. Ação
+   administrativa sem bit é recusada pelo core.
+5. Para código próprio, abra **Ponte e plugin**, inicie a ponte e aponte a
+   pasta que contém o `bot.json`. O app injeta a URL e o segredo no processo.
+
+O bot roda no PC do dono. **App fechado = bot mudo**, e não há fila, retry ou
+hospedagem na nuvem. Membros no Android recebem as mensagens, mas não hospedam o
+bot nem abrem a ponte local.
+
+---
+
 ## 1. O que um bot é (e não é)
 
 Um bot **não é um serviço hospedado pelo DisTorrent**. Ele é:
@@ -939,11 +957,12 @@ Vale para comando `http`, `http` de script e webhook. Implementação no core:
    com `exemplo.com`).
 
 **Redirect:** `http_fetch` revalida **cada salto** com `url_allowed` e pára em
-3 redirects. Antes, um 302 para `http://127.0.0.1` furava a guarda.
+3 redirects. Um 302 para `http://127.0.0.1` não passa.
 
 **Duas camadas:** o renderer recusa antes de salvar (`urlProblem`) e a casca
-recusa de novo no `http_fetch` (`allow_private` chega do `blockPrivate`). Sem a
-segunda, chamar `http_fetch` direto pela UI alcançava a LAN.
+recusa de novo no `http_fetch` (`allow_private` chega do `blockPrivate`). A
+casca não confia no renderer: chamar `http_fetch` direto pela UI não alcança a
+LAN.
 
 ### Tokens
 
@@ -1092,49 +1111,7 @@ celular o comando devolve erro dizendo que ali a tela é a própria rota `/bots`
 
 ---
 
-## 19. Ambiente de desenvolvimento
-
-```powershell
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:TEMP\node24\node-v24.22.1-win-x64;$env:PATH"
-& "$env:TEMP\node24\node-v24.22.1-win-x64\npm.cmd" run tauri:dev
-```
-
-Gates do front:
-
-```powershell
-& "$env:TEMP\node24\node-v24.22.1-win-x64\npm.cmd" run typecheck
-& "$env:TEMP\node24\node-v24.22.1-win-x64\npm.cmd" run lint
-& "$env:TEMP\node24\node-v24.22.1-win-x64\npm.cmd" run test:unit
-```
-
-Testes Rust (onde há toolchain):
-
-```bash
-cd distorrent-core && cargo test --test bots_exec
-cd distorrent-core && cargo test bots::
-cd src-tauri && cargo test botbridge
-cd src-tauri && cargo test botzip
-cd src-tauri && cargo test botplugin
-```
-
-Suítes que travam o comportamento:
-
-| Suíte | Cobre |
-|---|---|
-| `distorrent-core/src/bots.rs` (18 testes) | parser, migração, DSL, guarda de URL, primitivas |
-| `distorrent-core/tests/bots_exec.rs` (21) | permissões, montar servidor, config própria, logs, variáveis, `perm_can_grant` |
-| `src-tauri/src/botbridge.rs` (17) | segredo no caminho, loopback, eventos, idempotência, health/limits |
-| `src-tauri/src/botzip.rs` (7) | extensão/assinatura, zip-slip (`..`, absoluto, `:`), symlink, pasta aninhada |
-| `src-tauri/src/botplugin.rs` (4) | argv sem shell, pasta, programa dentro da pasta |
-| `tests/botCommands.test.ts` (38) | modelo, parser, aliases, serialização |
-| `tests/botRuntime.test.ts` (18) | comandos, cooldown, rate limit, script, eventos |
-| `tests/botSchemaV3.test.ts` (22) | schema v3, SSRF canônico, HMAC, `permAllows` |
-| `tests/botWizard.test.ts` (9) | modelos prontos e markdown do painel |
-| `tests/botsDocSync.test.ts` (8) | este documento e o markdown do painel falam o mesmo |
-
----
-
-## 20. Exemplos de `bot.json`
+## 19. Exemplos de `bot.json`
 
 Os exemplos **não vêm no repositório**: são publicados como plugins no GitHub.
 Para usar um, baixe a pasta (ou o `.zip`) e use **Adicionar bot existente**.
@@ -1214,49 +1191,3 @@ EconomyBot (variáveis persistentes):
 
 MusicBot: **não é funcional**. Tocar áudio exigiria o bot entrar no canal de voz
 pelo protocolo de mídia, e o runtime de bot não tem caminho de áudio.
-
----
-
-## 21. Changelog
-
-### 2026-11-06 — schema v3 e correções de segurança
-
-**Schema**
-
-- `schema` explícito (1, 2 ou 3); ausência é v2 migrado, fora de 1..3 é erro.
-- `mode` (`declarative`, `plugin`, `service`, `remote`) e `runtime`
-  (`none`, `process`, `wasm`) explícitos — nunca inferidos do que foi preenchido.
-- `runtime: wasm` é **recusado** com erro claro (não existe nesta versão).
-- `primitives` com 20 chaves e flag `implemented`; desligar `text`/`ephemeral`/
-  `http` remove os comandos que dependem delas.
-- Novos campos: `channelKinds`, `integrations.http.allowDomains`,
-  `integrations.http.maxCallsPerMinute`, `integrations.limits`,
-  `integrations.retention`, `integrations.webhook.secret`.
-- `normalize()` devolve o JSON v3 canônico e **nunca** serializa o segredo do
-  webhook (só `{"signed":true}`).
-- Migração v1/v2 → v3 na leitura, sem exigir recriação de bot.
-
-**Segurança**
-
-- `canonical_host()` usa `url::Url`: `2130706433`, `127.1` e `a@127.0.0.1`
-  deixam de furar a guarda.
-- `is_private_host` cobre `0/8`, `100.64/10`, `198.18/15`, faixas de
-  documentação e IPv4 mapeado em IPv6 (`::ffff:127.0.0.1`).
-- `http_fetch` recebe `allow_private` e revalida **cada salto de redirect**.
-- `perm_can_grant`: o bot não distribui cargo com permissão que não tem.
-- Segredo da ponte comparado em **tempo constante**.
-- `POST /v1/commands` preserva `blockPrivate` e `http.allowDomains` do dono.
-- Webhook de saída assinado com **HMAC-SHA256** (timestamp na mensagem, janela de
-  300 s, comparação em tempo constante).
-
-**Ponte**
-
-- Três baldes de rate limit: global 120/min, `/v1/events` 120/min, escrita
-  120/min — o long-poll não consome mais o orçamento de post.
-- `Idempotency-Key` (5 min, 200 chaves) em `/v1/message` e `/v1/admin`.
-- `MAX_EVENTS_PER_POLL = 50`: um `since=0` não devolve mais o buffer inteiro.
-- Rotas novas: **`GET /v1/limits`** (limites reais + primitivas com
-  `implemented`) e **`GET /v1/health`**.
-- A mensagem do próprio bot **não** volta em `/v1/events` (fim do auto-loop).
-- `403` para `Origin`, `421` para `Host` não-loopback, `429` com `retry_after`.
-

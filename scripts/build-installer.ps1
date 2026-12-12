@@ -122,7 +122,7 @@ function Invoke-Sign([string]$target, [string]$label) {
         }
     } else {
         Write-Host "  ATENÇÃO: falha ao assinar ${label} — o artefato segue NÃO assinado." -ForegroundColor Yellow
-        Write-Host "  NÃO publique como se estivesse assinado (ver docs/DEFENDER.md)." -ForegroundColor Yellow
+        Write-Host "  NÃO publique como se estivesse assinado (ver SECURITY.md, seção 10)." -ForegroundColor Yellow
         $script:signStates[$label] = "FALHA na assinatura"
     }
 }

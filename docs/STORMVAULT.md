@@ -84,7 +84,7 @@ o cofre só preenche chave ausente, nunca sobrescreve a escolha local.
 | **Cursores de leitura de terceiros** | Cache; voltam pelos recibos de leitura. Só o cursor do próprio usuário migra. |
 | **`kv identity.secret` / `identity.secret.backup`** | É a chave privada. Ela viaja (quando pedida) só dentro do payload cifrado, nunca como kv. |
 | **`vault.on`, `imported.*`, `notify.ui_alive`, `ui.autostart_*`, `update.*`, `release.*`** | Descrevem ESTE aparelho (senha local, slots de multi-conta, carimbo da UI, autostart, cache de update e raiz de confiança). |
-| **Mídia e arquivos baixados** | Já era conhecido: só o histórico e a conta viajam. Anexos são baixados de novo dos peers. |
+| **Mídia e arquivos baixados** | Só o histórico e a conta viajam; anexos são baixados de novo dos peers. |
 | **Sessões efêmeras**: `calls`, `call_participants`, `voice_states`, `outbox`, `pending_reacts`, `dm_intro`, `read_receipts`, `bot_logs`, `bot_vars`, `warnings`, `files` | Estado de runtime, não da conta. Restaurar chamada/outbox não faz sentido em outro aparelho. |
 | **Senha do cofre local** | A senha do `.stormvault` é a que o usuário digitou na exportação; pode ser diferente da senha de desbloqueio do app. |
 
@@ -165,8 +165,7 @@ verificável; o fingerprint é o atalho de 12 caracteres dela.
 
 Detalhes de armazenamento local, o que um atacante com a pasta do app
 consegue e a limitação do Android estão em
-[`THREAT_MODEL.md`](../THREAT_MODEL.md) (seção "Cofre portátil e segredo da
-identidade").
+[`SECURITY.md`](../SECURITY.md#11-cofre-portátil-modelo-de-ameaça).
 
 ---
 

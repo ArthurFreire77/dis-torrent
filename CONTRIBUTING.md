@@ -15,7 +15,7 @@ Uma funcionalidade só está pronta quando **funciona de verdade** e tem teste. 
 2. **Nada de dados fictícios** — proibido reintroduzir mocks. Estados vazios são estados vazios.
 3. **Autorização no core** — a UI nunca decide permissões; o motor valida.
 4. **Crypto só de biblioteca** — ed25519-dalek/x25519-dalek/chacha20poly1305/blake3/@noble. Nenhuma primitiva própria.
-5. **Sem servidor central obrigatório** — qualquer infraestrutura auxiliar deve ser explícita, opcional e documentada em `AUX_SERVICES.md`.
+5. **Sem servidor central obrigatório** — qualquer infraestrutura auxiliar deve ser explícita, opcional e documentada em [`ARCHITECTURE.md`](ARCHITECTURE.md#5-rede-e-serviços-auxiliares).
 6. **Privacidade em logs** — nunca logar chaves privadas, corpos de mensagem ou segredos de sessão.
 
 ## Assinatura de release (mantenedor)
@@ -43,17 +43,17 @@ Nunca volte para igualdade exata.
 1. Fork + branch `feat/...` ou `fix/...`
 2. Rode **antes** do PR:
    ```bash
-   cd distorrent-core && cargo test && cargo clippy -- -D warnings
-   npm run typecheck && npm run lint && npm run build
+   cd distorrent-core && cargo test && cargo clippy --all-targets -- -D warnings
+   npm run typecheck && npm run lint && npm run test:unit && npm run build
    ```
 3. PR descrevendo: o que é REAL no que você fez, e o que ainda não é (se houver).
-4. Commits no estilo `area: resumo curto` (ex.: `core: heartbeat timeout de 25s`).
+4. Commits no estilo `tipo(escopo): resumo` (ex.: `fix(core): timeout de heartbeat`).
 
 ## Estrutura
 
 - `distorrent-core/` — motor Rust (identidade, storage, rede). Sem dependência de UI.
 - `src-tauri/` — casca Tauri (commands + eventos).
 - `src/` — UI React DisTorrent (services → hooks → ThemeShell).
-- `host/` — Community Host headless (próxima fase).
+- `host/` — Community Host headless (tracker/bootstrap).
 
 Novas features de rede/protocolo entram em `PROTOCOL.md` antes do código.

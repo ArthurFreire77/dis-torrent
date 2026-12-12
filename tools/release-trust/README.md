@@ -431,7 +431,7 @@ Percorre a árvore (fora de `.git`, `node_modules`, `target`, `dist`,
   ou presentes sem cobertura do `.gitignore`.
 
 **Nunca imprime o valor encontrado** — só arquivo, linha e uma dica redigida.
-O log de CI é público; a varredura não pode virar o vazamento.
+Log de build pode ser público; a varredura não pode virar o vazamento.
 
 `src-tauri/gen/android/app/debug.keystore` é uma exceção conhecida e aparece
 como **AVISO** (é a chave de debug pública do template Android).
@@ -453,8 +453,8 @@ grepável e revisável no code review. Um `signer-N.key` real não tem esse
 marcador — foi verificado que um arquivo com só 64 hex continua bloqueando
 mesmo que outro arquivo na mesma árvore tenha a diretiva.
 
-Pensado para virar job de CI. Rode `--verbose` para ver também referências e
-arquivos ignorados.
+Rode como gate local antes de publicar. Use `--verbose` para ver também
+referências e arquivos ignorados.
 
 ---
 

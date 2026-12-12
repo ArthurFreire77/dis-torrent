@@ -1,131 +1,193 @@
-# ARCHITECTURE — arquitetura do motor
+# Arquitetura
 
-> **DisTorrent mantém identidade visual própria.** Cores, tipografia e ícones de
-> `src/designs/ThemeShell.tsx` + `src/shared/icons.tsx` seguem os tokens do app;
-> mudanças de layout podem ser feitas quando um requisito de produto pedir, como
-> manter conversa e painel de chamada visíveis ao mesmo tempo.
+O DisTorrent é um mensageiro P2P: o motor Rust é a autoridade sobre identidade,
+rede, storage e permissões; a interface apenas consome o que o motor expõe. Esta
+página descreve as camadas, as dependências permitidas e as decisões que não
+devem ser desfeitas.
 
-## 1. Estado atual — o que é REAL (verificado por testes)
+## 1. Princípios
 
-| Componente | Status | Verificação |
+- **P2P-first e local-first.** Nenhum backend central é obrigatório. O app
+  funciona em LAN e offline; serviços auxiliares são explícitos, opcionais e
+  substituíveis.
+- **Crypto-first.** Identidade, assinatura, sessão e cofre usam primitivas
+  maduras (`ed25519-dalek`, `x25519-dalek`, `chacha20poly1305`, `hkdf`,
+  `blake3`, `argon2`). Nenhuma primitiva é escrita à mão.
+- **Autorização no core.** A UI pode esconder um botão, mas nunca é a fonte de
+  permissão. Todo comando sensível é validado no motor.
+- **Estado honesto.** Recurso indisponível falha com mensagem explícita; não é
+  simulado, e o indicador de rede nunca mostra “conectado” sem sessão.
+- **Uma alavanca por ajuste.** Qualidade de tela, FPS e escala são definidos na
+  captura, não repetidos no encoder.
+
+## 2. Stack
+
+| Domínio | Escolha | Motivo |
 |---|---|---|
-| **Identidade ed25519** | REAL | `distorrent-core/src/identity.rs` — 4 unit tests |
-| **Mensagens assinadas** (blake3 transcript) | REAL | `protocol.rs::MessageEnvelope::verify_with_pubkey` — anti-tamper testado |
-| **Storage SQLite** (WAL, bundled) | REAL | `storage.rs` — 4 unit tests; app: `app_data_dir/distorrent.db` |
-| **P2P: handshake autenticado** (ed25519 + X25519 efêmero + ChaCha20Poly1305) | REAL | 2 nós reais em TCP localhost — `tests/integration.rs` |
-| **P2P: discovery LAN** (UDP broadcast 45900) | REAL | anúncio assinável, anti-spoof de fingerprint |
-| **Estados de conexão** CONNECTED/CONNECTING/RECONNECTING/DISCONNECTED | REAL | máquina de estados por peer + agregada, heartbeat 10s, timeout 25s, backoff 1s→15s |
-| **Estados de mensagem** PENDING/SENDING/SENT/DELIVERED/FAILED | REAL | ACK criptográfico real; outbox persistente reenvia após reconexão — testado |
-| **Keyring do SO** para chave privada | REAL no desktop (sem fallback em claro); Android usa SQLite do sandbox — limitação documentada em `THREAT_MODEL.md` | `src-tauri/src/lib.rs::persist_secret` |
-| **UI DisTorrent ligada ao motor** | REAL | `services → hooks → ThemeShell`; `mocks.ts` DELETADO |
-| App desktop instalável | REAL | `npm run tauri:build` (Tauri 2) — `.deb` + `.AppImage` no Linux, `.msi`/NSIS no Windows |
-| Android | REAL | `npx tauri android build --apk`; voz nativa é só no Linux, no Android o WebRTC do navegador assume |
-| Comunidades / canais / cargos / bots | REAL | `distorrent-core/src/social.rs` + migrations v4/v6 |
-| Voz e vídeo (WebRTC + nativo Linux) | REAL | `net/media_voice.rs` (webrtc-rs + Opus + cpal + AEC) |
-| iOS | NÃO é alvo | Não há build iOS neste repositório |
-
-**Critério "REAL":** todo item acima tem teste automatizado rodando ou é verificável em execução. Nada é simulado.
-
-## 2. Princípios (inalterados)
-
-P2P-first, local-first, crypto-first, modular. Nenhum backend central obrigatório. Serviços auxiliares (STUN/TURN/relay/bootstrap) são explícitos, opcionais e auto-hospedáveis — ver `AUX_SERVICES.md`.
-
-## 3. Stack definitiva (implementada)
-
-| Domínio | Escolhido | Motivo |
-|---|---|---|
-| Shell desktop | **Tauri 2 (Rust)** | WebKitGTK 4.1/soup3 (compila no Ubuntu 24.04); base para mobile |
-| **Motor** | **`distorrent-core` (crate Rust pura)** | Sem dependência de UI/Tauri → reusável pelo Community Host headless e testes |
-| Transporte P2P | **tokio TCP + frames length-prefixed** | Base de toda a rede; o envelope é independente do transporte |
-| Descoberta | UDP broadcast + mDNS | `net/discovery.rs` |
+| Shell desktop | **Tauri 2 (Rust)** | WebKitGTK 4.1/soup3 no Ubuntu 24.04; mesma base para mobile |
+| Motor | **`distorrent-core` (crate Rust pura)** | Sem dependência de UI/Tauri; reusável pelo host headless e pelos testes |
+| Transporte | **tokio TCP + frames length-prefixed** | Sessão autenticada independente do transporte |
+| Descoberta | UDP broadcast + mDNS | Zero infraestrutura na LAN |
 | Internet | UPnP/NAT-PMP, STUN, hole punching, DHT mainline, relay MQTT | `net/natpmp.rs`, `stun.rs`, `dht.rs`, `relay.rs` |
-| Torne virtual | Túnel X25519 com IP `fd9d::/64` derivado do fingerprint | `net/vtunnel.rs` |
-| Discovery | **UDP broadcast LAN** | Zero infraestrutura; rendezvous futuro em `AUX_SERVICES.md` |
-| Sessão | **X25519 efêmero → HKDF-SHA256 → ChaCha20Poly1305** (nonce por direção) | Primitivas maduras (RustCrypto), composição documentada no threat model |
-| Identidade | **ed25519-dalek 2 + blake3** | Fingerprint = `blake3(pubkey)[0..12]` hex — igual no Rust e no TS (noble) |
-| Storage | **rusqlite (SQLite bundled, WAL)** | Local-first real; a UI nunca acessa direto |
-| UI | React 18 + TS strict + Vite | Intocado (DisTorrent) |
-| Android | Tauri 2 mobile (quando estável p/ nosso conjunto de features) | Capacitor descartado — não abre sockets TCP/UDP reais |
+| Túnel virtual | X25519 efêmero assinado + ChaCha20Poly1305; IP `fd9d::/64` derivado do fingerprint | `net/vtunnel.rs` |
+| Sessão | X25519 efêmero → HKDF-SHA256 → ChaCha20Poly1305, nonce por direção | Primitivas RustCrypto; composição documentada |
+| Identidade | ed25519-dalek 2 + blake3 | Fingerprint `blake3(pubkey)[0..12]` igual no Rust e no TypeScript |
+| Storage | rusqlite (SQLite bundled, WAL) | Local-first real; a UI nunca acessa o banco direto |
+| UI | React 18 + TypeScript strict + Vite | Desktop e mobile no mesmo código |
+| Voz nativa Linux | webrtc-rs + Opus + cpal + GStreamer | WebKitGTK não oferece `RTCPeerConnection` |
+| Android | Tauri 2 mobile | WebView com WebRTC quando disponível; o motor nativo continua no Rust |
 
-## 4. Topologia de módulos
+## 3. Topologia de módulos
 
 ```
 ├─ distorrent-core/            # MOTOR (Rust puro, sem UI)
-│  ├─ src/identity.rs     # ed25519, fingerprint, assinatura
-│  ├─ src/protocol.rs     # envelope assinado, frames, handshake transcript, session key
-│  ├─ src/storage.rs      # SQLite: kv, peers, conversations, messages, outbox
-│  ├─ src/net/discovery.rs# UDP broadcast LAN
-│  ├─ src/net/transport.rs# TCP frames + handshake + sessão AEAD
-│  ├─ src/net/engine.rs   # estado de conexão, heartbeat, reconexão, outbox, eventos
-│  └─ tests/integration.rs# 2 nós reais: handshake, DM, ACK, outbox pós-reconexão
-├─ src-tauri/             # CASCA (thin shell)
-│  ├─ src/main.rs         # commands → engine; eventos engine → WebView; keyring
-│  ├─ capabilities/       # permissões Tauri 2 (core:default)
-│  └─ tauri.conf.json     # bundle deb/rpm/appimage/msi/dmg
-├─ src/                   # UI (DisTorrent congelado)
-│  ├─ services/models.ts  # contrato TS espelhando os tipos do core
-│  ├─ services/tauri.ts   # invoke + listen (nativo)
-│  ├─ services/browser.ts # fallback honesto: sem rede, estado = DISCONNECTED
-│  ├─ app/hooks.ts        # useIdentity, useNetwork, useMessages, useEngineEvents
-│  └─ designs/ThemeShell.tsx # DisTorrent — consome apenas hooks
-└─ host/                  # (próxima fase) Community Host binário headless usando distorrent-core
+│  ├─ src/identity.rs          # ed25519, fingerprint, assinatura
+│  ├─ src/protocol.rs          # envelope, frames, transcript, session key
+│  ├─ src/storage.rs           # SQLite: kv, peers, conversations, messages, outbox
+│  ├─ src/social.rs            # comunidades, canais, cargos, bots
+│  ├─ src/release/             # manifesto, trust set, atestação, store
+│  ├─ src/net/discovery.rs     # UDP broadcast LAN + mDNS
+│  ├─ src/net/transport.rs     # TCP frames + handshake + sessão AEAD
+│  ├─ src/net/engine.rs        # estado, heartbeat, reconexão, outbox, eventos
+│  ├─ src/net/media_voice.rs   # mídia nativa Linux
+│  └─ tests/                   # integração e E2E
+├─ src-tauri/                  # CASCA (thin shell)
+│  ├─ src/lib.rs               # commands → engine; eventos engine → WebView
+│  ├─ capabilities/            # permissões Tauri 2
+│  └─ tauri.conf.json          # bundle e CSP
+├─ src/                        # UI
+│  ├─ services/models.ts       # contrato TypeScript espelhando o core
+│  ├─ services/tauri.ts        # invoke + listen (nativo)
+│  ├─ services/browser.ts      # fallback honesto: sem rede, DISCONNECTED
+│  ├─ app/                     # hooks: identidade, rede, mensagens, chamadas
+│  ├─ designs/ThemeShell.tsx   # shell desktop
+│  └─ mobile/MobileShell.tsx   # shell mobile
+└─ host/                       # Community Host headless (tracker bootstrap)
 ```
 
-**Regras de dependência (enforçadas por design):**
-- UI → services → (IPC) → core. A UI **não** importa nada de rede/storage.
-- `distorrent-core` **não** conhece Tauri/React.
-- Todo comando sensível é validado no core; a UI não pode forjar estado.
+**Regras de dependência:**
 
-## 5. Fluxo de mensagem real (implementado)
+- UI → services → IPC → core. A UI não importa rede nem storage.
+- `distorrent-core` não conhece Tauri, React ou WebView.
+- Comandos sensíveis são validados no core; a UI não pode forjar estado.
+- Novas features de rede/protocolo entram em [`PROTOCOL.md`](PROTOCOL.md)
+  antes do código.
+
+## 4. Fluxo de mensagem
 
 ```
 UI composer
   → services.messageSend(conv, body)          [invoke]
   → engine.send_dm()                          [core]
-     → MessageEnvelope::new (assina com priv) 
+     → MessageEnvelope::new (assina com a privada)
      → SQLite insert (status=sending)
-     → peer online?  SIM → frame cifrado → ACK do peer → status=delivered (SQLite + evento)
-                     NÃO → outbox (status=pending) → flush automático ao conectar
-  → evento MessageStatus/MessageNew → UI atualiza relógio/check/check-check
+     → peer online?  SIM → frame cifrado → ACK → status=delivered
+                     NÃO → outbox (status=pending) → flush ao conectar
+  → evento MessageStatus/MessageNew → UI atualiza relógio/check
 ```
 
-Receptor: decifra → valida `author_fp == peer da conexão` → valida assinatura (pubkey do PeerBook, amarrada por fingerprint no handshake) → valida conv → persiste (status=ok) → evento → UI → ACK.
+No receptor: decifra → valida `author_fp == peer da conexão` → valida a
+assinatura com a pubkey do PeerBook → valida a conversa → persiste → emite o
+evento → devolve ACK. Nenhuma etapa confia no que a UI ou o remetente afirmam.
 
-## 6. Compilação desktop (Linux)
+## 5. Rede e serviços auxiliares
 
-Headers de sistema necessários: `libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev` (Ubuntu 24.04: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev`).
-> Nesta máquina os headers foram provisoriamente extraídos para `/tmp/opencode/gtk-root` (sem sudo). Para builds locais sem instalar os pacotes:
-> `export PKG_CONFIG_PATH=/tmp/opencode/gtk-root/usr/lib/x86_64-linux-gnu/pkgconfig:/tmp/opencode/gtk-root/usr/share/pkgconfig:/tmp/opencode/gtk-root/usr/lib/pkgconfig`
+A pilha inteira funciona sem serviço externo:
 
-```bash
-npm run build && npm run tauri:build   # → src-tauri/target/release/bundle/deb|appimage/rpm
-```
+| Função | Como é feita | Arquivo |
+|---|---|---|
+| Descoberta LAN | UDP broadcast + mDNS, porta **45900** | `net/discovery.rs` |
+| Conexão | TCP direto, listener padrão **51413** com fallback | `net/transport.rs` |
+| Cifra | E2E no protocolo (ed25519 + X25519 + HKDF → ChaCha20Poly1305) | `net/transport.rs` |
+| Storage | SQLite local em WAL | `storage.rs` |
+| IP público | NAT-PMP e UPnP no roteador | `net/natpmp.rs` |
+| Endereço reflexive | STUN | `net/stun.rs` |
+| Atravessar NAT | Hole punching com frame de coordenação próprio | `net/engine.rs` |
+| Achar peer distante | DHT mainline | `net/dht.rs` |
+| Fallback de mídia | Relay LMTP sobre MQTT e TURN configurável | `net/relay.rs` |
+| Túnel por peer | IP determinístico `fd9d::/64` | `net/vtunnel.rs` |
 
-Windows/macOS: CI cross-build via GitHub Actions (fase distribuição).
+**Não há libp2p, QUIC nem circuit-v2 neste projeto.** A pilha é própria, sobre
+tokio. Nenhum endpoint auxiliar tem padrão embutido, inclusive o tracker HTTP.
 
-## 7. Migração Tauri 1.6 → 2 (feita)
+| Serviço opcional | Quando é útil | O que observa | Como hospedar |
+|---|---|---|---|
+| **Tracker HTTP** | Achar peers fora da LAN sem amigo em comum. Desligado por padrão | fingerprint, IP público, nickname, porta | `npm run host -- --bootstrap 8090` |
+| **Broker MQTT** | Mais resiliência de announce/relay que o tracker | fingerprint + endpoint anunciado; nunca corpo de mensagem | Mosquitto, EMQX ou similar |
+| **STUN** | NAT simétrico, para obter o IP reflexivo | IP público e momento da consulta | `coturn` num VPS |
+| **TURN** | Mídia quando o ICE não fecha atrás de CGNAT simétrico duplo | volume e IPs; o RTP vai em DTLS | `coturn`, com credenciais |
 
-Motivo: Ubuntu 24.04 removeu `libsoup-2.4`/`webkit2gtk-4.0` — Tauri 1.6 não compila mais em distros atuais. Tauri 2 usa webkit2gtk-4.1 (soup3), é estável e habilita Android/iOS. Mudanças: config schema v2, `capabilities/`, `@tauri-apps/api@2`, `app.path()`, `Emitter::emit`.
+**Regras duras:**
+
+1. Nenhum endpoint é obrigatório; todos são configuráveis por ambiente.
+2. Sem tracker, relay, broker ou STUN, quem se conhece continua conversando
+   direto.
+3. Internet degrada com honestidade: sem STUN/hole punching, o estado mostra
+   `RECONNECTING`/`OFFLINE`, não um “conectado” falso.
+4. Serviços auxiliares nunca recebem corpos de mensagem; o tráfego já sai
+   cifrado do processo.
+5. `DISTORRENT_NO_RELAY`, `_NO_TUNNEL`, `_NO_ANNOUNCE` e `_NO_DHT` derrubam
+   cada peça isoladamente para depurar.
+
+## 6. Identidade visual
+
+O design é único e tratado como congelado; mudanças de layout exigem requisito
+de produto e revisão, não são efeito colateral de uma feature. A paleta nasce
+de `themedPalette` em `src/shared/theme.ts`, com fallback declarado por shell:
+
+| Grupo | Tokens |
+|---|---|
+| Superfícies | `rail` `#1e1f22` · `sidebar` `#2b2d31` · `main` `#313338` · `composer` `#383a40` |
+| Controles | `input` `#1e1f22` · `hover` `#35373c` · `selected` `#404249` · `border` `#26272b` |
+| Painéis | `panel` `#2b2d31` · `footer` `#232428` |
+| Acento | `accent` `#5865f2` · `accentHover` `#4752c4` · `link` `#00a8fc` |
+| Semântica | `green` `#23a559` · `yellow` `#f0b232` · `red` `#f23f42` |
+| Texto | `text` `#dbdee1` · `heading` `#f2f3f5` · `muted` `#949ba4` |
+| Tema claro | `lbg` `#ffffff` · `lsidebar` `#f2f3f5` · `lrail` `#e3e5e8` · `ltext` `#060607` · `lmuted` `#5c5e66` · `lborder` `#e3e5e8` · `linput` `#ebedef` |
+
+Os shells desktop e mobile **duplicam** os tokens localmente
+(`src/mobile/MobileShell.tsx`) em vez de importar de um módulo comum. É dívida
+conhecida: um token novo precisa ser adicionado nos dois lugares.
+
+**Tipografia** (Google Fonts em `index.html`):
+
+| Família | Pesos | Uso |
+|---|---|---|
+| Inter | 400, 500, 600, 700 | texto e UI |
+| JetBrains Mono | 400, 600 | código, logs, identificadores |
+| Space Grotesk | 500, 700 | títulos display |
+
+**Escala e métricas:** espaçamento em múltiplos de 4/8/12/16; avatares de 40 px
+(completo) e 32 px (compacto); raio 8 px (padrão), 16 px em cards maiores e
+`999px` em badges. Transições de 150 ms em hover/active/focus e 200 ms em
+transforms da rail. `prefers-reduced-motion` desliga animação globalmente.
+
+**Breakpoints:** ≤ 860 px a coluna de membros some e o painel lateral vira
+overlay; ≤ 768 px a rail colapsa e o app usa `MobileShell`.
+
+**Ícones:** SVG inline em `src/shared/icons.tsx`, sem biblioteca externa.
+
+## 7. Limites conhecidos
+
+- **Mesh completo:** com N participantes, cada um envia N−1 fluxos. Acima de
+  ~6 pessoas banda e CPU degradam; não há SFU.
+- **Android em segundo plano:** sem foreground service a chamada pode cair.
+- **Wayland:** compartilhamento de tela depende do portal ScreenCast; sem ele a
+  mensagem é honesta e a voz continua.
+- **Áudio do sistema:** indisponível no caminho nativo Linux e no Android.
+- **Keyring:** desktop exige keyring ou senha de cofre; Android mantém a chave
+  no SQLite do sandbox. O detalhe está em [`SECURITY.md`](SECURITY.md).
+- **iOS:** não é alvo deste repositório.
+- **Atualização:** a procedência do artefato é verificável; a integridade do
+  processo em execução não. Ver [`docs/RELEASE_TRUST.md`](docs/RELEASE_TRUST.md).
 
 ## 8. Documentação relacionada
 
-| Doc | Assunto |
+| Documento | Assunto |
 |---|---|
-| [`PROTOCOL.md`](PROTOCOL.md) | Frames, handshake, composição da sessão |
-| [`THREAT_MODEL.md`](THREAT_MODEL.md) | Ameaças, garantias e limitações honestas |
-| [`AUX_SERVICES.md`](AUX_SERVICES.md) | Infraestrutura opcional e como auto-hospedar |
-| [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md) | Tokens, tipografia, breakpoints |
-| [`docs/AEC.md`](docs/AEC.md) | Cancelamento de eco e supressão de ruído: escolha e trade-offs |
-| [`docs/SECURITY_LAYER.md`](docs/SECURITY_LAYER.md) | Nomes, anti-spam, moderação, auditoria |
-| [`docs/STORMVAULT.md`](docs/STORMVAULT.md) | Cofre portátil `.stormvault` + como migrar de aparelho |
-| [`EXECUTAR.md`](EXECUTAR.md) | Instalação detalhada, troubleshooting, Android |
-
-## 9. Em aberto
-
-Ver [`ROADMAP.md`](ROADMAP.md) para a lista viva. Resumo do que falta:
-
-1. Instaladores assinados no CI (hoje só o `.deb`/`.AppImage` no Linux)
-2. Empacotamento Android assinado em CI (exige keystore em GitHub Secrets)
-3. Sincronização com resolução de conflito entre dois donos
-4. Rotas de mídia alternativas ao WebRTC (sem fallback de áudio pelo túnel)
-5. UI de moderação (o core tem as regras e a auditoria; a tela não foi montada)
+| [`PROTOCOL.md`](PROTOCOL.md) | Frames, handshake, storage, comunidades, arquivos |
+| [`SECURITY.md`](SECURITY.md) | Garantias, ameaças, rate limits, cofre e release |
+| [`docs/MEDIA.md`](docs/MEDIA.md) | Voz, vídeo, tela e cancelamento de eco |
+| [`docs/RELEASE_TRUST.md`](docs/RELEASE_TRUST.md) | Manifesto, updater e rotação de chaves |
+| [`docs/STORMVAULT.md`](docs/STORMVAULT.md) | Cofre portátil `.stormvault` |
+| [`docs/bots.md`](docs/bots.md) | Bots, schema v3 e ponte local |
