@@ -881,6 +881,11 @@ export interface DisTorrentServices {
   stormvaultBackupRestore(file: string): Promise<VaultImportReport>
   stormvaultBackupSetRetention(days: number): Promise<void>
   stormvaultBackupGetRetention(): Promise<number>
+  migrationHostStart(): Promise<MigrationHostStart>
+  migrationHostStatus(hostId: string): Promise<MigrationHostStatus>
+  migrationHostConfirm(hostId: string): Promise<Identity>
+  migrationHostCancel(hostId: string): Promise<void>
+  migrationSourceSend(code: string, hostId?: string | null): Promise<MigrationSendResult>
   vaultWipe(confirm: string): Promise<WipeReport>
   messagesWindow(convId: string, beforeTs: number | null, limit: number): Promise<StoredMessage[]>
   metricsSnapshot(): Promise<Record<string, unknown>>
@@ -1047,6 +1052,23 @@ export interface VaultImportReport {
 
 export interface WipeReport {
   leftovers: string[]
+}
+
+/** Código de pareamento + identificador da sessão no aparelho novo. */
+export interface MigrationHostStart {
+  code: string
+  expires_ms: number
+  host_id: string
+}
+
+export type MigrationHostStatus =
+  | { state: 'waiting' }
+  | { state: 'preview'; nickname: string; fingerprint: string }
+  | { state: 'imported'; identity: Identity }
+  | { state: 'error'; message: string }
+
+export interface MigrationSendResult {
+  fingerprint: string
 }
 
 export interface VaultBackupInfo {

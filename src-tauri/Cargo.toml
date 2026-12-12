@@ -14,6 +14,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
+# `sync` (oneshot de cancelamento) e `macros` (select!) para o listener da
+# migração de identidade; o runtime é o do próprio Tauri.
+tokio = { version = "1", features = ["sync", "macros", "rt"] }
 # `tray-icon`: bandeja do Windows (fechar a janela = continuar recebendo, sem
 # processo escondido — o ícone fica visível e sai por "Sair").
 # `image-png`: decodifica o .png do ícone da bandeja em runtime (o ícone do

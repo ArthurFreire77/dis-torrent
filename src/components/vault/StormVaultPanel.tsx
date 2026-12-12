@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { services } from '../../services'
-import type { VaultBackupInfo, VaultImportReport } from '../../services/models'
+import type { MigrationHostStart, MigrationHostStatus, VaultBackupInfo, VaultImportReport } from '../../services/models'
 import { DownloadTargetBox } from './DownloadTargetBox'
 import {
   SPEED_PRESETS,
@@ -275,6 +275,9 @@ export function StormVaultPanel() {
         <button onClick={() => void doImport()} disabled={busy !== null || [...impPass].length < 8 || !pickedFile} style={btn(t.accent)}>Importar</button>
       </div>
 
+      <div style={{ ...label, marginTop: 18, paddingTop: 12, borderTop: `1px solid ${t.border}` }}>MIGRAR IDENTIDADE PARA OUTRO DISPOSITIVO</div>
+      <MigrationBox />
+
       <div style={{ ...label, marginTop: 18, paddingTop: 12, borderTop: `1px solid ${t.border}` }}>ARQUIVOS E MÍDIA</div>
       <DownloadTargetBox />
       <CacheBox />
@@ -433,6 +436,252 @@ function MediaSafetyBox() {
       <div style={{ fontSize: 11, color: t.muted, lineHeight: 1.5 }}>
         vídeos e PDFs não têm metadados removidos — confira antes de repassar
       </div>
+    </div>
+  )
+}
+
+function MigrationBox() {
+  const label = labelStyle()
+  const input = inputStyle()
+  const codeRef = useRef<HTMLTextAreaElement | null>(null)
+  const [role, setRole] = useState<'idle' | 'host' | 'source'>('idle')
+  const [start, setStart] = useState<MigrationHostStart | null>(null)
+  const [status, setStatus] = useState<MigrationHostStatus | null>(null)
+  const [paste, setPaste] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+
+  const polling = role === 'host' && start !== null && (status === null || status.state === 'waiting')
+
+  useEffect(() => {
+    if (!start || !polling) return
+    let alive = true
+    let timer = 0
+    const tick = async () => {
+      try {
+        const next = await services.migrationHostStatus(start.host_id)
+        if (!alive) return
+        setStatus(next)
+        if (next.state !== 'waiting') return
+      } catch (e) {
+        if (!alive) return
+        setStatus({ state: 'error', message: String((e as Error)?.message ?? e) })
+        return
+      }
+      if (alive) timer = window.setTimeout(() => { void tick() }, 1200)
+    }
+    void tick()
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [start, polling])
+
+  const reset = () => {
+    setMsg(null)
+    setErr(null)
+  }
+
+  const startHost = async () => {
+    setBusy(true)
+    reset()
+    try {
+      const s = await services.migrationHostStart()
+      setRole('host')
+      setStart(s)
+      setStatus({ state: 'waiting' })
+      setCopied(false)
+    } catch (e) {
+      setErr(`não consegui abrir a migração: ${String((e as Error)?.message ?? e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const cancelHost = async (quiet = false) => {
+    const current = start
+    setStart(null)
+    setStatus(null)
+    setRole('idle')
+    setCopied(false)
+    if (!current) return
+    try {
+      await services.migrationHostCancel(current.host_id)
+    } catch {  }
+    if (!quiet) setMsg('migração cancelada — nada foi salvo neste aparelho')
+  }
+
+  const choose = (next: 'host' | 'source') => {
+    if (next === 'host') {
+      void startHost()
+      return
+    }
+    if (start) void cancelHost(true)
+    reset()
+    setRole(next)
+  }
+
+  const copyCode = async () => {
+    if (!start) return
+    try {
+      await navigator.clipboard.writeText(start.code)
+      setCopied(true)
+      setErr(null)
+    } catch {
+      codeRef.current?.focus()
+      codeRef.current?.select()
+      setErr('não consegui copiar sozinho — o código está selecionado, use Ctrl+C')
+    }
+  }
+
+  const confirmHost = async () => {
+    if (!start) return
+    setBusy(true)
+    reset()
+    try {
+      const identity = await services.migrationHostConfirm(start.host_id)
+      setStatus({ state: 'imported', identity })
+      setMsg(`Identidade ${identity.nickname} (${identity.fingerprint}) importada. Recarregando para entrar com a senha do cofre…`)
+      window.setTimeout(() => window.location.reload(), 2500)
+    } catch (e) {
+      setErr(String((e as Error)?.message ?? e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const sendSource = async () => {
+    const code = paste.trim()
+    if (!code) {
+      setErr('cole o código mostrado no aparelho novo')
+      return
+    }
+    const ok = window.confirm(
+      'Enviar sua identidade e o cofre cifrado para o aparelho novo? ' +
+      'Depois de confirmado, apague os dados DESTE aparelho para não ficar com duas cópias. ' +
+      'Não existe revogação remota.',
+    )
+    if (!ok) return
+    setBusy(true)
+    reset()
+    try {
+      const r = await services.migrationSourceSend(code, null)
+      setPaste('')
+      setMsg(`Identidade ${r.fingerprint} recebida pelo aparelho novo. Confirme a importação nele e depois apague os dados deste aparelho (Zona de perigo) — sem isso existem duas cópias da mesma identidade.`)
+    } catch (e) {
+      setErr(String((e as Error)?.message ?? e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const minutesLeft = start ? Math.max(0, Math.ceil((start.expires_ms - Date.now()) / 60000)) : 0
+
+  return (
+    <div>
+      <div style={{ background: t.input, border: `1px solid ${t.border}`, borderRadius: 10, padding: '12px 14px', marginBottom: 10, fontSize: 11.5, color: t.muted, lineHeight: 1.6 }}>
+        Leva <b style={{ color: t.text }}>só a identidade</b> (chave + cofre cifrado pela senha) para um aparelho novo na
+        mesma rede. Histórico e arquivos NÃO vão — para backup completo use o <b style={{ color: t.text }}>.stormvault</b> acima.
+        O canal usa um segredo de uso único; o código contém esse segredo, então não publique nem mande por chat.
+      </div>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+        <button
+          onClick={() => choose('host')}
+          disabled={busy}
+          style={{ ...btn(role === 'host' ? t.accent : t.input, role === 'host' ? '#fff' : t.text), border: `1px solid ${t.border}`, flex: 1, minWidth: 180 }}
+        >
+          Este é o dispositivo novo
+        </button>
+        <button
+          onClick={() => choose('source')}
+          disabled={busy}
+          style={{ ...btn(role === 'source' ? t.accent : t.input, role === 'source' ? '#fff' : t.text), border: `1px solid ${t.border}`, flex: 1, minWidth: 180 }}
+        >
+          Este é o dispositivo antigo
+        </button>
+      </div>
+      {err && <div role="alert" style={{ background: '#2a1518', border: '1px solid #f23f4355', borderRadius: 8, padding: '8px 10px', marginBottom: 10, fontSize: 12, color: '#ff9c9c', lineHeight: 1.5 }}>{err}</div>}
+      {msg && <div role="status" style={{ background: '#1a3329', border: '1px solid #23a55955', borderRadius: 8, padding: '8px 10px', marginBottom: 10, fontSize: 12, color: '#8cf5b8', lineHeight: 1.5 }}>{msg}</div>}
+
+      {role === 'host' && start && (
+        <div style={{ background: t.input, border: `1px solid ${t.border}`, borderRadius: 10, padding: '12px 14px' }}>
+          <div style={{ ...label, marginTop: 0 }}>CÓDIGO PARA O APARELHO ANTIGO</div>
+          <textarea
+            ref={codeRef}
+            readOnly
+            value={start.code}
+            rows={3}
+            onFocus={(e) => e.currentTarget.select()}
+            aria-label="Código de pareamento da migração"
+            style={{ ...input, fontFamily: 'JetBrains Mono', fontSize: 10.5, lineHeight: 1.4, resize: 'vertical' }}
+          />
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+            <button onClick={() => void copyCode()} style={btn(t.accent)}>{copied ? 'Copiado' : 'Copiar código'}</button>
+            <button onClick={() => void cancelHost()} style={{ ...btn(t.input, t.text), border: `1px solid ${t.border}` }}>Cancelar</button>
+          </div>
+          {(status === null || status.state === 'waiting') && (
+            <div style={{ fontSize: 11, color: t.muted, marginTop: 8, lineHeight: 1.5 }}>
+              aguardando o aparelho antigo conectar… o código expira em ~{minutesLeft} min.
+              Os dois aparelhos precisam estar na mesma rede; se o Windows perguntar, permita o acesso.
+            </div>
+          )}
+          {status?.state === 'preview' && (
+            <div style={{ marginTop: 10, borderTop: `1px solid ${t.border}`, paddingTop: 10 }}>
+              <div style={{ fontSize: 11.5, color: t.text, lineHeight: 1.6 }}>
+                Recebi a identidade de <b>{status.nickname}</b> — fingerprint{' '}
+                <b style={{ fontFamily: 'JetBrains Mono' }}>{status.fingerprint}</b>. Nada foi salvo ainda neste aparelho.
+              </div>
+              <div style={{ fontSize: 11, color: '#faa61a', marginTop: 6 }}>
+                Confira o fingerprint no aparelho antigo antes de importar.
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                <button onClick={() => void confirmHost()} disabled={busy} style={btn(t.green)}>Importar identidade</button>
+                <button onClick={() => void cancelHost()} disabled={busy} style={{ ...btn(t.input, t.text), border: `1px solid ${t.border}` }}>Recusar</button>
+              </div>
+            </div>
+          )}
+          {status?.state === 'error' && (
+            <div style={{ marginTop: 10, fontSize: 11.5, color: '#ff9c9c', lineHeight: 1.5 }}>
+              {status.message}
+              <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                <button onClick={() => void startHost()} disabled={busy} style={btn(t.accent)}>Gerar outro código</button>
+                <button onClick={() => void cancelHost()} disabled={busy} style={{ ...btn(t.input, t.text), border: `1px solid ${t.border}` }}>Fechar</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {role === 'idle' && (
+        <div style={{ fontSize: 11, color: t.muted, lineHeight: 1.5 }}>
+          No aparelho NOVO (sem conta), gere o código. No aparelho ANTIGO (com a conta), cole o código e envie.
+          O código vale por até 5 minutos e uma única tentativa.
+        </div>
+      )}
+
+      {role === 'source' && (
+        <div style={{ background: t.input, border: `1px solid ${t.border}`, borderRadius: 10, padding: '12px 14px' }}>
+          <div style={{ ...label, marginTop: 0 }}>CÓDIGO MOSTRADO NO APARELHO NOVO</div>
+          <textarea
+            value={paste}
+            onChange={(e) => setPaste(e.target.value)}
+            rows={3}
+            placeholder="cole aqui o código distorrent://migrate?code=…"
+            aria-label="Código de pareamento do aparelho novo"
+            style={{ ...input, fontFamily: 'JetBrains Mono', fontSize: 10.5, lineHeight: 1.4, resize: 'vertical' }}
+          />
+          <button onClick={() => void sendSource()} disabled={busy || paste.trim().length === 0} style={{ ...btn(t.accent), marginTop: 8 }}>
+            Enviar identidade
+          </button>
+          <div style={{ fontSize: 11, color: '#faa61a', marginTop: 8, lineHeight: 1.5 }}>
+            Envia a chave dentro do cofre JÁ cifrado pela senha e só retorna depois que o aparelho novo confirma o
+            recebimento. A limpeza deste aparelho não é automática: depois de confirmar a importação lá, use a Zona de
+            perigo abaixo para apagar tudo. Sem apagar, ficam duas cópias da mesma identidade — não existe revogação remota.
+          </div>
+        </div>
+      )}
     </div>
   )
 }

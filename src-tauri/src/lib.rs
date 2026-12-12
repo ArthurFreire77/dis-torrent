@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 mod background;
 pub mod commands_bot;
 pub mod commands_files;
+pub mod commands_migration;
 pub mod commands_misc;
 pub mod commands_net;
 pub mod commands_server;
@@ -1437,6 +1438,11 @@ fn main() {
             commands_net::proxy_test,
             commands_files::vault_export,
             commands_files::vault_import,
+            commands_migration::migration_host_start,
+            commands_migration::migration_host_status,
+            commands_migration::migration_host_confirm,
+            commands_migration::migration_host_cancel,
+            commands_migration::migration_source_send,
             commands_files::accounts_list,
             commands_files::account_save_imported,
             commands_files::account_switch,

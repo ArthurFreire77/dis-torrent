@@ -6,6 +6,7 @@ pub mod group_trash;
 pub mod identity;
 pub mod media;
 pub mod metrics;
+pub mod migration;
 pub mod moderation;
 pub mod names;
 pub mod net;
