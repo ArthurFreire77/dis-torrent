@@ -46,6 +46,9 @@ const SEEDER_IDLE_MS = 90_000
 const MEMORY_MAX_BYTES = 64 * 1024 * 1024
 const LS_INDEX = 'distorrent:swarm:index:v1'
 const INDEX_TTL_MS = 7 * 24 * 60 * 60 * 1000
+/** Teto do catálogo de anúncios remotos: flood não pode encher a memória da WebView. */
+const MAX_CATALOG_FILES = 1000
+const MAX_CATALOG_CHUNKS = 16_000_000
 
 export { encodeFileMeta as encodeFileBody, parseFileBody }
 
@@ -368,6 +371,52 @@ export class FileSwarm {
     } catch {  }
   }
 
+  private catalogUsage(): { files: number; chunks: number } {
+    let files = 0
+    let chunks = 0
+    for (const sf of this.files.values()) {
+      if (sf.owner_fp === 'me') continue
+      files++
+      chunks += sf.chunks
+    }
+    return { files, chunks }
+  }
+
+  private hasPendingChunks(file_id: string): boolean {
+    const prefix = `${file_id}:`
+    for (const k of this.pendingReq) if (k.startsWith(prefix)) return true
+    return false
+  }
+
+  /** Remove o anúncio passivo mais antigo; downloads e arquivos locais nunca saem. */
+  private evictPassiveAnnouncement(): boolean {
+    let victim: string | null = null
+    let oldest = Number.POSITIVE_INFINITY
+    for (const [id, sf] of this.files) {
+      if (sf.owner_fp === 'me' || sf.onDisk || sf.completed || sf.have.size > 0) continue
+      if (this.sourceFiles.has(id) || this.seededPaths.has(id) || this.saving.has(id)) continue
+      if (this.fetching.has(id) || this.pausedFiles.has(id) || this.hasPendingChunks(id)) continue
+      let seen = 0
+      for (const t of sf.lastSeen.values()) if (t > seen) seen = t
+      if (seen < oldest) {
+        oldest = seen
+        victim = id
+      }
+    }
+    if (!victim) return false
+    this.remove(victim)
+    return true
+  }
+
+  private makeCatalogRoom(chunks: number): boolean {
+    if (chunks > MAX_CATALOG_CHUNKS) return false
+    for (;;) {
+      const usage = this.catalogUsage()
+      if (usage.files < MAX_CATALOG_FILES && usage.chunks + chunks <= MAX_CATALOG_CHUNKS) return true
+      if (!this.evictPassiveAnnouncement()) return false
+    }
+  }
+
   onAnnounce(file_id: string, name: string, size: number, chunks: number, hash: string, from_fp: string, chunkHashes?: string[]): boolean {
     this.lastError = null
     const verr = validateAnnounce(size, chunks)
@@ -391,6 +440,10 @@ export class FileSwarm {
     const safeName = (name || 'arquivo').split(/[\\/]/).pop()?.trim().slice(0, 200) || 'arquivo'
     if (!safeName || safeName.startsWith('.')) {
       this.lastError = 'nome de arquivo inválido'
+      return false
+    }
+    if (!this.makeCatalogRoom(chunks)) {
+      this.lastError = 'catálogo de arquivos cheio — anúncio ignorado'
       return false
     }
     let ch = this.validChunkHashes(chunkHashes, chunks) ? chunkHashes : undefined
