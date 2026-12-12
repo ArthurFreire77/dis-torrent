@@ -14,7 +14,13 @@
 - Commits locais relevantes:
   - `5e14b33` — privacidade de chamadas 1:1 no motor;
   - `3313def` — autorização de estado de comunidade e PEX;
-  - `017eda4` — Storage Guard mínimo para anúncios de arquivo.
+  - `017eda4` — Storage Guard mínimo para anúncios de arquivo;
+  - `b93bee5` — teste da poda periódica;
+  - `555de0d` — registro do estado real;
+  - `9832120` — cache de falha do STUN e endpoint TCP do punch;
+  - `84a9b80` — evento de dono alheio, teto zero-size e desempate da poda;
+  - `e57e502` — teto do catálogo de anúncios na WebView;
+  - `0ab3d22` — log e documentação do DHT.
 
 ## Arquitetura identificada
 
@@ -70,8 +76,18 @@
   esses valores; o evento já entrega os hashes ao frontend. Resíduos órfãos são
   limpos na poda.
 - Índices `files(owner_fp, created_at)` e `files(created_at)` para a poda.
-- Testes cobrem renovação por dono, tentativa de sequestro, flood acima do teto,
-  poda por dono/global, expiração e preservação do arquivo próprio.
+- `FileAnnounce` de `file_id` que pertence a outro dono não emite evento para a
+  UI; antes o banco recusava a troca, mas o frontend ainda via um seeder falso.
+- Anúncio de tamanho zero aceita no máximo 1 bloco, fechando a alocação de
+  milhões de blocos por arquivo vazio.
+- Poda ordena por `created_at DESC, rowid DESC`, então empate de milissegundo não
+  descarta o anúncio mais novo; a poda por dono só roda quando passa do teto.
+- A WebView agora limita o catálogo remoto a 1.000 arquivos e 16 milhões de
+  blocos, despejando só anúncios passivos; download em andamento e arquivo local
+  nunca são removidos.
+- Testes cobrem renovação por dono, tentativa de sequestro, evento suprimido,
+  flood acima do teto, zero-size, poda por dono/global, expiração, preservação do
+  arquivo próprio e o teto do catálogo JS.
 
 ## Auditorias concluídas
 
@@ -89,9 +105,12 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
 3. **Release/auto-update.** O cliente compara o núcleo `N.N.N`, exige manifesto
    assinado 2-de-3 e trust root embutida. Publicar `1.2.0` exige tag `v1.2.0`,
    manifesto `1.2.0-pre-alpha`, quatro assets e `verify-release.mjs` com `PASS`.
-4. **Rede P2P.** O relay MQTT público é ponto único de falha e não usa TLS; a DHT
-   vem desligada por padrão; o STUN cacheia falha por 60 s; o hole punching usa
-   porta TCP onde o endpoint é UDP. As correções de fio ainda não foram aplicadas.
+4. **Rede P2P.** O relay MQTT público é ponto único de falha e não usa TLS; o
+   core só liga o DHT com `DISTORRENT_DHT=1`, enquanto o app força a variável; o
+   STUN cacheava falha por 60 s; o punch enviava sonda UDP para a porta TCP. As
+   três últimas foram corrigidas nesta etapa: falha do STUN expira em 10 s, o
+   cache é invalidado ao trocar de modo e o punch virou TCP-only com a porta
+   externa correta. O relay sem TLS e a política de DHT no core seguem pendentes.
 
 ## Validações executadas
 
@@ -99,12 +118,12 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
 |---|---|---|
 | 2026-12-11 | `npm run typecheck` | passou |
 | 2026-12-11 | `npm run lint` | passou |
-| 2026-12-11 | `npm run test:unit` | 994 passaram, 0 falharam |
-| 2026-12-11 | `npm run build` | passou |
+| 2026-12-11 | `npm run test:unit` | 997 passaram, 0 falharam |
+| 2026-12-11 | `npm run build` | passou (antes dos últimos 3 testes JS) |
 | 2026-12-11 | `cargo fmt --all -- --check` | passou |
-| 2026-12-11 | `cargo test --lib` | 401 passaram, 0 falharam |
+| 2026-12-11 | `cargo test --lib` | 406 passaram, 0 falharam |
 | 2026-12-11 | `cargo clippy --lib --tests` | sem erros; avisos preexistentes |
-| 2026-12-11 | testes novos de Storage Guard | 5 passaram (storage, netlimit e motor) |
+| 2026-12-11 | testes novos STUN/punch/storage/catálogo | 7 novos + 1 ampliado, todos passaram |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 build Linux/Android nem instalação de auto-update nesta etapa.
@@ -119,7 +138,8 @@ build Linux/Android nem instalação de auto-update nesta etapa.
 | Chamadas 1:1 com privacidade | Completa no código | `5e14b33` + testes | teste manual com dois peers |
 | Autorização de estado de comunidade | Completa no código | `3313def` + testes | teste com dono e membro reais |
 | PEX com vínculo social | Completa no código | `3313def` + teste | validar em rede |
-| Storage Guard de anúncios | Parcial | `017eda4` + testes | quotas por servidor, retenção e IMR |
+| Storage Guard de anúncios | Parcial | `017eda4`, `84a9b80`, `e57e502` + testes | quotas por servidor, retenção e IMR |
+| NAT/STUN/punch TCP | Corrigido no código | `9832120` + testes | validar em NAT real com dois peers |
 | Replicação/última cópia | Ausente | auditoria de armazenamento | projetar antes de implementar |
 | StormVault | Parcial | backup local e testes existentes | validar restauração completa |
 | Migração entre dispositivos | Ausente | auditoria de identidade | pareamento e revogação |
@@ -130,16 +150,19 @@ build Linux/Android nem instalação de auto-update nesta etapa.
 
 ## Próximas tarefas
 
-1. Revisar e aplicar as correções da auditoria de rede em incrementos testáveis:
-   DHT com opt-out, cache de falha do STUN menor e porta correta no punch.
-2. Revisar o diff local e fazer push dos três commits quando o dono autorizar.
-3. Projetar migração entre dispositivos com pareamento, expiração e revogação.
-4. Projetar transferência de servidor com autorização do dono atual e do novo.
-5. Evoluir o Storage Guard: quota por servidor, retenção configurável de 30 dias,
+1. Revisar o diff local e fazer push dos nove commits quando o dono autorizar.
+2. Corrigir o reanúncio de bibliotecas grandes: `flush_files_to`/`reannounce_files`
+   enviam tudo sem pacing e marcam `seeded_at` mesmo se o receptor barrar. Limitar
+   por tick e só renovar após entrega confirmada.
+3. Avaliar orçamento de anúncios por identidade, não por conexão: reconectar zera
+   o burst do `NetLimiter`; o teto global é a única barreira hoje.
+4. Projetar migração entre dispositivos com pareamento, expiração e revogação.
+5. Projetar transferência de servidor com autorização do dono atual e do novo.
+6. Evoluir o Storage Guard: quota por servidor, retenção configurável de 30 dias,
    IMR com proteção da última cópia e registro honesto de indisponibilidade.
-6. Só então preparar `1.2.0-pre-alpha`: notas verificáveis, bump, builds Windows/
+7. Só então preparar `1.2.0-pre-alpha`: notas verificáveis, bump, builds Windows/
    Linux/Android, manifesto assinado, `PASS` e teste real de auto-update.
-7. Manter este arquivo atualizado a cada bloco; não declarar teste não executado.
+8. Manter este arquivo atualizado a cada bloco; não declarar teste não executado.
 
 ## Bloqueios
 
