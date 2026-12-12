@@ -1734,3 +1734,33 @@ async fn flood_de_file_announce_e_barrado_antes_de_gravar() {
         "o descartado não pode chegar ao banco"
     );
 }
+
+#[tokio::test]
+async fn poda_periodica_remove_anuncio_vencido_e_preserva_proprio() {
+    let (e, _dir) = mk_engine("PodaArquivos");
+    let me = e.identity.fingerprint.clone();
+    e.store
+        .announce_file("own", "own.bin", 1, 1, "h", &me, &me)
+        .unwrap();
+    e.store
+        .announce_file("velho", "velho.bin", 1, 1, "h", "peer-off", &me)
+        .unwrap();
+    e.store
+        .locked()
+        .execute(
+            "UPDATE files SET created_at=1 WHERE file_id IN ('own','velho')",
+            [],
+        )
+        .unwrap();
+
+    e.prune_storage_guard();
+
+    assert!(
+        e.store.get_file("own").unwrap().is_some(),
+        "poda não pode apagar arquivo do próprio usuário"
+    );
+    assert!(
+        e.store.get_file("velho").unwrap().is_none(),
+        "anúncio remoto sem renovação expira"
+    );
+}
