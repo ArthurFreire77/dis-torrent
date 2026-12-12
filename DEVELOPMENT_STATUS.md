@@ -20,7 +20,8 @@
   - `9832120` — cache de falha do STUN e endpoint TCP do punch;
   - `84a9b80` — evento de dono alheio, teto zero-size e desempate da poda;
   - `e57e502` — teto do catálogo de anúncios na WebView;
-  - `0ab3d22` — log e documentação do DHT.
+  - `0ab3d22` — log e documentação do DHT;
+  - `40e7160` — anúncios em lotes e orçamentos por identidade.
 
 ## Arquitetura identificada
 
@@ -89,6 +90,31 @@
   flood acima do teto, zero-size, poda por dono/global, expiração, preservação do
   arquivo próprio e o teto do catálogo JS.
 
+### Reanúncio em lotes e orçamentos por identidade (`40e7160`)
+
+- `reannounce_files` e `flush_files_to` deixaram de despejar a biblioteca
+  inteira no canal do motor: cada ciclo envia até 128 arquivos, dos menos
+  recentes, e o restante entra na rotação do tique seguinte.
+- `seeded_at` só é gravado quando o envio foi de fato aceito pela fila do
+  motor; com a fila fechada o arquivo continua elegível para o próximo ciclo.
+- `my_seed_files_batch(owner, limit, seeded_before)` usa `LIMIT` no SQLite e
+  índice `files(owner_fp, seeded_at)`, evitando carregar o catálogo completo.
+- O fim de sessão não chama mais `forget_peer`: orçamentos de frames, bytes,
+  anúncios, pedidos de bloco, atestação e relé passam a valer por identidade
+  entre reconexões. `prune_refilled` remove só células que já voltaram ao burst.
+- Testes novos cobrem rotação de lote, fila fechada, flush limitado, corte por
+  `seeded_at`, ordem estável e preservação de orçamento após reconexão.
+
+### Auditoria do Network Map
+
+- Não existe tela nem payload de mapa público no repositório; o
+  `ConnectionDiagnostics` é local e mostra somente fingerprint próprio,
+  fingerprints abreviados e estado dos peers, sem IP.
+- Exposição restante: os tópicos MQTT públicos de relé e anúncio ainda usam o
+  fingerprint cru (`distorrent_r_<fp>` e `distorrent_a_<fp>`), legível por
+  qualquer assinante do broker. A correção exige um identificador derivado e
+  deve ser feita junto da migração de tópicos, sem quebrar clientes antigos.
+
 ## Auditorias concluídas
 
 Quatro auditorias somente-leitura foram executadas antes das correções:
@@ -119,11 +145,11 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
 | 2026-12-11 | `npm run typecheck` | passou |
 | 2026-12-11 | `npm run lint` | passou |
 | 2026-12-11 | `npm run test:unit` | 997 passaram, 0 falharam |
-| 2026-12-11 | `npm run build` | passou (antes dos últimos 3 testes JS) |
+| 2026-12-11 | `npm run build` | passou ao fim do bloco A6/A7 |
 | 2026-12-11 | `cargo fmt --all -- --check` | passou |
-| 2026-12-11 | `cargo test --lib` | 406 passaram, 0 falharam |
+| 2026-12-11 | `cargo test --lib` | 411 passaram, 0 falharam |
 | 2026-12-11 | `cargo clippy --lib --tests` | sem erros; avisos preexistentes |
-| 2026-12-11 | testes novos STUN/punch/storage/catálogo | 7 novos + 1 ampliado, todos passaram |
+| 2026-12-11 | testes novos STUN/punch/storage/catálogo/lotes/conexão | 13 novos + 1 ampliado, todos passaram |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 build Linux/Android nem instalação de auto-update nesta etapa.
@@ -138,31 +164,29 @@ build Linux/Android nem instalação de auto-update nesta etapa.
 | Chamadas 1:1 com privacidade | Completa no código | `5e14b33` + testes | teste manual com dois peers |
 | Autorização de estado de comunidade | Completa no código | `3313def` + testes | teste com dono e membro reais |
 | PEX com vínculo social | Completa no código | `3313def` + teste | validar em rede |
-| Storage Guard de anúncios | Parcial | `017eda4`, `84a9b80`, `e57e502` + testes | quotas por servidor, retenção e IMR |
+| Storage Guard de anúncios | Parcial | `017eda4`, `84a9b80`, `e57e502`, `40e7160` + testes | quotas por servidor, retenção e IMR |
 | NAT/STUN/punch TCP | Corrigido no código | `9832120` + testes | validar em NAT real com dois peers |
 | Replicação/última cópia | Ausente | auditoria de armazenamento | projetar antes de implementar |
 | StormVault | Parcial | backup local e testes existentes | validar restauração completa |
 | Migração entre dispositivos | Ausente | auditoria de identidade | pareamento e revogação |
 | Transferência de propriedade | Ausente | auditoria de identidade | fluxo com duas autorizações |
-| Network Map/Activity/Memory | Não validada | UI e stores existentes | verificar dados e privacidade |
+| Network Map/Activity/Memory | Não validada | UI e stores existentes; diagnóstico local sem IP | proteger tópicos MQTT com identificador derivado |
 | Presença distribuída | Parcial | store/presença existentes | sincronização multi-dispositivo |
 | Release 1.2.0 + auto-update | Pendente | pipeline existente | executar só com autorização |
 
 ## Próximas tarefas
 
-1. Revisar o diff local e fazer push dos nove commits quando o dono autorizar.
-2. Corrigir o reanúncio de bibliotecas grandes: `flush_files_to`/`reannounce_files`
-   enviam tudo sem pacing e marcam `seeded_at` mesmo se o receptor barrar. Limitar
-   por tick e só renovar após entrega confirmada.
-3. Avaliar orçamento de anúncios por identidade, não por conexão: reconectar zera
-   o burst do `NetLimiter`; o teto global é a única barreira hoje.
-4. Projetar migração entre dispositivos com pareamento, expiração e revogação.
-5. Projetar transferência de servidor com autorização do dono atual e do novo.
-6. Evoluir o Storage Guard: quota por servidor, retenção configurável de 30 dias,
+1. Revisar o diff local e fazer push dos commits quando o dono autorizar.
+2. Derivar o identificador dos tópicos MQTT públicos: hoje o fingerprint cru
+   aparece em `distorrent_r_<fp>` e `distorrent_a_<fp>`. Planejar migração
+   compatível com clientes antigos antes de remover o formato atual.
+3. Projetar migração entre dispositivos com pareamento, expiração e revogação.
+4. Projetar transferência de servidor com autorização do dono atual e do novo.
+5. Evoluir o Storage Guard: quota por servidor, retenção configurável de 30 dias,
    IMR com proteção da última cópia e registro honesto de indisponibilidade.
-7. Só então preparar `1.2.0-pre-alpha`: notas verificáveis, bump, builds Windows/
+6. Só então preparar `1.2.0-pre-alpha`: notas verificáveis, bump, builds Windows/
    Linux/Android, manifesto assinado, `PASS` e teste real de auto-update.
-8. Manter este arquivo atualizado a cada bloco; não declarar teste não executado.
+7. Manter este arquivo atualizado a cada bloco; não declarar teste não executado.
 
 ## Bloqueios
 
