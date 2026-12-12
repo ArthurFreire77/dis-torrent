@@ -1764,3 +1764,80 @@ async fn poda_periodica_remove_anuncio_vencido_e_preserva_proprio() {
         "anúncio remoto sem renovação expira"
     );
 }
+
+#[test]
+fn punch_usa_porta_tcp_e_nao_a_porta_udp_do_stun() {
+    let stun: std::net::SocketAddr = "203.0.113.9:40000".parse().unwrap();
+    assert_eq!(
+        punch_endpoint_for(None, 50000, 41000, Some(stun)).as_deref(),
+        Some("203.0.113.9:50000")
+    );
+    assert_eq!(
+        punch_endpoint_for(None, 0, 41000, Some(stun)).as_deref(),
+        Some("203.0.113.9:41000")
+    );
+    assert!(punch_endpoint_for(None, 0, 41000, None).is_none());
+    assert_eq!(
+        punch_endpoint_for(Some("198.51.100.7:60000".into()), 50000, 41000, None).as_deref(),
+        Some("198.51.100.7:60000")
+    );
+}
+
+#[tokio::test]
+async fn anuncio_de_file_id_alheio_nao_troca_dono_nem_emite_evento() {
+    let (e, _dir) = mk_engine("DonoArquivo");
+    let me = e.identity.fingerprint.clone();
+    e.store
+        .announce_file("f-alheio", "meu.bin", 10, 1, "h", &me, &me)
+        .unwrap();
+    let mut events = e.subscribe();
+
+    frames::handle_frame(
+        &e,
+        "peer-intruso",
+        "pk",
+        "Intruso",
+        SecureFrame::FileAnnounce {
+            file_id: "f-alheio".into(),
+            name: "outro.bin".into(),
+            size: 10,
+            chunks: 1,
+            hash: "h".into(),
+            chunk_hashes: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let (name, _, _, _, owner) = e.store.get_file("f-alheio").unwrap().unwrap();
+    assert_eq!(owner, me, "dono da linha não pode ser trocado");
+    assert_eq!(name, "meu.bin", "nome local não pode ser sobrescrito");
+    while let Ok(ev) = events.try_recv() {
+        assert!(
+            !matches!(ev, EngineEvent::FileAnnounceEv { file_id, .. } if file_id == "f-alheio"),
+            "anúncio rejeitado não pode chegar ao frontend"
+        );
+    }
+}
+
+#[tokio::test]
+async fn anuncio_vazio_nao_aceita_milhoes_de_blocos() {
+    let (e, _dir) = mk_engine("VazioBlocos");
+    let r = frames::handle_frame(
+        &e,
+        "peer-vazio",
+        "pk",
+        "Vazio",
+        SecureFrame::FileAnnounce {
+            file_id: "vazio".into(),
+            name: "vazio.bin".into(),
+            size: 0,
+            chunks: 2_000_000,
+            hash: "h".into(),
+            chunk_hashes: None,
+        },
+    )
+    .await;
+    assert!(r.is_err(), "tamanho zero deve recusar chunks > 1");
+    assert!(e.store.get_file("vazio").unwrap().is_none());
+}

@@ -35,6 +35,12 @@ pub(super) async fn handle_files(
             }
             const CHUNK_BYTES: u64 = 256 * 1024;
             let expected_chunks = std::cmp::max(1, size.div_ceil(CHUNK_BYTES));
+            if size == 0 && chunks > 1 {
+                // Arquivo vazio não tem por que anunciar milhões de blocos.
+                return Err(DistorrentError::Protocol(
+                    "FileAnnounce com chunks acima de 1 para tamanho zero".into(),
+                ));
+            }
             if chunks as u64 != expected_chunks && size > 0 {
                 return Err(DistorrentError::Protocol(
                     "FileAnnounce com chunks incompatíveis com o tamanho".into(),
@@ -58,15 +64,23 @@ pub(super) async fn handle_files(
                 }
             }
             let name = cap_str(&name, 255);
-            let _ = engine.store.announce_file(
-                &file_id,
-                &name,
-                size as i64,
-                chunks as i64,
-                &hash,
-                peer_fp,
-                &engine.identity.fingerprint,
-            );
+            let accepted = engine
+                .store
+                .announce_file(
+                    &file_id,
+                    &name,
+                    size as i64,
+                    chunks as i64,
+                    &hash,
+                    peer_fp,
+                    &engine.identity.fingerprint,
+                )
+                .unwrap_or(false);
+            if !accepted {
+                // file_id é do outro dono (ou a escrita falhou): não anuncia um
+                // seeder que não controla a linha.
+                return Ok(());
+            }
             // chunk_hashes viajam no evento; persistir no kv do Rust era peso
             // morto (ninguém lia) e vetor de bloat por file_id.
             let _ = engine.events.send(EngineEvent::FileAnnounceEv {

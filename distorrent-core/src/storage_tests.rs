@@ -494,6 +494,10 @@ fn flood_de_anuncios_nao_passa_do_teto_por_dono() {
     }
     assert_eq!(store.count_files_owned_by("atacante").unwrap(), cap);
     assert!(
+        store.get_file(&format!("f{}", cap + 24)).unwrap().is_some(),
+        "empate de created_at não pode descartar o anúncio mais novo"
+    );
+    assert!(
         store.get_file("own").unwrap().is_some(),
         "flood remoto não apaga arquivo próprio"
     );

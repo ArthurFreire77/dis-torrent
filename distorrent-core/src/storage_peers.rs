@@ -133,7 +133,15 @@ impl Store {
             ],
         )?;
         if changed > 0 && owner_fp != local_fp {
-            let _ = self.prune_owner_files(owner_fp, local_fp);
+            // Podar a cada anúncio fazia uma varredura por evento; só passa do
+            // teto quando realmente precisa.
+            let over = self
+                .count_files_owned_by(owner_fp)
+                .map(|n| n > Self::MAX_REMOTE_FILES_PER_PEER)
+                .unwrap_or(false);
+            if over {
+                let _ = self.prune_owner_files(owner_fp, local_fp);
+            }
         }
         Ok(changed > 0)
     }
@@ -147,7 +155,7 @@ impl Store {
         let removed = self.locked().execute(
             "DELETE FROM files WHERE owner_fp=?1 AND file_id IN (
                SELECT file_id FROM files WHERE owner_fp=?1
-               ORDER BY created_at DESC LIMIT -1 OFFSET ?2
+               ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?2
              )",
             params![owner_fp, Self::MAX_REMOTE_FILES_PER_PEER],
         )?;
@@ -175,7 +183,7 @@ impl Store {
                SELECT file_id FROM (
                  SELECT file_id,
                         ROW_NUMBER() OVER (
-                          PARTITION BY owner_fp ORDER BY created_at DESC
+                          PARTITION BY owner_fp ORDER BY created_at DESC, rowid DESC
                         ) AS rn
                  FROM files WHERE owner_fp<>?1
                ) WHERE rn > ?2
@@ -185,7 +193,7 @@ impl Store {
         removed += tx.execute(
             "DELETE FROM files WHERE owner_fp<>?1 AND file_id IN (
                SELECT file_id FROM files WHERE owner_fp<>?1
-               ORDER BY created_at DESC LIMIT -1 OFFSET ?2
+               ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?2
              )",
             params![local_fp, global_cap.max(1)],
         )?;
