@@ -16,7 +16,7 @@ fn pending_kv(cid: &str) -> String {
     format!("{PENDING_KV_PREFIX}{cid}")
 }
 
-fn valid_fp(fp: &str) -> bool {
+pub(super) fn valid_fp(fp: &str) -> bool {
     fp.len() == crate::identity::FINGERPRINT_LEN
         && fp
             .bytes()

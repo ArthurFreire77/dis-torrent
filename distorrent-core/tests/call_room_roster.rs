@@ -194,3 +194,30 @@ fn host_que_sai_passa_o_comando_e_a_sala_nao_morre() {
     assert_eq!(dono, guest, "o comando passa para quem ficou");
     assert_eq!(participantes, vec![guest]);
 }
+
+#[test]
+fn store_limita_participantes_por_chamada() {
+    let (b, _db) = engine("cap");
+    let host = b.identity().fingerprint.clone();
+    b.store
+        .create_call("call-cap", "voice", "conv", &host)
+        .unwrap();
+    for i in 1..Store::MAX_CALL_PARTICIPANTS {
+        let fp = format!("{i:012x}");
+        b.store.join_call("call-cap", &fp).unwrap();
+    }
+    assert_eq!(
+        b.store.call_participants("call-cap").unwrap().len(),
+        Store::MAX_CALL_PARTICIPANTS as usize
+    );
+
+    let extra = format!("{:012x}", 99);
+    assert!(
+        b.store.join_call("call-cap", &extra).is_err(),
+        "o 17º participante é recusado"
+    );
+    assert!(!b.store.is_in_call("call-cap", &extra));
+
+    // Quem já está continua entrando de forma idempotente.
+    assert!(b.store.join_call("call-cap", &host).is_ok());
+}

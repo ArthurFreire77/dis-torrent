@@ -3,9 +3,43 @@ use std::sync::Arc;
 use crate::protocol::SecureFrame;
 use crate::{DistorrentError, Result};
 
+use super::ownership::valid_fp;
 use super::{EngineCmd, EngineEvent, NetworkEngine};
 
 pub const ROOM_TTL_MS: i64 = 35_000;
+/// Tolerância para relógio adiantado no anúncio; acima disso o frame é lixo.
+const ROOM_FUTURE_SKEW_MS: i64 = 60_000;
+
+/// Valida o roster recebido: só fingerprints, sem duplicatas e dentro do teto.
+fn sanitize_participants(participants: &[String]) -> Option<Vec<String>> {
+    if participants.len() > crate::storage::Store::MAX_CALL_PARTICIPANTS as usize {
+        return None;
+    }
+    let mut out = Vec::with_capacity(participants.len());
+    for fp in participants {
+        if !valid_fp(fp) || out.iter().any(|p| p == fp) {
+            continue;
+        }
+        out.push(fp.clone());
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Roster pronto para anunciar: saneado e com quem publica dentro.
+fn prepare_participants(me: &str, participants: &[String]) -> Option<Vec<String>> {
+    let mut out = sanitize_participants(participants)?;
+    if !out.iter().any(|p| p == me) {
+        if out.len() >= crate::storage::Store::MAX_CALL_PARTICIPANTS as usize {
+            return None;
+        }
+        out.insert(0, me.to_string());
+    }
+    Some(out)
+}
 
 impl NetworkEngine {
     pub fn publish_room(
@@ -15,6 +49,10 @@ impl NetworkEngine {
         kind: &str,
         participants: Vec<String>,
     ) {
+        let me = self.identity.fingerprint.clone();
+        let Some(participants) = prepare_participants(&me, &participants) else {
+            return;
+        };
         if self
             .room_open(call_id, conv_id, kind, participants.clone())
             .is_empty()
@@ -121,6 +159,13 @@ impl NetworkEngine {
                 "a chamada encerrou ou ainda não foi anunciada".into(),
             ));
         };
+        let cap = crate::storage::Store::MAX_CALL_PARTICIPANTS as usize;
+        let eu = self.identity.fingerprint.clone();
+        if !self.store.is_in_call(&room.call_id, &eu) && room.participants.len() >= cap {
+            return Err(DistorrentError::Protocol(format!(
+                "sala cheia: limite de {cap} participantes"
+            )));
+        }
         let host = room.host_fp.clone();
         let mut alvos: Vec<String> = room
             .participants
@@ -138,6 +183,8 @@ impl NetworkEngine {
         }
         self.store.reopen_call(&room.call_id, conv_id)?;
         let _ = kind;
+        // Entra primeiro: se o teto do store recusar, nenhum convite saiu.
+        self.store.join_call(&room.call_id, &eu)?;
         #[cfg(target_os = "linux")]
         for fp in &alvos {
             self.native_pair_begin(&room.call_id, fp);
@@ -148,14 +195,11 @@ impl NetworkEngine {
                 fp,
                 SecureFrame::CallAddParticipant {
                     call_id: room.call_id.clone(),
-                    fp: self.identity.fingerprint.clone(),
+                    fp: eu.clone(),
                     kind: String::new(),
                 },
             );
         }
-        let _ = self
-            .store
-            .join_call(&room.call_id, &self.identity.fingerprint);
         // Entra também na SALA ANUNCIADA: sem isto quem já estava nunca via o
         // recém-chegado (o roster local só recebia o anúncio do host).
         let (kind_atual, participantes) = {
@@ -207,6 +251,9 @@ impl NetworkEngine {
             return Vec::new();
         }
         let me = self.identity.fingerprint.clone();
+        let Some(participants) = prepare_participants(&me, &participants) else {
+            return Vec::new();
+        };
         let room = {
             let mut rooms = self.call_rooms.lock().unwrap_or_else(|e| e.into_inner());
             rooms.open(
@@ -378,14 +425,22 @@ impl NetworkEngine {
         if !membro {
             return;
         }
-        let desatualizado = {
+        if state != "open" && state != "closed" {
+            // Estado desconhecido não abre sala (antes qualquer string abria).
+            return;
+        }
+        let (desatualizado, mesmo_call) = {
             let rooms = self.call_rooms.lock().unwrap_or_else(|e| e.into_inner());
-            rooms
-                .get(conv_id)
-                .map(|r| snapshot_ms < r.snapshot_ms)
-                .unwrap_or(false)
+            match rooms.get(conv_id) {
+                Some(r) => (snapshot_ms < r.snapshot_ms, r.call_id == call_id),
+                None => (false, false),
+            }
         };
         if desatualizado {
+            return;
+        }
+        if snapshot_ms > crate::identity::now_ms() + ROOM_FUTURE_SKEW_MS {
+            // Relógio absurdamente adiantado travaria updates legítimos.
             return;
         }
         let _ = self
@@ -429,6 +484,14 @@ impl NetworkEngine {
         if state == "open" && participants.is_empty() {
             // Sala vazia não é sala: aceitar criaria um room fantasma em que
             // `room_join` promete entrada sem ninguém do outro lado.
+            return;
+        }
+        let Some(participants) = sanitize_participants(&participants) else {
+            return;
+        };
+        if !mesmo_call && !participants.iter().any(|p| p == peer_fp) {
+            // Anúncio novo precisa incluir quem anuncia: impede usar a sala
+            // para expor terceiros que nunca entraram nela.
             return;
         }
         let room = {

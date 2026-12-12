@@ -130,22 +130,45 @@ impl Store {
         conv_id: &str,
         host_fp: &str,
     ) -> Result<()> {
-        self.locked().execute(
+        let conn = self.locked();
+        conn.execute(
             "INSERT OR IGNORE INTO calls(call_id,kind,conv_id,host_fp,created_at) VALUES(?1,?2,?3,?4,?5)",
             params![call_id, kind, conv_id, host_fp, crate::identity::now_ms()],
         )?;
-        self.locked().execute(
-            "INSERT OR IGNORE INTO call_participants(call_id,fp,joined_at) VALUES(?1,?2,?3)",
-            params![call_id, host_fp, crate::identity::now_ms()],
-        )?;
-        Ok(())
+        Self::join_call_conn(&conn, call_id, host_fp)
     }
 
     pub fn join_call(&self, call_id: &str, fp: &str) -> Result<()> {
-        self.locked().execute(
-            "INSERT OR IGNORE INTO call_participants(call_id,fp,joined_at) VALUES(?1,?2,?3)",
-            params![call_id, fp, crate::identity::now_ms()],
+        Self::join_call_conn(&self.locked(), call_id, fp)
+    }
+
+    // Um único INSERT condicional: idempotente e sem estourar o teto mesmo
+    // com chamadas concorrentes (a conexão é serializada pelo Mutex).
+    fn join_call_conn(conn: &Connection, call_id: &str, fp: &str) -> Result<()> {
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO call_participants(call_id,fp,joined_at)
+             SELECT ?1,?2,?3
+              WHERE (SELECT COUNT(*) FROM call_participants WHERE call_id=?1) < ?4",
+            params![
+                call_id,
+                fp,
+                crate::identity::now_ms(),
+                Self::MAX_CALL_PARTICIPANTS
+            ],
         )?;
+        if inserted == 0 {
+            let ja_esta: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM call_participants WHERE call_id=?1 AND fp=?2",
+                params![call_id, fp],
+                |r| r.get(0),
+            )?;
+            if ja_esta == 0 {
+                return Err(DistorrentError::Protocol(format!(
+                    "chamada cheia: máximo de {} participantes",
+                    Self::MAX_CALL_PARTICIPANTS
+                )));
+            }
+        }
         Ok(())
     }
 

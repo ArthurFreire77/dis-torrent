@@ -304,6 +304,101 @@ fn snapshot_antigo_nao_sobrescreve_roster_mais_novo() {
 }
 
 #[test]
+fn anuncio_com_autor_fora_do_roster_e_ignorado() {
+    let (host, _dh) = mk_engine("sala-spoof-host");
+    let (guest, _dg) = mk_engine("sala-spoof-guest");
+    let conv = grupo_com(&host, &guest);
+    espelhar_grupo(&host, &guest, &conv);
+    let fp_host = host.identity.fingerprint.clone();
+
+    guest.room_receive(
+        &fp_host,
+        "call-spoof",
+        &conv,
+        "voice",
+        "open",
+        vec![guest.identity.fingerprint.clone()],
+    );
+    assert!(
+        guest.rooms_snapshot().is_empty(),
+        "quem anuncia a sala precisa estar nela"
+    );
+}
+
+#[test]
+fn roster_acima_do_teto_e_ignorado() {
+    let (host, _dh) = mk_engine("sala-grande-host");
+    let (guest, _dg) = mk_engine("sala-grande-guest");
+    let conv = grupo_com(&host, &guest);
+    espelhar_grupo(&host, &guest, &conv);
+    let fp_host = host.identity.fingerprint.clone();
+
+    let mut roster = vec![fp_host.clone()];
+    roster.extend((1..17).map(|i| format!("{i:012x}")));
+    assert_eq!(roster.len(), 17);
+    guest.room_receive(&fp_host, "call-grande", &conv, "voice", "open", roster);
+    assert!(
+        guest.rooms_snapshot().is_empty(),
+        "roster acima do teto é lixo"
+    );
+}
+
+#[test]
+fn estado_desconhecido_ou_ts_futuro_nao_abrem_sala() {
+    let (host, _dh) = mk_engine("sala-estado-host");
+    let (guest, _dg) = mk_engine("sala-estado-guest");
+    let conv = grupo_com(&host, &guest);
+    espelhar_grupo(&host, &guest, &conv);
+    let fp_host = host.identity.fingerprint.clone();
+
+    guest.room_receive(
+        &fp_host,
+        "call-estado",
+        &conv,
+        "voice",
+        "aberta",
+        vec![fp_host.clone()],
+    );
+    assert!(
+        guest.rooms_snapshot().is_empty(),
+        "estado desconhecido não abre sala"
+    );
+
+    guest.room_receive_at(
+        &fp_host,
+        "call-futuro",
+        &conv,
+        "voice",
+        "open",
+        vec![fp_host.clone()],
+        crate::identity::now_ms() + 10 * 60 * 1000,
+    );
+    assert!(
+        guest.rooms_snapshot().is_empty(),
+        "ts futuro travaria updates"
+    );
+}
+
+#[test]
+fn sala_no_teto_recusa_entrada() {
+    let (host, _dh) = mk_engine("sala-cheia-host");
+    let (guest, _dg) = mk_engine("sala-cheia-guest");
+    let conv = grupo_com(&host, &guest);
+    espelhar_grupo(&host, &guest, &conv);
+    let fp_host = host.identity.fingerprint.clone();
+
+    let mut roster = vec![fp_host.clone()];
+    roster.extend((1..16).map(|i| format!("{i:012x}")));
+    assert_eq!(roster.len(), 16);
+    guest.room_receive(&fp_host, "call-cheia", &conv, "voice", "open", roster);
+    let err = guest.room_join(&conv, "voice").unwrap_err();
+    assert!(
+        err.to_string().contains("cheia"),
+        "entrada além do teto: {err}"
+    );
+}
+
+#[test]
 fn frame_call_room_serializa_com_o_nome_que_o_frontend_espera() {
     let ev = EngineEvent::CallRoom {
         call_id: "c1".into(),

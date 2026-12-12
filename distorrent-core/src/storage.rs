@@ -578,6 +578,8 @@ pub struct Store {
 
 impl Store {
     pub const VOICE_PRESENCE_TTL_MS: u64 = 90_000;
+    /// Teto de participantes por chamada (mesh de voz; vídeo tem teto próprio).
+    pub const MAX_CALL_PARTICIPANTS: i64 = 16;
 }
 
 const SCHEMA_V1: &str = r#"
