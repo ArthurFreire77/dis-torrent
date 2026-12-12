@@ -260,7 +260,7 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
                             .map(|(a, p)| (Some(a.clone()), Some(*p)))
                             .unwrap_or((None, None));
                         let ann = serde_json::json!({
-                            "fp": fp, "addr": pub_addr, "lan": lan,
+                            "addr": pub_addr, "lan": lan,
                             "nickname": nickname, "port": pub_port,
                         })
                         .to_string();
@@ -310,35 +310,14 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
                 if let Ok(pending) = engine_clone.store.list_friends(Some("pending_out")) {
                     for peer in pending {
                         if announce_on && relay_allowed(&engine_clone) {
-                            let ann_topic = crate::net::relay::announce_topic(&peer.fp);
                             let abackend = active_relay_backend(&engine_clone);
-                            if let Ok(msgs) = abackend.poll(&ann_topic).await {
-                                for raw in msgs.iter().rev().take(3) {
-                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
-                                        let f = v.get("fp").and_then(|x| x.as_str()).unwrap_or("");
-                                        if f == peer.fp {
-                                            let lan = v.get("lan").and_then(|x| x.as_str());
-                                            let pubip = v.get("addr").and_then(|x| x.as_str());
-                                            for cand in [lan, pubip].into_iter().flatten() {
-                                                if cand.is_empty() || cand == "null" {
-                                                    continue;
-                                                }
-                                                if let Ok(sock) = cand.parse::<SocketAddr>() {
-                                                    info!(fp=%peer.fp, %sock, "direta: endpoint via anúncio — sem relay");
-                                                    engine_clone
-                                                        .cmd_tx
-                                                        .send(EngineCmd::ConnectTo(
-                                                            sock,
-                                                            Some(peer.fp.clone()),
-                                                        ))
-                                                        .ok();
-                                                    break;
-                                                }
-                                            }
-                                            break;
-                                        }
-                                    }
-                                }
+                            let endpoints = lookup_announced_endpoints(&abackend, &peer.fp).await;
+                            for sock in &endpoints {
+                                info!(fp=%peer.fp, %sock, "direta: endpoint via anúncio — sem relay");
+                                engine_clone
+                                    .cmd_tx
+                                    .send(EngineCmd::ConnectTo(*sock, Some(peer.fp.clone())))
+                                    .ok();
                             }
                         }
                         let has_link = engine_clone

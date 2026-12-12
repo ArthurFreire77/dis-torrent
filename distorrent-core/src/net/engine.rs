@@ -1005,6 +1005,53 @@ fn announce_discovery_enabled() -> bool {
     announce_flag_value(std::env::var("DISTORRENT_NO_ANNOUNCE").ok().as_deref())
 }
 
+/// Extrai endpoints de um anúncio. O payload novo não carrega o fingerprint:
+/// a autenticidade vem do handshake depois da conexão, não do JSON público.
+fn announce_endpoints(raw: &str) -> Vec<SocketAddr> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for chave in ["lan", "addr"] {
+        let Some(cand) = v.get(chave).and_then(|x| x.as_str()) else {
+            continue;
+        };
+        if cand.is_empty() || cand == "null" {
+            continue;
+        }
+        if let Ok(sock) = cand.parse::<SocketAddr>() {
+            if !out.contains(&sock) {
+                out.push(sock);
+            }
+        }
+    }
+    out
+}
+
+/// Consulta o tópico novo e, se não houver anúncio, o antigo. O fallback
+/// mantém descoberta de clientes anteriores à 1.2.0; o novo não publica nada
+/// no tópico cru.
+async fn lookup_announced_endpoints(
+    backend: &Arc<dyn RelayBackend>,
+    peer_fp: &str,
+) -> Vec<SocketAddr> {
+    for topic in [
+        crate::net::relay::announce_topic(peer_fp),
+        crate::net::relay::legacy_announce_topic(peer_fp),
+    ] {
+        let Ok(msgs) = backend.poll(&topic).await else {
+            continue;
+        };
+        for raw in msgs.iter().rev().take(3) {
+            let endpoints = announce_endpoints(raw);
+            if !endpoints.is_empty() {
+                return endpoints;
+            }
+        }
+    }
+    Vec::new()
+}
+
 async fn nat_map_port(port: u16, ext_port: Arc<AtomicU16>) {
     let res = timeout(
         Duration::from_secs(8),
@@ -1562,32 +1609,17 @@ fn announce_lookup_once(engine: Arc<NetworkEngine>, peer_fp: String) {
             return;
         }
         let backend = active_relay_backend(&engine);
-        let ann_topic = crate::net::relay::announce_topic(&peer_fp);
-        if let Ok(msgs) = backend.poll(&ann_topic).await {
-            for raw in msgs.iter().rev().take(3) {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
-                    let f = v.get("fp").and_then(|x| x.as_str()).unwrap_or("");
-                    if f == peer_fp {
-                        let lan = v.get("lan").and_then(|x| x.as_str());
-                        let pubip = v.get("addr").and_then(|x| x.as_str());
-                        for cand in [lan, pubip].into_iter().flatten() {
-                            if cand.is_empty() || cand == "null" {
-                                continue;
-                            }
-                            if let Ok(sock) = cand.parse::<SocketAddr>() {
-                                info!(fp=%peer_fp, %sock, "direta imediata: endpoint via anúncio");
-                                engine.diag_record_announce_seen(&peer_fp);
-                                engine
-                                    .cmd_tx
-                                    .send(EngineCmd::ConnectTo(sock, Some(peer_fp.clone())))
-                                    .ok();
-                                return;
-                            }
-                        }
-                        engine.diag_record_announce_seen(&peer_fp);
-                    }
-                }
-            }
+        let endpoints = lookup_announced_endpoints(&backend, &peer_fp).await;
+        if endpoints.is_empty() {
+            return;
+        }
+        engine.diag_record_announce_seen(&peer_fp);
+        if let Some(sock) = endpoints.first() {
+            info!(fp=%peer_fp, %sock, "direta imediata: endpoint via anúncio");
+            engine
+                .cmd_tx
+                .send(EngineCmd::ConnectTo(*sock, Some(peer_fp.clone())))
+                .ok();
         }
     });
 }

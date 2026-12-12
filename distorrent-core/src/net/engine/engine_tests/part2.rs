@@ -1842,6 +1842,18 @@ async fn anuncio_vazio_nao_aceita_milhoes_de_blocos() {
     assert!(e.store.get_file("vazio").unwrap().is_none());
 }
 
+#[test]
+fn anuncio_extrai_endpoints_sem_fingerprint() {
+    let raw = r#"{"lan":"192.168.0.5:4000","addr":"203.0.113.7:5000","nickname":"x"}"#;
+    let out = announce_endpoints(raw);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].to_string(), "192.168.0.5:4000");
+    assert_eq!(out[1].to_string(), "203.0.113.7:5000");
+    assert!(announce_endpoints("{}").is_empty());
+    assert!(announce_endpoints(r#"{"lan":"null","addr":null}"#).is_empty());
+    assert!(announce_endpoints("não é json").is_empty());
+}
+
 fn link_online(e: &Arc<NetworkEngine>, fp: &str) {
     e.links.lock().unwrap().insert(
         fp.into(),

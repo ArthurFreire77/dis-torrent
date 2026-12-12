@@ -32,14 +32,27 @@ use crate::protocol::SecureFrame;
 use crate::{DistorrentError, Result};
 
 pub const RELAY_TOPIC_PREFIX: &str = "distorrent_r_";
+pub const ANNOUNCE_TOPIC_PREFIX_V2: &str = "distorrent_a2_";
 pub const RELAY_CHUNK_B64: usize = 3000;
 pub const RELAY_MAX_FRAME: usize = (1 << 20) + 4;
+
+/// Identificador de tópico derivado do fingerprint. É one-way e truncado:
+/// tira o fingerprint cru do anúncio público, mas NÃO torna o usuário
+/// invisível para quem já conhece o fingerprint e pode calcular o mesmo hash.
+pub fn topic_tag(fp: &str) -> String {
+    let h = blake3::hash(format!("distorrent/v1/announce-topic|{fp}").as_bytes());
+    hex::encode(&h.as_bytes()[..16])
+}
 
 pub fn relay_topic(fp: &str) -> String {
     format!("{RELAY_TOPIC_PREFIX}{fp}")
 }
 
 pub fn announce_topic(fp: &str) -> String {
+    format!("{ANNOUNCE_TOPIC_PREFIX_V2}{}", topic_tag(fp))
+}
+
+pub fn legacy_announce_topic(fp: &str) -> String {
     format!("distorrent_a_{fp}")
 }
 
@@ -926,6 +939,17 @@ mod tests {
         let (from, bytes) = re.feed("qualquer", raw).expect("opaco remonta");
         assert_eq!(from, "", "opaco não carrega identidade");
         assert_eq!(bytes, prefixed);
+    }
+
+    #[test]
+    fn topico_de_anuncio_nao_expoe_fingerprint_cru() {
+        let fp = "abcdef0123456789";
+        let announce = announce_topic(fp);
+        assert!(announce.starts_with(ANNOUNCE_TOPIC_PREFIX_V2));
+        assert!(!announce.contains(fp), "o anúncio público não mostra o fp");
+        assert_eq!(topic_tag(fp), topic_tag(fp), "tópico é determinístico");
+        assert_ne!(topic_tag(fp), topic_tag("outro"));
+        assert_eq!(announce.len(), ANNOUNCE_TOPIC_PREFIX_V2.len() + 32);
     }
 
     #[test]
