@@ -10,8 +10,8 @@
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
 - Decisão do dono: tentar `1.2.0-pre-alpha` com atualização automática; se o
   pipeline não fechar, permanecer na linha `1.1.83`.
-- `origin/main` está em `43d5fb9`; o `main` local está à frente com os
-  commits desta etapa, ainda sem push.
+- `origin/main` está em `43d5fb9`; o `main` local está 10 commits à frente,
+  ainda sem push.
 - Commits locais relevantes:
   - `5e14b33` — privacidade de chamadas 1:1 no motor;
   - `3313def` — autorização de estado de comunidade e PEX;
@@ -28,7 +28,11 @@
   - `abe591c` — quota por bytes e retenção de 30 dias no catálogo;
   - `bbca1cb` — anúncio público em tópico hasheado com fallback legado;
   - `ba68d05` — botão de sair do grupo no desktop e no celular;
-  - `915bfdb` — soundboard entregue aos peers e mute de efeitos por pessoa.
+  - `915bfdb` — soundboard entregue aos peers e mute de efeitos por pessoa;
+  - `4d4a686` — migração de identidade pela LAN (protocolo e UI);
+  - `2d944b0` — chaves direcionais na migração e entrada pré-login;
+  - `b30a74d` — merge de `feat/identity-migration` na `main`;
+  - `73a536d` — correção da corrida no teste de validade do código.
 
 ## Arquitetura identificada
 
@@ -141,15 +145,24 @@
   existente decide entre sair e apagar o grupo. Nada é removido do servidor sem
   confirmação.
 
-### Migração de identidade (em andamento, não mesclada)
+### Migração de identidade (mesclada, sem teste em dois aparelhos)
 
-- Branch `feat/identity-migration` no worktree
-  `C:\Users\lucas\.local\share\opencode\worktree\4a6ffb\identity-migration`,
-  commit `4d4a686`: protocolo por LAN com código de uso único, X25519 efêmero,
-  HKDF-SHA256 e ChaCha20-Poly1305; comandos Tauri, UI no cofre e testes.
-- Revisão pendente: derivar chaves direcionais distintas (hoje os dois sentidos
-  usam a mesma chave/nonce 0) e expor a entrada de “dispositivo novo” antes do
-  login. O branch ainda não foi mesclado nem testado com dois aparelhos.
+- Protocolo por LAN com código de uso único, X25519 efêmero, HKDF-SHA256 e
+  ChaCha20-Poly1305; comandos Tauri em `commands_migration.rs` e UI em
+  `IdentityMigration.tsx`.
+- HKDF expand de 64 bytes dividido por `SessionRole::{Source,Host}`: cada sentido
+  tem chave própria e contadores independentes. O teste
+  `directional_keys_do_not_share_nonce_or_key` sela o mesmo plaintext nos dois
+  papéis e confirma ciphertexts distintos, abertura cruzada e recusa do próprio
+  envio.
+- Entrada “Já tenho conta em outro aparelho” no `CreateAccount` nativo, antes do
+  login; o painel do cofre mantém os dois papéis. A importação grava a identidade
+  e deixa o cofre bloqueado até a senha correta.
+- O teste de expiração tinha uma corrida (`agora + TTL + 1ms` era reavaliado com
+  outro relógio e podia virar válido); a margem passou para 60 s em `73a536d`.
+- Limites: o ACK confirma “recebido e validado”, não “importado”; não há
+  revogação remota e o teste real de pareamento entre dois aparelhos ainda não foi
+  executado.
 
 ### Reanúncio em lotes e orçamentos por identidade (`40e7160`)
 
@@ -190,9 +203,9 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
    etapa fechou o crescimento básico com teto por dono/global e retenção de 30
    dias; contribuição de 1–10 GB, quota por servidor, IMR e evicção inteligente
    continuam ausentes.
-2. **Identidade e experiência.** A migração entre dispositivos está implementada
-   em branch, ainda não mesclada nem validada com dois aparelhos; a transferência
-   de propriedade de servidor continua ausente. O texto de UI que prometia
+2. **Identidade e experiência.** A migração entre dispositivos está mesclada na
+   `main`, mas ainda não foi validada com dois aparelhos; a transferência de
+   propriedade de servidor continua ausente. O texto de UI que prometia
    transferência foi corrigido. Presença e mapa de rede exigem validação de
    privacidade e de estado real antes de evoluir.
 3. **Release/auto-update.** O cliente compara o núcleo `N.N.N`, exige manifesto
@@ -214,8 +227,10 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
 | 2026-12-11 | `npm run test:unit` | 1001 passaram, 0 falharam |
 | 2026-12-11 | `npm run build` | passou |
 | 2026-12-11 | `cargo fmt --all -- --check` | passou |
-| 2026-12-11 | `cargo test --lib` | 416 passaram, 0 falharam |
+| 2026-12-11 | `cargo test --lib` | 428 passaram, 0 falharam |
 | 2026-12-11 | `cargo clippy --lib --tests` | sem erros; avisos preexistentes |
+| 2026-12-11 | `cargo check --lib` (`src-tauri`) | passou |
+| 2026-12-11 | `cargo clippy --lib` (`src-tauri`) | sem erros; 18 avisos preexistentes |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, pareamento da migração em dois aparelhos, build Linux/Android
@@ -237,7 +252,7 @@ nem instalação de auto-update nesta etapa.
 | Sair do grupo | Completo no código | `ba68d05` | validar dono e membro em dois clientes |
 | Replicação/última cópia | Ausente | auditoria de armazenamento | projetar antes de implementar |
 | StormVault | Parcial | backup local e testes existentes | validar restauração completa |
-| Migração entre dispositivos | Em branch, não mesclada | `4d4a686` + testes do protocolo | revisar cripto, expor pré-login, testar dois aparelhos |
+| Migração entre dispositivos | Completa no código, não validada em dois aparelhos | `4d4a686`, `2d944b0`, `73a536d` + testes do protocolo | testar pareamento real; avaliar revogação |
 | Transferência de propriedade | Ausente | auditoria de identidade | fluxo com duas autorizações |
 | Network Map/Activity/Memory | Não validada | diagnóstico local sem IP; anúncio hasheado em `bbca1cb` | derivar o inbox do relay |
 | Presença distribuída | Parcial | store/presença existentes | sincronização multi-dispositivo |
@@ -245,11 +260,10 @@ nem instalação de auto-update nesta etapa.
 
 ## Próximas tarefas
 
-1. Receber as correções do branch de migração (chaves direcionais e entrada
-   pré-login), revisar o diff e rodar os gates; mesclar na `main` sem push, tag
-   ou release.
-2. Validar o soundboard com dois peers reais: voz, efeitos, mute por pessoa e
+1. Validar o soundboard com dois peers reais: voz, efeitos, mute por pessoa e
    modo relay. Depende de instalação e dispositivos disponíveis.
+2. Testar o pareamento da migração em dois aparelhos reais, incluindo a senha do
+   cofre e a limpeza do aparelho antigo.
 3. Fazer push dos commits quando o dono autorizar.
 4. Derivar o inbox do relay (`distorrent_r_<fp>`), com migração compatível; o
    anúncio público já usa tópico hasheado.
