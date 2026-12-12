@@ -455,7 +455,7 @@ export function CallTile({
           combined={!isScreen && !tile.hasEffectsAudio}
         />
       )}
-      {showAudioControls && !tile.isLocal && tile.hasEffectsAudio && effectsSrc && (
+      {showAudioControls && !tile.isLocal && tile.hasEffectsAudio && (
         <ParticipantAudioControls
           fp={effectsKey}
           nickname={tile.nickname}

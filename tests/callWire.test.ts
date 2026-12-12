@@ -12,12 +12,19 @@ test('parseWireSdp: JSON do navegador', () => {
   assert.deepEqual(parseWireSdp(JSON_ANSWER, 'answer'), { type: 'answer', sdp: JSON.parse(JSON_ANSWER).sdp })
 })
 
-test('parseWireSdp: fxStreamId é aditivo e metadado inválido é ignorado', () => {
+test('parseWireSdp: fxStreamId/fxTrackId são aditivos e metadado inválido é ignorado', () => {
   const sdp = JSON.parse(JSON_OFFER).sdp
-  const withFx = JSON.stringify({ type: 'offer', sdp, fxStreamId: 'fx-stream-real' })
-  assert.deepEqual(parseWireSdp(withFx, 'offer'), { type: 'offer', sdp, fxStreamId: 'fx-stream-real' })
-  const invalid = JSON.stringify({ type: 'offer', sdp, fxStreamId: 42 })
+  const withFx = JSON.stringify({ type: 'offer', sdp, fxStreamId: 'fx-stream-real', fxTrackId: 'fx-track-real' })
+  assert.deepEqual(parseWireSdp(withFx, 'offer'), {
+    type: 'offer',
+    sdp,
+    fxStreamId: 'fx-stream-real',
+    fxTrackId: 'fx-track-real',
+  })
+  const invalid = JSON.stringify({ type: 'offer', sdp, fxStreamId: 42, fxTrackId: '' })
   assert.deepEqual(parseWireSdp(invalid, 'offer'), { type: 'offer', sdp })
+  const tooLong = JSON.stringify({ type: 'offer', sdp, fxTrackId: 'x'.repeat(257) })
+  assert.deepEqual(parseWireSdp(tooLong, 'offer'), { type: 'offer', sdp })
 })
 
 test('parseWireSdp: SDP cru da camada nativa (Rust)', () => {

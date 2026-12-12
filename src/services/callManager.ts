@@ -3,7 +3,7 @@ import { isAndroidRuntime } from './screenShare'
 import { isWindowsRuntime, isIOSRuntime } from '../shared/runtime'
 import { applyMuteToAudioStreams, setCallVideoSending } from './callMedia'
 import { getParticipantPlaybackSettings, playbackStreamGain } from './callPlayback'
-import { participantTileId } from './callTiles'
+import { effectsAudioKey, participantTileId } from './callTiles'
 import { addVoiceParticipant, removeVoiceParticipant, setParticipantNickname, updateVoiceParticipantState, type CallParticipantView } from './callParticipants'
 import { isCollectiveRoom, leaveOutcome } from './callRoomRules'
 import { shouldInitiatePair } from './callRepair'
@@ -722,21 +722,30 @@ export class CallManager {
   private relayHeaderBytes: Uint8Array | null = null
   private relayRecorder: MediaRecorder | null = null
   private relayRecStream: MediaStream | null = null
+  private relayFxSeq = 0
+  private relayFxHeaderBytes: Uint8Array | null = null
+  private relayFxRecorder: MediaRecorder | null = null
   private relayAudioCtx: AudioContext | null = null
   /** Contexto de mixagem do soundboard (separado do relay). */
   private sfxCtx: AudioContext | null = null
   private sfxDestination: MediaStreamAudioDestinationNode | null = null
   private fxDestination: MediaStreamAudioDestinationNode | null = null
   private fxSenders = new Map<RTCPeerConnection, RTCRtpSender>()
+  /** PCs cujo SDP já anunciou a m-line de efeitos (evita renegociar a cada som). */
+  private fxSignaled = new WeakSet<RTCPeerConnection>()
   private voiceAudioSenders = new Map<RTCPeerConnection, RTCRtpSender>()
   private sfxMicSource: MediaStreamAudioSourceNode | null = null
   private remoteFxStreamIds = new Map<string, string>()
+  private remoteFxTrackIds = new Map<string, string>()
   /** Sender de áudio ao qual o soundboard está ligado (o da track do mic). */
   private sfxSender: RTCRtpSender | null = null
   /** Track de microfone usada pelo sink atual (revalida troca de dispositivo). */
   private sfxMicTrack: MediaStreamTrack | null = null
   private relayQueues = new Map<string, { nextSeq: number; nextTime: number; pending: Map<number, { buf: AudioBuffer; ts: number }> }>()
   private relayPlaybackGains = new Map<string, GainNode>()
+  /** Efeitos viajam em chunks próprios para terem mute por pessoa. */
+  private relayFxQueues = new Map<string, { nextSeq: number; nextTime: number; pending: Map<number, { buf: AudioBuffer; ts: number }> }>()
+  private relayFxPlaybackGains = new Map<string, GainNode>()
   private relayBc: BroadcastChannel | null = null
   private iceRecoveredOff: (() => void) | null = null
   private relayWindowHandler: ((e: Event) => void) | null = null
@@ -1387,6 +1396,7 @@ export class CallManager {
     this.localIce.delete(fp)
     this.lastRemoteOffer.delete(fp)
     this.remoteFxStreamIds.delete(fp)
+    this.remoteFxTrackIds.delete(fp)
     this.iceRestarts.delete(fp)
     this.renegociacaoPendente.delete(fp)
     this.offerQueue.delete(fp)
@@ -1394,10 +1404,16 @@ export class CallManager {
     this.soloWaitSince.delete(fp)
     this.nativeVideoSeqs.delete(fp)
     this.relayQueues.delete(fp)
+    this.relayFxQueues.delete(fp)
     const relayGain = this.relayPlaybackGains.get(fp)
     if (relayGain) {
       try { relayGain.disconnect() } catch {  }
       this.relayPlaybackGains.delete(fp)
+    }
+    const relayFxGain = this.relayFxPlaybackGains.get(fp)
+    if (relayFxGain) {
+      try { relayFxGain.disconnect() } catch {  }
+      this.relayFxPlaybackGains.delete(fp)
     }
     const pc = this.pcs.get(fp)
     if (pc) {
@@ -2002,6 +2018,9 @@ export class CallManager {
             : await getLocalMedia({ audio: true })
         } catch { this.localStream = null }
       }
+      // Atendedor precisa do destino de efeitos antes de criar/responder PCs,
+      // senão a m-line de efeitos não entra na negociação inicial.
+      try { this.ensureSoundboardSink() } catch {  }
       await this.ensureMediaOnAllPCs()
       try {
         const pend = this.pendingOffers.get(fromFp)
@@ -2048,6 +2067,7 @@ export class CallManager {
     this.startQualityMonitor()
     this.ensureRelayTransport()
     this.syncRelayToState()
+    try { this.ensureSoundboardSink() } catch {  }
     await this.ensureMediaOnAllPCs()
     try {
       const alvos = [fromFp, ...this.pendingOffers.keys()].filter(
@@ -2141,6 +2161,10 @@ export class CallManager {
   private stopRelaySender() {
     try { this.relayRecorder?.stop() } catch {  }
     this.relayRecorder = null
+    try { this.relayFxRecorder?.stop() } catch {  }
+    this.relayFxRecorder = null
+    this.relayHeaderBytes = null
+    this.relayFxHeaderBytes = null
     const shared = !this.relayRecDedicated
     if (!shared) {
       try { this.relayRecStream?.getTracks().forEach(t => { try { t.stop() } catch {  } }) } catch {  }
@@ -2154,10 +2178,14 @@ export class CallManager {
       try { gain.disconnect() } catch {  }
     }
     this.relayPlaybackGains.clear()
+    for (const gain of this.relayFxPlaybackGains.values()) {
+      try { gain.disconnect() } catch {  }
+    }
+    this.relayFxPlaybackGains.clear()
     try { void this.relayAudioCtx?.close() } catch {  }
     this.relayAudioCtx = null
-    this.relayHeaderBytes = null
     this.relayQueues.clear()
+    this.relayFxQueues.clear()
     this.relayActive = false
     this.relayReason = null
     this.relayManual = false
@@ -2204,33 +2232,32 @@ export class CallManager {
   }
   private async ensureRelayRecorder(): Promise<void> {
     if (this.relayRecorder) {
-      try { if (this.relayRecorder.state === 'recording') return } catch { return }
+      try {
+        if (this.relayRecorder.state === 'recording') {
+          this.ensureRelayFxRecorder()
+          return
+        }
+      } catch { return }
     }
     const MR: any = typeof MediaRecorder !== 'undefined' ? MediaRecorder : null
     if (!MR) throw new Error('MediaRecorder indisponível')
+    // Voz e efeitos saem em recorders separados: assim o mute de efeitos de
+    // um participante não silencia a voz dele (e vice-versa).
+    try { this.ensureSoundboardSink() } catch {  }
     let stream: MediaStream | null = null
     try {
-      // No relay, o que importa é a track MIXADA (mic + efeito). Gravar o
-      // localStream cru fazia o soundboard silenciar justamente no modo
-      // compatibilidade — o efeito tocava só para quem enviou.
-      const mixed = this.sfxDestination?.stream.getAudioTracks().find(t => t.readyState === 'live') ?? null
-      const audioTracks = mixed ? [mixed] : (this.localStream?.getAudioTracks().filter(t => t.readyState === 'live') ?? [])
-      if (audioTracks.length > 0) {
-        stream = mixed ? new MediaStream([mixed]) : this.localStream
-      } else {
-        stream = await getLocalMedia({ audio: true })
-      }
+      const audioTracks = this.localStream?.getAudioTracks().filter(t => t.readyState === 'live') ?? []
+      stream = audioTracks.length > 0 ? this.localStream : await getLocalMedia({ audio: true })
     } catch { stream = null }
     if (!stream) throw new Error('sem microfone para o modo compatibilidade')
-    const streamEhMixada = !!this.sfxDestination && stream.getAudioTracks()[0] === this.sfxDestination.stream.getAudioTracks()[0]
     try {
-      if (!streamEhMixada && this.localStream && stream !== this.localStream) {
+      if (this.localStream && stream !== this.localStream) {
         const at = stream.getAudioTracks()[0]
         if (at && this.localStream.getAudioTracks().length === 0) {
           try { this.localStream.addTrack(at) } catch {  }
         }
       }
-      if (!this.localStream && !streamEhMixada) this.localStream = stream
+      if (!this.localStream) this.localStream = stream
     } catch {  }
     this.relayRecStream = stream
     this.relayRecDedicated = stream !== this.localStream
@@ -2243,7 +2270,7 @@ export class CallManager {
         if (!blob || blob.size === 0) return
         if (this.state?.muted) return
         if (!this.relayActive) return
-        void this.encodeRelayChunk(blob).then((b64) => {
+        void this.encodeRelayChunk(blob, false).then((b64) => {
           try {
             if (!b64) return
             if (!this.relayActive || !this.state) return
@@ -2256,14 +2283,7 @@ export class CallManager {
               ts: Date.now(),
               mime: mimeUsed,
             } satisfies RelayChunkPayload)
-            const callId = this.state.callId
-            const targets = new Set<string>()
-            try {
-              for (const p of this.state.participants) if (p.fp && p.fp !== this.myFp) targets.add(p.fp)
-              for (const k of this.pcs.keys()) if (k !== this.myFp) targets.add(k)
-            } catch {  }
-            if (targets.size === 0) return
-            for (const fp of targets) this.sendRelayPayload(fp, callId, payload)
+            this.sendRelayToParticipants(payload)
           } catch {  }
         }).catch(() => {})
       } catch {  }
@@ -2271,12 +2291,69 @@ export class CallManager {
     try { rec.onerror = () => {} } catch {  }
     this.relayRecorder = rec
     try { rec.start(RELAY_TIMESLICE_MS) } catch {  }
+    this.ensureRelayFxRecorder()
   }
-  private async encodeRelayChunk(blob: Blob): Promise<string | null> {
+
+  private ensureRelayFxRecorder(): void {
+    try {
+      if (!this.relayActive) return
+      if (this.relayFxRecorder) {
+        try { if (this.relayFxRecorder.state === 'recording') return } catch { return }
+      }
+      const MR: any = typeof MediaRecorder !== 'undefined' ? MediaRecorder : null
+      if (!MR) return
+      const stream = this.fxDestination?.stream ?? null
+      if (!stream || !stream.getAudioTracks().some(t => t.readyState === 'live')) return
+      const { rec, mime: mimeUsed } = buildRelayRecorder(MR, stream)
+      this.relayFxSeq = this.relayFxSeq || 0
+      this.relayFxHeaderBytes = null
+      rec.ondataavailable = (e: BlobEvent) => {
+        try {
+          const blob = e.data
+          if (!blob || blob.size === 0) return
+          if (!this.relayActive) return
+          void this.encodeRelayChunk(blob, true).then((b64) => {
+            try {
+              if (!b64 || !this.relayActive || !this.state) return
+              this.relayFxSeq += 1
+              const payload = JSON.stringify({
+                kind: 'audio-chunk',
+                track: 'fx',
+                seq: this.relayFxSeq,
+                data: b64,
+                ts: Date.now(),
+                mime: mimeUsed,
+              } satisfies RelayChunkPayload)
+              this.sendRelayToParticipants(payload)
+            } catch {  }
+          }).catch(() => {})
+        } catch {  }
+      }
+      try { rec.onerror = () => {} } catch {  }
+      this.relayFxRecorder = rec
+      rec.start(RELAY_TIMESLICE_MS)
+    } catch {  }
+  }
+
+  private sendRelayToParticipants(payload: string): void {
+    try {
+      const st = this.state
+      if (!st) return
+      const targets = new Set<string>()
+      for (const p of st.participants) if (p.fp && p.fp !== this.myFp) targets.add(p.fp)
+      for (const k of this.pcs.keys()) if (k !== this.myFp) targets.add(k)
+      if (targets.size === 0) return
+      for (const fp of targets) this.sendRelayPayload(fp, st.callId, payload)
+    } catch {  }
+  }
+  private async encodeRelayChunk(blob: Blob, fx = false): Promise<string | null> {
     try {
       const buf = new Uint8Array(await blob.arrayBuffer())
-      if (!this.relayHeaderBytes) this.relayHeaderBytes = buf
-      const header = this.relayHeaderBytes
+      const header = fx ? this.relayFxHeaderBytes : this.relayHeaderBytes
+      if (!header) {
+        if (fx) this.relayFxHeaderBytes = buf
+        else this.relayHeaderBytes = buf
+      }
       let full = buf
       if (header && header !== buf) {
         full = new Uint8Array(header.length + buf.length)
@@ -2320,7 +2397,13 @@ export class CallManager {
   private ensureSoundboardSink(): void {
     try {
       const mic = this.localStream?.getAudioTracks().find(t => t.readyState === 'live') ?? null
-      if (this.sfxDestination && this.fxDestination && this.sfxMicTrack === mic) return
+      if (this.sfxDestination && this.fxDestination && this.sfxMicTrack === mic) {
+        // O clique do som é gesto do usuário: aproveita para retomar o contexto
+        // que o WebView suspendeu, senão o destino de efeitos fica mudo.
+        try { if (this.sfxCtx?.state === 'suspended') void this.sfxCtx.resume().catch(() => {}) } catch {  }
+        if (this.relayActive) this.ensureRelayFxRecorder()
+        return
+      }
       if (this.sfxDestination) this.stopSoundboard(true)
       const AC: any = typeof AudioContext !== 'undefined' ? AudioContext : (typeof window !== 'undefined' ? (window as any).webkitAudioContext : null)
       if (!AC) return
@@ -2340,57 +2423,53 @@ export class CallManager {
       this.sfxMicTrack = mic
       this.mixSoundboardIntoPeers()
       soundboard.attach({ ctx, destination: this.sfxDestination, effectDestination: this.fxDestination })
+      if (this.relayActive) this.ensureRelayFxRecorder()
     } catch {  }
   }
 
-  private async publishEffectsIntoPeers(): Promise<void> {
+  private prepareFxSender(pc: RTCPeerConnection): RTCRtpSender | null {
     const stream = this.fxDestination?.stream ?? null
     const track = stream?.getAudioTracks()[0] ?? null
-    if (!stream || !track) return
+    if (!stream || !track) return null
+    try {
+      let sender = this.fxSenders.get(pc) ?? pc.getSenders().find(s => s.track === track) ?? null
+      if (!sender) {
+        sender = pc.addTransceiver(track, { direction: 'sendrecv', streams: [stream] }).sender
+      } else if (sender.track !== track) {
+        void sender.replaceTrack(track).catch(() => {  })
+      }
+      this.fxSenders.set(pc, sender)
+      return sender
+    } catch { return null }
+  }
+
+  private async publishEffectsIntoPeers(): Promise<void> {
+    if (this.relayActive) return
     for (const [fp, pc] of this.pcs) {
       try {
         if (pc.signalingState === 'closed' || this.relayActive) continue
-        const mic = this.localStream?.getAudioTracks().find(t => t.readyState === 'live') ?? null
-        const voice = this.voiceAudioSenders.get(pc)
-        if (voice && mic && voice.track !== mic) await voice.replaceTrack(mic)
-        let sender: RTCRtpSender | null = this.fxSenders.get(pc) ?? pc.getSenders().find(s => s.track === track) ?? null
-        let negotiate = false
-        if (!sender) {
-          sender = pc.addTransceiver(track, { direction: 'sendrecv', streams: [stream] }).sender
-          negotiate = true
-        } else if (sender.track !== track) {
-          await sender.replaceTrack(track)
+        if (!this.prepareFxSender(pc)) continue
+        if (this.fxSignaled.has(pc)) continue
+        // PC novo: a m-line entra na oferta/answer inicial. PC já negociado:
+        // precisa de uma oferta própria, e ela só pode sair em `stable`.
+        if (!pc.remoteDescription) continue
+        if (pc.signalingState !== 'stable') {
+          this.marcarRenegociacaoPendente(fp, 'new')
+          continue
         }
-        this.fxSenders.set(pc, sender)
-        if (negotiate && pc.remoteDescription && pc.signalingState === 'stable') await this.renegotiate(fp, pc)
+        if (!(await this.renegotiate(fp, pc))) this.marcarRenegociacaoPendente(fp, 'new')
       } catch {  }
     }
   }
 
   private mixSoundboardIntoPeers(): void {
-    if (!this.relayActive) {
-      void this.publishEffectsIntoPeers().catch(() => {  })
+    if (this.relayActive) {
+      // O relay manda voz e efeitos em trilhas próprias; o recorder de efeitos
+      // acompanha o fxDestination criado acima.
+      this.ensureRelayFxRecorder()
       return
     }
-    const mixed = this.sfxDestination?.stream.getAudioTracks()[0] ?? null
-    if (!mixed) return
-    for (const pc of this.pcs.values()) {
-      try {
-        if (pc.signalingState === 'closed') continue
-        const screenSender = this.screenAudioSenders.get(pc)
-        const fxSender = this.fxSenders.get(pc)
-        const sender = this.voiceAudioSenders.get(pc)
-          ?? pc.getSenders().find(s => s.track?.kind === 'audio' && s !== screenSender && s !== fxSender)
-          ?? pc.getTransceivers().find(t =>
-            (t.sender?.track?.kind ?? t.receiver?.track?.kind) === 'audio' && t.sender !== screenSender && t.sender !== fxSender)?.sender
-          ?? null
-        if (!sender) continue
-        if (sender.track !== mixed) void sender.replaceTrack(mixed).catch(() => {  })
-        this.voiceAudioSenders.set(pc, sender)
-        this.sfxSender = sender
-        if (fxSender) void fxSender.replaceTrack(null).catch(() => {  })
-      } catch {  }
-    }
+    void this.publishEffectsIntoPeers().catch(() => {  })
   }
 
   private stopSoundboard(preserveFx = false): void {
@@ -2402,6 +2481,9 @@ export class CallManager {
     this.sfxMicTrack = null
     this.sfxDestination = null
     if (preserveFx) return
+    try { this.relayFxRecorder?.stop() } catch {  }
+    this.relayFxRecorder = null
+    this.relayFxHeaderBytes = null
     try { if (this.sfxCtx && this.sfxCtx.state !== 'closed') void this.sfxCtx.close().catch(() => {}) } catch {  }
     this.sfxCtx = null
     this.fxDestination = null
@@ -2412,13 +2494,15 @@ export class CallManager {
   async playSound(meta: SoundMeta, toPeers = true): Promise<boolean> {
     if (!toPeers) return soundboard.play(meta, false)
     this.ensureSoundboardSink()
-    if (!this.relayActive) await this.publishEffectsIntoPeers()
-    return soundboard.play(meta, this.relayActive ? !!this.sfxDestination : !!this.fxDestination)
+    try { if (this.sfxCtx?.state === 'suspended') await this.sfxCtx.resume() } catch {  }
+    if (this.relayActive) this.ensureRelayFxRecorder()
+    else void this.publishEffectsIntoPeers().catch(() => {  })
+    return soundboard.play(meta, !!this.fxDestination)
   }
 
   soundboardLive(): boolean {
     if (this.state?.nativeMedia) return false
-    return this.relayActive ? !!this.sfxDestination && !this.state?.muted : !!this.fxDestination
+    return !!this.fxDestination
   }
 
   private ensureAudioCtx(): AudioContext | null {
@@ -2448,10 +2532,11 @@ export class CallManager {
         buf = await ctx.decodeAudioData(ab)
       } catch { return }
       if (!buf) return
-      let entry = this.relayQueues.get(fromFp)
+      const queues = chunk.track === 'fx' ? this.relayFxQueues : this.relayQueues
+      let entry = queues.get(fromFp)
       if (!entry) {
         entry = { nextSeq: chunk.seq, nextTime: 0, pending: new Map() }
-        this.relayQueues.set(fromFp, entry)
+        queues.set(fromFp, entry)
       }
       try {
         entry.pending.set(chunk.seq, { buf, ts: Number(chunk.ts || Date.now()) })
@@ -2462,12 +2547,14 @@ export class CallManager {
           if (entry.nextSeq < (keys[0] ?? entry.nextSeq)) entry.nextSeq = keys[0] ?? entry.nextSeq
         }
       } catch {  }
-      this.scheduleRelayPlayback(fromFp)
+      this.scheduleRelayPlayback(fromFp, chunk.track === 'fx' ? 'fx' : 'voice')
     } catch {  }
   }
-  private scheduleRelayPlayback(fp: string) {
+  private scheduleRelayPlayback(fp: string, kind: 'voice' | 'fx' = 'voice') {
     try {
-      const entry = this.relayQueues.get(fp)
+      const queue = kind === 'fx' ? this.relayFxQueues : this.relayQueues
+      const gainMap = kind === 'fx' ? this.relayFxPlaybackGains : this.relayPlaybackGains
+      const entry = queue.get(fp)
       const ctx = this.relayAudioCtx
       if (!entry || !ctx) return
       let guard = 0
@@ -2484,13 +2571,15 @@ export class CallManager {
         if (entry.nextTime < now + 0.02) entry.nextTime = now + 0.05
         const src = ctx.createBufferSource()
         src.buffer = item.buf
-        let gain = this.relayPlaybackGains.get(fp) ?? null
+        let gain = gainMap.get(fp) ?? null
         if (!gain) {
           gain = ctx.createGain()
           gain.connect(ctx.destination)
-          this.relayPlaybackGains.set(fp, gain)
+          gainMap.set(fp, gain)
         }
-        const playback = getParticipantPlaybackSettings(participantTileId(fp))
+        // Voz e efeitos têm chaves de mute independentes (`p:` e `fx:`).
+        const playbackKey = kind === 'fx' ? effectsAudioKey(fp) : participantTileId(fp)
+        const playback = getParticipantPlaybackSettings(playbackKey)
         gain.gain.value = this.state?.deafened || playback.muted ? 0 : playbackStreamGain(playback.volume)
         try { src.connect(gain) } catch {  }
         try { src.start(entry.nextTime) } catch {  }
@@ -2520,23 +2609,20 @@ export class CallManager {
             try { this.localStream = new MediaStream([track]) } catch {  }
           }
           this.ensureSoundboardSink()
-          const mixed = this.relayActive ? this.sfxDestination?.stream.getAudioTracks()[0] ?? null : null
-          if (!mixed) {
-            for (const pc of this.pcs.values()) {
-              try {
-                const screenSender = this.screenAudioSenders.get(pc)
-                const fxSender = this.fxSenders.get(pc)
-                const sender = this.voiceAudioSenders.get(pc)
-                  ?? pc.getSenders().find((s) => s.track?.kind === 'audio' && s !== screenSender && s !== fxSender)
-                  ?? null
-                if (sender) {
-                  await sender.replaceTrack(track)
-                  this.voiceAudioSenders.set(pc, sender)
-                }
-              } catch {  }
-            }
+          for (const pc of this.pcs.values()) {
+            try {
+              const screenSender = this.screenAudioSenders.get(pc)
+              const fxSender = this.fxSenders.get(pc)
+              const sender = this.voiceAudioSenders.get(pc)
+                ?? pc.getSenders().find((s) => s.track?.kind === 'audio' && s !== screenSender && s !== fxSender)
+                ?? null
+              if (sender) {
+                await sender.replaceTrack(track)
+                this.voiceAudioSenders.set(pc, sender)
+              }
+            } catch {  }
           }
-          applyMuteToAudioStreams([this.localStream, this.sfxDestination?.stream], !!this.state?.muted)
+          applyMuteToAudioStreams([this.localStream], !!this.state?.muted)
         }
       } catch (e) {
         setCallMediaPrefs({ audioInputId: antes.audioInputId })
@@ -2958,6 +3044,7 @@ export class CallManager {
       this.voiceAudioSenders.clear()
       this.fxSenders.clear()
       this.remoteFxStreamIds.clear()
+      this.remoteFxTrackIds.clear()
       this.localStream?.getTracks().forEach((t) => { try { t.stop() } catch {  } })
       this.localStream = null
       this.resetScreenRuntime()
@@ -4264,10 +4351,12 @@ export class CallManager {
 
   private serializeDescription(pc: RTCPeerConnection, desc: { type: string; sdp?: string }): string {
     const fxStreamId = this.fxDestination?.stream.id ?? ''
+    const fxTrackId = this.fxDestination?.stream.getAudioTracks()[0]?.id ?? ''
     if (this.relayActive || !fxStreamId || !this.fxSenders.has(pc) || !desc.sdp?.includes(fxStreamId)) {
       return JSON.stringify(desc)
     }
-    return JSON.stringify({ ...desc, fxStreamId })
+    this.fxSignaled.add(pc)
+    return JSON.stringify({ ...desc, fxStreamId, ...(fxTrackId ? { fxTrackId } : {}) })
   }
 
   private attachLocalStreamToPC(pc: RTCPeerConnection) {
@@ -4275,30 +4364,12 @@ export class CallManager {
       const streams: MediaStream[] = []
       if (this.localStream) streams.push(this.localStream)
       if (this.screenStream && this.screenStream !== this.localStream) streams.push(this.screenStream)
-      // Com o soundboard ativo, a track enviada é a MIXADA (mic + efeitos).
-      // Sem isto, um PC criado depois de ativar o sink mandava o microfone
-      // cru e o efeito não chegava a quem entrou depois.
-      const mixed = this.sfxDestination?.stream.getAudioTracks()[0] ?? null
       for (const s of streams) {
         for (const t of s.getTracks()) {
           try {
             if (t.kind === 'video' && s === this.localStream && this.screenStream && this.state?.sharing) continue
             if (t.kind === 'audio' && s === this.localStream) {
-              const fxSender = this.fxSenders.get(pc)
-              const screenSender = this.screenAudioSenders.get(pc)
-              let voiceSender = this.voiceAudioSenders.get(pc) ?? null
-              if (this.relayActive && mixed) {
-                voiceSender = voiceSender ?? pc.getTransceivers().find(tr =>
-                  (tr.sender?.track?.kind ?? tr.receiver?.track?.kind) === 'audio'
-                  && tr.sender !== screenSender && tr.sender !== fxSender)?.sender ?? null
-                if (voiceSender) {
-                  void voiceSender.replaceTrack(mixed).catch(() => {  })
-                } else {
-                  voiceSender = pc.addTrack(mixed, this.sfxDestination!.stream)
-                }
-                this.voiceAudioSenders.set(pc, voiceSender)
-                continue
-              }
+              const voiceSender = this.voiceAudioSenders.get(pc) ?? null
               if (voiceSender) {
                 if (voiceSender.track !== t) void voiceSender.replaceTrack(t).catch(() => {  })
                 continue
@@ -4403,7 +4474,9 @@ export class CallManager {
           track.addEventListener('mute', sync)
           track.addEventListener('unmute', sync)
         }
-        if (this.remoteFxStreamIds.get(fp) === st.id) {
+        const ehFx = this.remoteFxStreamIds.get(fp) === st.id
+          || (!!e.track && this.remoteFxTrackIds.get(fp) === e.track.id)
+        if (ehFx) {
           if (st.getVideoTracks().length > 0) return
           let participant = this.state?.participants.find(p => p.fp === fp)
           if (!participant && !callId.startsWith('voice-')) {
@@ -4696,6 +4769,7 @@ export class CallManager {
       this.voiceAudioSenders.delete(anterior)
       this.fxSenders.delete(anterior)
       this.remoteFxStreamIds.delete(fp)
+      this.remoteFxTrackIds.delete(fp)
       const participant = this.state?.participants.find(p => p.fp === fp)
       if (participant) participant.fxStream = undefined
     }
@@ -5020,8 +5094,11 @@ export class CallManager {
       }
     }
     const previousFx = this.remoteFxStreamIds.get(fromFp)
+    const previousFxTrack = this.remoteFxTrackIds.get(fromFp)
     if (offer.fxStreamId) this.remoteFxStreamIds.set(fromFp, offer.fxStreamId)
     else this.remoteFxStreamIds.delete(fromFp)
+    if (offer.fxTrackId) this.remoteFxTrackIds.set(fromFp, offer.fxTrackId)
+    else this.remoteFxTrackIds.delete(fromFp)
     try {
       await pc.setRemoteDescription(offer)
       if (this.state?.callId !== callId || this.pcs.get(fromFp) !== pc) return
@@ -5037,6 +5114,8 @@ export class CallManager {
     } catch (e) {
       if (previousFx) this.remoteFxStreamIds.set(fromFp, previousFx)
       else this.remoteFxStreamIds.delete(fromFp)
+      if (previousFxTrack) this.remoteFxTrackIds.set(fromFp, previousFxTrack)
+      else this.remoteFxTrackIds.delete(fromFp)
       console.warn(`[call] falha ao responder offer de ${fromFp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
     }
   }
@@ -5053,6 +5132,7 @@ export class CallManager {
     const ans = parseWireSdp(sdpStr, 'answer')
     if (!ans) return
     const previousFx = this.remoteFxStreamIds.get(fromFp)
+    const previousFxTrack = this.remoteFxTrackIds.get(fromFp)
     try {
       if (pc.signalingState !== 'have-local-offer') {
         if (pc.signalingState !== 'stable') this.marcarRenegociacaoPendente(fromFp)
@@ -5060,6 +5140,8 @@ export class CallManager {
       }
       if (ans.fxStreamId) this.remoteFxStreamIds.set(fromFp, ans.fxStreamId)
       else this.remoteFxStreamIds.delete(fromFp)
+      if (ans.fxTrackId) this.remoteFxTrackIds.set(fromFp, ans.fxTrackId)
+      else this.remoteFxTrackIds.delete(fromFp)
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fromFp) !== pc) return
       if (!callId.startsWith('voice-') || this.state.participants.some(p => p.fp === fromFp)) {
@@ -5071,6 +5153,8 @@ export class CallManager {
     } catch (e) {
       if (previousFx) this.remoteFxStreamIds.set(fromFp, previousFx)
       else this.remoteFxStreamIds.delete(fromFp)
+      if (previousFxTrack) this.remoteFxTrackIds.set(fromFp, previousFxTrack)
+      else this.remoteFxTrackIds.delete(fromFp)
       console.warn(`[call] falha ao aplicar answer de ${fromFp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
       this.marcarRenegociacaoPendente(fromFp, 'resend')
     }
@@ -5087,9 +5171,12 @@ export class CallManager {
     const ans = parseWireSdp(pend.sdp, 'answer')
     if (!ans) return
     const previousFx = this.remoteFxStreamIds.get(fp)
+    const previousFxTrack = this.remoteFxTrackIds.get(fp)
     try {
       if (ans.fxStreamId) this.remoteFxStreamIds.set(fp, ans.fxStreamId)
       else this.remoteFxStreamIds.delete(fp)
+      if (ans.fxTrackId) this.remoteFxTrackIds.set(fp, ans.fxTrackId)
+      else this.remoteFxTrackIds.delete(fp)
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fp) !== pc) return
       if (!callId.startsWith('voice-') || this.state.participants.some(p => p.fp === fp)) {
@@ -5100,6 +5187,8 @@ export class CallManager {
     } catch (e) {
       if (previousFx) this.remoteFxStreamIds.set(fp, previousFx)
       else this.remoteFxStreamIds.delete(fp)
+      if (previousFxTrack) this.remoteFxTrackIds.set(fp, previousFxTrack)
+      else this.remoteFxTrackIds.delete(fp)
       console.warn(`[call] falha ao aplicar answer retida de ${fp.slice(0, 8)}: ${(e as Error)?.message ?? e}`)
       this.marcarRenegociacaoPendente(fp, 'resend')
     }
@@ -5324,6 +5413,7 @@ export class CallManager {
     this.startConnectWatchdog()
     this.startQualityMonitor()
     this.ensureRelayTransport()
+    try { this.ensureSoundboardSink() } catch {  }
     for (const fp of new Set([...alvos, ...fps.filter((f) => f && f !== me.fingerprint)])) {
       await this.createPC(fp, callId, me.fingerprint > fp).catch(() => {  })
     }
@@ -5397,6 +5487,7 @@ export class CallManager {
     this.voiceAudioSenders.clear()
     this.fxSenders.clear()
     this.remoteFxStreamIds.clear()
+    this.remoteFxTrackIds.clear()
     this.localStream?.getTracks().forEach(t => { try { t.stop() } catch {  } })
     this.resetScreenRuntime()
     this.localStream = null

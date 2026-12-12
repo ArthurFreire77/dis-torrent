@@ -8,6 +8,8 @@ export const RELAY_WINDOW_EVENT = 'distorrent:call-relay'
 
 export interface RelayChunkPayload {
   kind: 'audio-chunk'
+  /** Ausente = voz; `fx` = trilha de efeitos com mute próprio. */
+  track?: 'fx'
   seq: number
   data: string
   ts: number
@@ -16,6 +18,7 @@ export interface RelayChunkPayload {
 
 export function isRelayChunkPayload(v: any): v is RelayChunkPayload {
   return !!v && typeof v === 'object' && (v as any).kind === 'audio-chunk'
+    && ((v as any).track === undefined || (v as any).track === 'fx')
     && typeof (v as any).seq === 'number' && typeof (v as any).data === 'string'
 }
 

@@ -13,13 +13,13 @@ import {
   type CallTileParticipantInput,
 } from '../src/services/callTiles.ts'
 
-function fakeStream(opts: { video?: boolean; live?: boolean } = {}): MediaStream {
-  const { video = true, live = true } = opts
+function fakeStream(opts: { video?: boolean; live?: boolean; audioMuted?: boolean } = {}): MediaStream {
+  const { video = true, live = true, audioMuted = false } = opts
   const tracks = video ? [{ kind: 'video', readyState: live ? 'live' : 'ended' }] : []
   return {
     id: `stream-${Math.random().toString(36).slice(2)}`,
     getVideoTracks: () => tracks,
-    getAudioTracks: () => [{ kind: 'audio', readyState: 'live' }],
+    getAudioTracks: () => [{ kind: 'audio', readyState: 'live', muted: audioMuted }],
     getTracks: () => tracks,
   } as unknown as MediaStream
 }
@@ -62,6 +62,19 @@ test('voz, efeitos e tela têm chaves independentes sem tile visual extra', () =
   assert.equal(screenTile.audioKey, `s:${PEER}`)
 })
 
+test('trilha de efeitos aparece mesmo antes do primeiro som (track muted)', () => {
+  // O receptor fica `muted` até os dados chegarem; se o botão dependesse
+  // disso, o mute de efeitos só apareceria depois de já ter tocado algo.
+  const effects = fakeStream({ video: false, audioMuted: true })
+  const tiles = buildCallTiles({
+    myFp: ME,
+    participants: [{ fp: PEER, nickname: 'Fepo', fxStream: effects }],
+  })
+  const person = tiles.find((t) => t.fp === PEER)!
+  assert.equal(person.hasEffectsAudio, true)
+  assert.equal(person.effectsAudioStream, effects)
+})
+
 test('legado sem fxStream mantém apenas o controle combinado', () => {
   const tiles = buildCallTiles({
     myFp: ME,
@@ -69,6 +82,20 @@ test('legado sem fxStream mantém apenas o controle combinado', () => {
   })
   assert.equal(tiles[0].hasEffectsAudio, false)
   assert.equal(tiles[0].effectsAudioStream, undefined)
+})
+
+test('relay sem fxStream ainda oferece o mute de efeitos por pessoa', () => {
+  // No relay os efeitos viajam em chunks e não existe track no DOM; sem isso
+  // o controle sumia justamente no modo compatibilidade.
+  const tiles = buildCallTiles({
+    myFp: ME,
+    relayActive: true,
+    participants: [{ fp: PEER, nickname: 'Fepo' }],
+  })
+  const person = tiles.find((t) => t.fp === PEER)!
+  assert.equal(person.hasEffectsAudio, true)
+  assert.equal(person.effectsAudioStream, undefined)
+  assert.equal(person.effectsAudioKey, `fx:${PEER}`)
 })
 
 test('camera desligada não tira o audio do peer', () => {

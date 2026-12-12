@@ -115,3 +115,32 @@ test('relay conecta quando um chunk remoto válido é decodificado e agendado', 
   assert.equal(started, 1)
   assert.equal(manager.state.phase, 'connected')
 })
+
+test('chunk de efeitos usa a fila fx e não se mistura com a voz', async (t) => {
+  const manager = relayHarness()
+  let started = 0
+  manager.relayAudioCtx = {
+    currentTime: 1,
+    destination: {},
+    decodeAudioData: async () => ({ duration: 0.5 }),
+    createGain: () => ({ gain: { value: 1 }, connect() {}, disconnect() {} }),
+    createBufferSource: () => ({
+      connect() {},
+      start() { started += 1 },
+    }),
+  }
+  t.after(() => manager.stopRelayFull())
+
+  await manager.playRelayChunk('peer', {
+    kind: 'audio-chunk',
+    track: 'fx',
+    seq: 1,
+    data: btoa('palmas remotas'),
+    ts: Date.now(),
+    mime: 'audio/webm;codecs=opus',
+  })
+
+  assert.equal(started, 1)
+  assert.equal(manager.relayFxQueues.has('peer'), true, 'efeitos têm fila própria')
+  assert.equal(manager.relayQueues.has('peer'), false, 'efeito não vira voz')
+})

@@ -12,17 +12,26 @@ const mobile = readFileSync(new URL('../src/mobile/MobileShell.tsx', import.meta
 const rust = readFileSync(new URL('../src-tauri/src/commands_sound.rs', import.meta.url), 'utf8')
 
 describe('soundboard: mixagem na chamada', () => {
-  test('WebRTC tem trilha própria e relay mantém a mixada', () => {
+  test('WebRTC manda efeitos numa trilha própria e o relay grava voz/efeitos separados', () => {
     assert.match(callManager, /ensureSoundboardSink\(\)/, 'cria o nó de mixagem')
     assert.match(callManager, /createMediaStreamDestination\(\)/, 'usa Web Audio')
-    assert.match(callManager, /replaceTrack\(mixed\)/, 'relay troca para a mixada')
     assert.match(callManager, /addTransceiver\(track, \{ direction: 'sendrecv', streams: \[stream\] \}\)/, 'WebRTC cria a m-line de efeitos')
+    const fxRecorder = callManager.slice(callManager.indexOf('private ensureRelayFxRecorder'))
+    assert.match(fxRecorder.slice(0, 1400), /const stream = this\.fxDestination\?\.stream/, 'relay grava só os efeitos')
+    assert.match(fxRecorder.slice(0, 1400), /track: 'fx'/, 'chunk de efeitos é identificado no relay')
+    assert.doesNotMatch(
+      fxRecorder.slice(0, 1400),
+      /state\?\.muted/,
+      'mute do microfone não pode silenciar os efeitos que eu envio',
+    )
     assert.match(callManager, /playSound\(/, 'o painel chama playSound')
   })
 
-  test('mute também desliga a track mixada que sai pelos peers', () => {
-    assert.match(callManager, /applyMuteToAudioStreams\(\[[\s\S]*?this\.sfxDestination\?\.stream[\s\S]*?\], muted\)/)
+  test('mute também desliga o retorno local, mas não a trilha de efeitos enviada', () => {
     assert.match(callManager, /applyMuteToAudioStreams\(\[this\.sfxDestination\.stream\], !!this\.state\?\.muted\)/)
+    const mute = callManager.slice(callManager.indexOf('toggleMute()'), callManager.indexOf('toggleDeafen()'))
+    assert.match(mute, /this\.sfxDestination\?\.stream/)
+    assert.doesNotMatch(mute, /\bfxDestination/, 'efeitos que já saíram não podem ser cortados pelo mute do mic')
   })
 
   test('mute do microfone não desliga a trilha independente de efeitos', () => {
@@ -31,16 +40,19 @@ describe('soundboard: mixagem na chamada', () => {
     assert.match(callManager, /stopSoundboard\(true\)/, 'troca de mic preserva a stream de efeitos')
   })
 
-  test('ofertas e answers anunciam fxStreamId quando a m-line existe', () => {
-    assert.match(callManager, /serializeDescription\(pc, desc/)
-    assert.match(callManager, /fxStreamId \}\)/)
+  test('ofertas e answers anunciam fxStreamId/fxTrackId quando a m-line existe', () => {
+    const serialize = callManager.slice(callManager.indexOf('private serializeDescription'))
+    assert.match(serialize.slice(0, 900), /fxStreamId/)
+    assert.match(serialize.slice(0, 900), /fxTrackId/)
+    assert.match(serialize.slice(0, 900), /this\.fxSignaled\.add\(pc\)/, 'marca que a m-line já foi sinalizada')
     assert.match(callManager, /remoteFxStreamIds\.get\(fp\) === st\.id/)
+    assert.match(callManager, /remoteFxTrackIds\.get\(fp\) === e\.track\.id/, 'fallback por track id')
   })
 
-  test('não troca a track de áudio da TELA pela mixada', () => {
+  test('não troca a track de áudio da TELA pela de efeitos', () => {
     assert.match(
       callManager,
-      /s\.track\?\.kind === 'audio' && s !== screenSender/,
+      /s\.track\?\.kind === 'audio' && s !== screenSender && s !== fxSender/,
       'o sender da tela não pode ser sequestrado pelo soundboard',
     )
   })
@@ -53,7 +65,7 @@ describe('soundboard: mixagem na chamada', () => {
   test('sink é revalidado quando o microfone morre ou é trocado', () => {
     assert.match(
       callManager,
-      /this\.sfxDestination && this\.fxDestination && this\.sfxMicTrack === mic\) return/,
+      /this\.sfxDestination && this\.fxDestination && this\.sfxMicTrack === mic\) \{/,
       'sem revalidar, o efeito tocava num grafo que ninguém enviava',
     )
     assert.match(callManager, /this\.sfxMicTrack = mic/, 'guarda a track usada pelo sink')
@@ -64,30 +76,45 @@ describe('soundboard: mixagem na chamada', () => {
     assert.match(panel, /microfone fechado/, 'avisa que tocou só para você')
   })
 
-  test('PC criado DEPOIS do sink também manda a track mixada', () => {
-    // Bug real: quem entrou depois de ativar o efeito recebia o mic cru.
-    const attach = callManager.slice(callManager.indexOf('private attachLocalStreamToPC'))
-    assert.match(
-      attach.slice(0, 2200),
-      /const mixed = this\.sfxDestination\?\.stream\.getAudioTracks\(\)\[0\]/,
-      'attachLocalStreamToPC precisa conhecer a track mixada',
+  test('quem atende ou entra na sala prepara o sink antes de criar os PCs', () => {
+    const accept = callManager.slice(
+      callManager.indexOf('private async acceptInboundInner'),
+      callManager.indexOf('private syncRelayToState'),
     )
-    assert.match(
-      attach.slice(0, 2200),
-      /pc\.addTrack\(mixed/,
-      'sem sender recvonly, a mixada entra como track nova',
+    assert.ok(
+      accept.indexOf('ensureSoundboardSink()') > 0
+        && accept.indexOf('ensureSoundboardSink()') < accept.indexOf('ensureMediaOnAllPCs()'),
+      'o destino de efeitos precisa existir antes da negociação inicial',
     )
-    assert.match(attach.slice(0, 3600), /mixSoundboardIntoPeers\(\)/, 'reforça em todos os PCs')
+    const room = callManager.slice(callManager.indexOf('async enterRoom'), callManager.indexOf('private cleanup'))
+    assert.ok(
+      room.indexOf('ensureSoundboardSink()') > 0
+        && room.indexOf('ensureSoundboardSink()') < room.indexOf('this.createPC('),
+      'quem entra depois também anuncia a m-line de efeitos',
+    )
   })
 
-  test('sender de áudio SEM track também recebe a mixada', () => {
-    // ensureMlines cria transceiver recvonly: o sender existe sem track.
-    const mix = callManager.slice(callManager.indexOf('private mixSoundboardIntoPeers'))
-    assert.match(
-      mix.slice(0, 1400),
-      /getTransceivers\(\)\.find/,
-      'procurar só por s.track?.kind === audio deixava o recvonly de fora',
+  test('PC criado depois do sink ganha a m-line de efeitos, não a track mixada na voz', () => {
+    const attach = callManager.slice(callManager.indexOf('private attachLocalStreamToPC'))
+    assert.doesNotMatch(
+      attach.slice(0, 2200),
+      /addTrack\(mixed/,
+      'a voz não pode sair mixada com efeitos',
     )
+    assert.match(attach.slice(0, 3600), /mixSoundboardIntoPeers\(\)/, 'reforça em todos os PCs')
+    const mix = callManager.slice(callManager.indexOf('private mixSoundboardIntoPeers'))
+    assert.match(mix.slice(0, 900), /publishEffectsIntoPeers\(\)/, 'WebRTC publica a trilha própria')
+    const prepare = callManager.slice(callManager.indexOf('private prepareFxSender'))
+    assert.match(prepare.slice(0, 900), /pc\.addTransceiver\(track, \{ direction: 'sendrecv', streams: \[stream\] \}\)/)
+    assert.match(prepare.slice(0, 900), /this\.fxSenders\.set\(pc, sender\)/)
+  })
+
+  test('renegocia quando a m-line de efeitos ainda não foi sinalizada', () => {
+    const publish = callManager.slice(callManager.indexOf('private async publishEffectsIntoPeers'))
+    assert.match(publish.slice(0, 1200), /this\.fxSignaled\.has\(pc\)/, 'não duplica renegociação')
+    assert.match(publish.slice(0, 1200), /pc\.signalingState !== 'stable'/, 'respeita o estado do PC')
+    assert.match(publish.slice(0, 1200), /marcarRenegociacaoPendente\(fp, 'new'\)/)
+    assert.match(publish.slice(0, 1200), /await this\.renegotiate\(fp, pc\)/)
   })
 
   test('o sink existe mesmo sem microfone', () => {

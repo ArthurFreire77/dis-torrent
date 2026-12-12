@@ -28,6 +28,8 @@ export interface BuildCallTilesInput {
   participants?: CallTileParticipantInput[] | null
   myFp?: string | null
   local?: CallTileLocalInput | null
+  /** No relay não há track de efeitos no DOM; o mute por pessoa ainda vale. */
+  relayActive?: boolean
 }
 
 export interface CallTile {
@@ -99,6 +101,17 @@ export function streamHasLiveAudio(stream: MediaStream | null | undefined): bool
   }
 }
 
+/** Trilha de efeitos: existe desde o `ontrack`, mesmo antes do primeiro som
+ *  (o receptor fica `muted` até os dados chegarem). */
+export function streamHasEffectsTrack(stream: MediaStream | null | undefined): boolean {
+  try {
+    if (!stream || typeof stream.getAudioTracks !== 'function') return false
+    return stream.getAudioTracks().some((t) => t.readyState === 'live')
+  } catch {
+    return false
+  }
+}
+
 function pickBoolean(...values: Array<boolean | undefined>): boolean {
   for (const v of values) {
     if (typeof v === 'boolean') return v
@@ -116,6 +129,7 @@ function pickString(...values: Array<string | null | undefined>): string | undef
 export function buildCallTiles(input: BuildCallTilesInput): CallTile[] {
   const myFp = typeof input.myFp === 'string' && input.myFp ? input.myFp : null
   const local = input.local ?? null
+  const relayActive = input.relayActive === true
   const participants = Array.isArray(input.participants) ? input.participants : []
 
   const byFp = new Map<string, CallTileParticipantInput>()
@@ -210,9 +224,9 @@ export function buildCallTiles(input: BuildCallTilesInput): CallTile[] {
       stream: participantStream ?? undefined,
       audioStream: personAudioStream ?? undefined,
       audioKey: participantTileId(p.fp),
-      effectsAudioStream: !isLocal && streamHasLiveAudio(p.fxStream) ? p.fxStream ?? undefined : undefined,
+      effectsAudioStream: !isLocal && streamHasEffectsTrack(p.fxStream) ? p.fxStream ?? undefined : undefined,
       effectsAudioKey: effectsAudioKey(p.fp),
-      hasEffectsAudio: !isLocal && streamHasLiveAudio(p.fxStream),
+      hasEffectsAudio: !isLocal && (relayActive || streamHasEffectsTrack(p.fxStream)),
       videoUrl: participantVideoUrl,
       isLocal,
       sharing,

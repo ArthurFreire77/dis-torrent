@@ -605,6 +605,7 @@ export default function MobileShell() {
   const callTilesMobile = useMemo(() => buildCallTiles({
     participants: (activeCall?.participants ?? []) as any[],
     myFp: identity?.fingerprint ?? null,
+    relayActive: !!(activeCall as any)?.relayActive,
     local: activeCall ? {
       stream: (activeCall as any).localStream ?? null,
       screenStream: (activeCall as any).localScreenStream ?? null,
@@ -621,6 +622,7 @@ export default function MobileShell() {
     (activeCall as any)?.localStream,
     (activeCall as any)?.localScreenStream,
     (activeCall as any)?.nativeMedia,
+    (activeCall as any)?.relayActive,
     identity?.fingerprint,
   ])
 
