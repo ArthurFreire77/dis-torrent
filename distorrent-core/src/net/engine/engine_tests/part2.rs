@@ -1695,3 +1695,42 @@ async fn peer_exchange_sem_vinculo_nao_injeta_endereco() {
         "contato social pode trocar peers"
     );
 }
+
+#[tokio::test]
+async fn flood_de_file_announce_e_barrado_antes_de_gravar() {
+    let (e, _dir) = mk_engine("FloodArquivos");
+    let mut cfg = e.netlimiter.limits();
+    cfg.file_announce_per_peer_10s = 10;
+    cfg.file_announce_burst = 2;
+    cfg.file_announce_global_10s = 100;
+    cfg.file_announce_global_burst = 100;
+    e.netlimiter.reconfigure(cfg);
+
+    for i in 0..3 {
+        let r = frames::handle_frame(
+            &e,
+            "peer-flood",
+            "pk-flood",
+            "Flood",
+            SecureFrame::FileAnnounce {
+                file_id: format!("f{i}"),
+                name: "a.bin".into(),
+                size: 10,
+                chunks: 1,
+                hash: "h".into(),
+                chunk_hashes: None,
+            },
+        )
+        .await;
+        if i < 2 {
+            assert!(r.is_ok(), "anúncio dentro do burst deve ser aceito");
+        } else {
+            assert!(r.is_err(), "anúncio acima do burst deve ser recusado");
+        }
+    }
+    assert_eq!(
+        e.store.count_files_owned_by("peer-flood").unwrap(),
+        2,
+        "o descartado não pode chegar ao banco"
+    );
+}

@@ -31,6 +31,12 @@ pub struct Limits {
     pub dial_conc: usize,
     pub chunk_req_per_peer_10s: u32,
     pub chunk_req_burst: u32,
+    /// Anúncios de arquivo por peer. O catálogo é dado de rede, mas o receptor
+    /// guarda linhas: sem teto, um script enche o banco com file_ids únicos.
+    pub file_announce_per_peer_10s: u32,
+    pub file_announce_burst: u32,
+    pub file_announce_global_10s: u32,
+    pub file_announce_global_burst: u32,
     pub call_sig_per_peer_10s: u32,
     pub call_sig_burst: u32,
     pub friend_req_per_peer_10s: u32,
@@ -84,6 +90,12 @@ impl Default for Limits {
             dial_conc: 64,
             chunk_req_per_peer_10s: 2000,
             chunk_req_burst: 1000,
+            // 120/s por peer cobre bibliotecas de milhares de arquivos; o teto
+            // de linhas por dono (Store) é quem impede o bloat persistente.
+            file_announce_per_peer_10s: 1200,
+            file_announce_burst: 600,
+            file_announce_global_10s: 6000,
+            file_announce_global_burst: 3000,
             call_sig_per_peer_10s: 240,
             call_sig_burst: 160,
             friend_req_per_peer_10s: 20,
@@ -168,6 +180,22 @@ impl Limits {
                 d.chunk_req_per_peer_10s,
             ),
             chunk_req_burst: env_num("DISTORRENT_LIMIT_CHUNK_REQ_BURST", d.chunk_req_burst),
+            file_announce_per_peer_10s: env_num(
+                "DISTORRENT_LIMIT_FILE_ANNOUNCE_10S",
+                d.file_announce_per_peer_10s,
+            ),
+            file_announce_burst: env_num(
+                "DISTORRENT_LIMIT_FILE_ANNOUNCE_BURST",
+                d.file_announce_burst,
+            ),
+            file_announce_global_10s: env_num(
+                "DISTORRENT_LIMIT_FILE_ANNOUNCE_GLOBAL_10S",
+                d.file_announce_global_10s,
+            ),
+            file_announce_global_burst: env_num(
+                "DISTORRENT_LIMIT_FILE_ANNOUNCE_GLOBAL_BURST",
+                d.file_announce_global_burst,
+            ),
             call_sig_per_peer_10s: env_num(
                 "DISTORRENT_LIMIT_CALL_SIG_10S",
                 d.call_sig_per_peer_10s,
@@ -368,6 +396,7 @@ pub struct RejectedCounters {
     pub frames_throttled: u64,
     pub sessions_killed: u64,
     pub chunk_req: u64,
+    pub file_announce: u64,
     pub call_sig: u64,
     pub friend_req: u64,
     pub join_attempt: u64,
@@ -401,6 +430,8 @@ pub struct NetLimiter {
     bytes_kill_ip: Mutex<KeyedBuckets>,
     frames_global: Mutex<GlobalBucket>,
     chunk_req: Mutex<KeyedBuckets>,
+    file_announce: Mutex<KeyedBuckets>,
+    file_announce_global: Mutex<GlobalBucket>,
     call_sig: Mutex<KeyedBuckets>,
     friend_req: Mutex<KeyedBuckets>,
     join_attempt: Mutex<KeyedBuckets>,
@@ -461,6 +492,14 @@ impl NetLimiter {
             chunk_req: Mutex::new(KeyedBuckets::new(
                 l.chunk_req_per_peer_10s as u64,
                 l.chunk_req_burst as u64,
+            )),
+            file_announce: Mutex::new(KeyedBuckets::new(
+                l.file_announce_per_peer_10s as u64,
+                l.file_announce_burst as u64,
+            )),
+            file_announce_global: Mutex::new(GlobalBucket::new(
+                l.file_announce_global_10s as u64,
+                l.file_announce_global_burst as u64,
             )),
             call_sig: Mutex::new(KeyedBuckets::new(
                 l.call_sig_per_peer_10s as u64,
@@ -554,6 +593,20 @@ impl NetLimiter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .reconfig(l.chunk_req_per_peer_10s as u64, l.chunk_req_burst as u64);
+        self.file_announce
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reconfig(
+                l.file_announce_per_peer_10s as u64,
+                l.file_announce_burst as u64,
+            );
+        self.file_announce_global
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reconfig(
+                l.file_announce_global_10s as u64,
+                l.file_announce_global_burst as u64,
+            );
         self.call_sig
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -737,6 +790,31 @@ impl NetLimiter {
         }
     }
 
+    /// Anúncios de arquivo: orçamento por peer e teto global. O global existe
+    /// porque várias identidades novas contornam o limite individual.
+    pub fn allow_file_announce(&self, peer_fp: &str) -> Decision {
+        let peer_ok = self
+            .file_announce
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .check_at(peer_fp, 1.0, Instant::now());
+        if !peer_ok {
+            self.bump(|r| r.file_announce += 1);
+            return Decision::Blocked;
+        }
+        let global_ok = self
+            .file_announce_global
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .check_at(1.0, Instant::now());
+        if global_ok {
+            Decision::Allowed
+        } else {
+            self.bump(|r| r.file_announce += 1);
+            Decision::Blocked
+        }
+    }
+
     pub fn allow_call_signal(&self, peer_fp: &str) -> Decision {
         let ok = self
             .call_sig
@@ -881,6 +959,10 @@ impl NetLimiter {
             .unwrap_or_else(|e| e.into_inner())
             .forget(peer_fp);
         self.chunk_req
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .forget(peer_fp);
+        self.file_announce
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .forget(peer_fp);

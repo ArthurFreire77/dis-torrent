@@ -388,3 +388,113 @@ fn peers_upsert() {
         p.pubkey_hex
     );
 }
+
+#[test]
+fn anuncio_renova_so_para_o_mesmo_dono() {
+    let store = Store::open_in_memory().unwrap();
+    let me = "local";
+    assert!(store
+        .announce_file("f1", "a.bin", 10, 1, "h1", "alice", me)
+        .unwrap());
+    store
+        .locked()
+        .execute(
+            "UPDATE files SET created_at=1, seeded_at=7 WHERE file_id='f1'",
+            [],
+        )
+        .unwrap();
+
+    assert!(store
+        .announce_file("f1", "renomeado.bin", 99, 2, "h2", "alice", me)
+        .unwrap());
+    let (name, size, _chunks, _hash, owner) = store.get_file("f1").unwrap().unwrap();
+    assert_eq!(owner, "alice");
+    assert_eq!(name, "a.bin", "mesmo dono não troca metadados do anúncio");
+    assert_eq!(size, 10);
+    let (created, seeded): (i64, i64) = store
+        .locked()
+        .query_row(
+            "SELECT created_at, seeded_at FROM files WHERE file_id='f1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(created > 1, "mesmo dono renova created_at");
+    assert_eq!(seeded, 7, "anúncio não mexe em seeded_at");
+
+    assert!(
+        !store
+            .announce_file("f1", "evil.bin", 1, 1, "hx", "mallory", me)
+            .unwrap(),
+        "outro dono não assume o file_id"
+    );
+    let (name, _size, _chunks, _hash, owner) = store.get_file("f1").unwrap().unwrap();
+    assert_eq!(owner, "alice");
+    assert_eq!(name, "a.bin");
+}
+
+#[test]
+fn storage_guard_poda_remotos_e_preserva_proprio() {
+    let store = Store::open_in_memory().unwrap();
+    let me = "me";
+    store
+        .announce_file("own", "own.bin", 1, 1, "h", me, me)
+        .unwrap();
+    for (id, owner, ts) in [
+        ("a1", "alice", 1000),
+        ("a2", "alice", 1020),
+        ("a3", "alice", 1030),
+        ("b1", "bob", 1040),
+        ("b2", "bob", 1050),
+        ("b3", "bob", 1060),
+        ("stale", "carol", 1),
+    ] {
+        store.announce_file(id, id, 1, 1, "h", owner, me).unwrap();
+        store
+            .locked()
+            .execute(
+                "UPDATE files SET created_at=?2 WHERE file_id=?1",
+                params![id, ts],
+            )
+            .unwrap();
+    }
+    store.kv_set("file:chunk_hashes:a1", "[]").unwrap();
+    store.kv_set("file:chunk_hashes:orfao", "[]").unwrap();
+
+    let removed = store.prune_remote_files(me, 2, 3, 100).unwrap();
+    assert!(removed >= 4, "stale, excedente por dono e global saem");
+    assert!(
+        store.get_file("own").unwrap().is_some(),
+        "arquivo do próprio usuário nunca é podado"
+    );
+    assert!(store.get_file("stale").unwrap().is_none());
+    assert_eq!(store.count_files_owned_by("alice").unwrap(), 1);
+    assert_eq!(store.count_files_owned_by("bob").unwrap(), 2);
+    assert_eq!(
+        store.count_files_owned_by("alice").unwrap() + store.count_files_owned_by("bob").unwrap(),
+        3,
+        "teto global vale mesmo com vários donos"
+    );
+    assert!(store.kv_get("file:chunk_hashes:a1").is_none());
+    assert!(store.kv_get("file:chunk_hashes:orfao").is_none());
+}
+
+#[test]
+fn flood_de_anuncios_nao_passa_do_teto_por_dono() {
+    let store = Store::open_in_memory().unwrap();
+    let me = "me";
+    store
+        .announce_file("own", "own.bin", 1, 1, "h", me, me)
+        .unwrap();
+    let cap = Store::MAX_REMOTE_FILES_PER_PEER;
+    for i in 0..(cap + 25) {
+        assert!(store
+            .announce_file(&format!("f{i}"), "x.bin", 1, 1, "h", "atacante", me)
+            .unwrap());
+    }
+    assert_eq!(store.count_files_owned_by("atacante").unwrap(), cap);
+    assert!(
+        store.get_file("own").unwrap().is_some(),
+        "flood remoto não apaga arquivo próprio"
+    );
+}

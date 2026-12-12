@@ -104,6 +104,9 @@ impl Store {
         Ok(())
     }
 
+    /// Anúncio de arquivo (local ou recebido). O `created_at` só é renovado
+    /// quando o `file_id` pertence ao mesmo dono; outro peer não sequestra a
+    /// linha nem o nome. Devolve `true` se o anúncio é do dono e foi aceito.
     pub fn announce_file(
         &self,
         file_id: &str,
@@ -112,12 +115,89 @@ impl Store {
         chunks: i64,
         hash: &str,
         owner_fp: &str,
-    ) -> Result<()> {
-        self.locked().execute(
-            "INSERT OR IGNORE INTO files(file_id,name,size,chunks,hash,owner_fp,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![file_id, name, size, chunks, hash, owner_fp, crate::identity::now_ms()],
+        local_fp: &str,
+    ) -> Result<bool> {
+        let changed = self.locked().execute(
+            "INSERT INTO files(file_id,name,size,chunks,hash,owner_fp,created_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(file_id) DO UPDATE SET created_at=excluded.created_at
+             WHERE files.owner_fp=excluded.owner_fp",
+            params![
+                file_id,
+                name,
+                size,
+                chunks,
+                hash,
+                owner_fp,
+                crate::identity::now_ms()
+            ],
         )?;
-        Ok(())
+        if changed > 0 && owner_fp != local_fp {
+            let _ = self.prune_owner_files(owner_fp, local_fp);
+        }
+        Ok(changed > 0)
+    }
+
+    /// Mantém no máximo `MAX_REMOTE_FILES_PER_PEER` linhas por dono remoto,
+    /// derrubando as mais antigas. Arquivos do próprio usuário nunca entram.
+    pub fn prune_owner_files(&self, owner_fp: &str, local_fp: &str) -> Result<usize> {
+        if owner_fp == local_fp {
+            return Ok(0);
+        }
+        let removed = self.locked().execute(
+            "DELETE FROM files WHERE owner_fp=?1 AND file_id IN (
+               SELECT file_id FROM files WHERE owner_fp=?1
+               ORDER BY created_at DESC LIMIT -1 OFFSET ?2
+             )",
+            params![owner_fp, Self::MAX_REMOTE_FILES_PER_PEER],
+        )?;
+        Ok(removed)
+    }
+
+    /// Poda periódica do catálogo remoto: expira anúncios sem renovação,
+    /// aplica teto por dono e teto global, e limpa chunk-hashes órfãos.
+    /// Nunca toca nas linhas de `local_fp`.
+    pub fn prune_remote_files(
+        &self,
+        local_fp: &str,
+        per_owner_cap: i64,
+        global_cap: i64,
+        stale_before_ms: i64,
+    ) -> Result<usize> {
+        let mut conn = self.locked();
+        let tx = conn.transaction()?;
+        let mut removed = tx.execute(
+            "DELETE FROM files WHERE owner_fp<>?1 AND created_at<?2",
+            params![local_fp, stale_before_ms],
+        )?;
+        removed += tx.execute(
+            "DELETE FROM files WHERE owner_fp<>?1 AND file_id IN (
+               SELECT file_id FROM (
+                 SELECT file_id,
+                        ROW_NUMBER() OVER (
+                          PARTITION BY owner_fp ORDER BY created_at DESC
+                        ) AS rn
+                 FROM files WHERE owner_fp<>?1
+               ) WHERE rn > ?2
+             )",
+            params![local_fp, per_owner_cap.max(1)],
+        )?;
+        removed += tx.execute(
+            "DELETE FROM files WHERE owner_fp<>?1 AND file_id IN (
+               SELECT file_id FROM files WHERE owner_fp<>?1
+               ORDER BY created_at DESC LIMIT -1 OFFSET ?2
+             )",
+            params![local_fp, global_cap.max(1)],
+        )?;
+        // O Rust não lê mais esses hashes; restam apenas resíduos de versões
+        // antigas para file_ids que já saíram do catálogo.
+        tx.execute(
+            "DELETE FROM kv WHERE key GLOB 'file:chunk_hashes:*'
+             AND substr(key,19) NOT IN (SELECT file_id FROM files)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(removed)
     }
 
     #[allow(clippy::type_complexity)]
@@ -157,11 +237,21 @@ impl Store {
         Ok(rows)
     }
 
-    pub fn touch_file_seeded(&self, file_id: &str, at_ms: i64) -> Result<()> {
+    pub fn touch_file_seeded(&self, file_id: &str, owner_fp: &str, at_ms: i64) -> Result<()> {
         self.locked().execute(
-            "UPDATE files SET seeded_at=?2 WHERE file_id=?1",
-            params![file_id, at_ms],
+            "UPDATE files SET seeded_at=?3 WHERE file_id=?1 AND owner_fp=?2",
+            params![file_id, owner_fp, at_ms],
         )?;
         Ok(())
+    }
+
+    pub fn count_files_owned_by(&self, owner_fp: &str) -> Result<i64> {
+        self.locked()
+            .query_row(
+                "SELECT COUNT(*) FROM files WHERE owner_fp=?1",
+                params![owner_fp],
+                |r| r.get(0),
+            )
+            .map_err(Into::into)
     }
 }

@@ -19,6 +19,8 @@ fn limiter() -> NetLimiter {
         bytes_kill_ip: Mutex::new(KeyedBuckets::new(640 * 1024 * 1024, 640 * 1024 * 1024)),
         frames_global: Mutex::new(GlobalBucket::new(6000, 4000)),
         chunk_req: Mutex::new(KeyedBuckets::new(200, 120)),
+        file_announce: Mutex::new(KeyedBuckets::new(1200, 600)),
+        file_announce_global: Mutex::new(GlobalBucket::new(6000, 3000)),
         call_sig: Mutex::new(KeyedBuckets::new(240, 160)),
         friend_req: Mutex::new(KeyedBuckets::new(20, 12)),
         join_attempt: Mutex::new(KeyedBuckets::new(6, 3)),
@@ -122,6 +124,45 @@ fn snapshot_conta_rejeicoes() {
     let snap = l.snapshot();
     assert_eq!(snap.rejected.tcp_accept, 1);
     assert_eq!(snap.limits.tcp_accept_burst, 1);
+}
+
+#[test]
+fn anuncios_de_arquivo_tem_burst_por_peer_e_teto_global() {
+    let l = limiter();
+    let mut cfg = Limits::default();
+    cfg.file_announce_per_peer_10s = 10;
+    cfg.file_announce_burst = 3;
+    cfg.file_announce_global_10s = 100;
+    cfg.file_announce_global_burst = 100;
+    l.reconfigure(cfg);
+    for _ in 0..3 {
+        assert_eq!(l.allow_file_announce("a"), Decision::Allowed);
+    }
+    assert_eq!(
+        l.allow_file_announce("a"),
+        Decision::Blocked,
+        "4º anúncio do mesmo peer estoura o burst"
+    );
+    assert_eq!(
+        l.allow_file_announce("b"),
+        Decision::Allowed,
+        "outro peer tem orçamento próprio"
+    );
+    assert_eq!(l.snapshot().rejected.file_announce, 1);
+
+    let mut cfg = Limits::default();
+    cfg.file_announce_per_peer_10s = 100;
+    cfg.file_announce_burst = 100;
+    cfg.file_announce_global_10s = 100;
+    cfg.file_announce_global_burst = 2;
+    l.reconfigure(cfg);
+    assert_eq!(l.allow_file_announce("c"), Decision::Allowed);
+    assert_eq!(l.allow_file_announce("d"), Decision::Allowed);
+    assert_eq!(
+        l.allow_file_announce("e"),
+        Decision::Blocked,
+        "identidades novas não contornam o teto global"
+    );
 }
 
 #[test]

@@ -20,6 +20,7 @@ impl NetworkEngine {
             chunks as i64,
             hash,
             &self.identity.fingerprint,
+            &self.identity.fingerprint,
         )?;
         for fp in self.online_peer_fps() {
             self.cmd_tx
@@ -36,9 +37,11 @@ impl NetworkEngine {
                 ))
                 .ok();
         }
-        let _ = self
-            .store
-            .touch_file_seeded(file_id, crate::identity::now_ms());
+        let _ = self.store.touch_file_seeded(
+            file_id,
+            &self.identity.fingerprint,
+            crate::identity::now_ms(),
+        );
         Ok(())
     }
 
@@ -58,6 +61,7 @@ impl NetworkEngine {
             chunks as i64,
             hash,
             &self.identity.fingerprint,
+            &self.identity.fingerprint,
         )?;
         for fp in self.online_peer_fps() {
             self.cmd_tx
@@ -74,13 +78,33 @@ impl NetworkEngine {
                 ))
                 .ok();
         }
-        let _ = self
-            .store
-            .touch_file_seeded(file_id, crate::identity::now_ms());
+        let _ = self.store.touch_file_seeded(
+            file_id,
+            &self.identity.fingerprint,
+            crate::identity::now_ms(),
+        );
         Ok(())
     }
 
+    /// Poda o catálogo remoto. Roda no tick periódico mesmo sem arquivos
+    /// próprios: o lixo cresce por anúncios de terceiros.
+    pub fn prune_storage_guard(&self) {
+        let me = self.identity.fingerprint.as_str();
+        let cutoff = crate::identity::now_ms() - Store::REMOTE_FILE_TTL_MS;
+        match self.store.prune_remote_files(
+            me,
+            Store::MAX_REMOTE_FILES_PER_PEER,
+            Store::MAX_REMOTE_FILES_GLOBAL,
+            cutoff,
+        ) {
+            Ok(n) if n > 0 => debug!(removed = n, "storage guard podou anúncios remotos"),
+            Ok(_) => {}
+            Err(e) => debug!(error = %e, "storage guard: poda falhou"),
+        }
+    }
+
     pub fn reannounce_files(&self) {
+        self.prune_storage_guard();
         let me = self.identity.fingerprint.clone();
         let Ok(arquivos) = self.store.my_seed_files(&me) else {
             return;
@@ -112,7 +136,7 @@ impl NetworkEngine {
                     ))
                     .ok();
             }
-            let _ = self.store.touch_file_seeded(&file_id, now);
+            let _ = self.store.touch_file_seeded(&file_id, &me, now);
         }
     }
 

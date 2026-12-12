@@ -18,6 +18,11 @@ pub(super) async fn handle_files(
             hash,
             chunk_hashes,
         } => {
+            if engine.netlimiter.allow_file_announce(peer_fp) == Decision::Blocked {
+                return Err(DistorrentError::Protocol(
+                    "FileAnnounce descartado (rate limit)".into(),
+                ));
+            }
             if file_id.len() > 128 || name.len() > 255 || hash.len() > 128 {
                 return Err(DistorrentError::Protocol(
                     "FileAnnounce com campos gigantes".into(),
@@ -60,13 +65,10 @@ pub(super) async fn handle_files(
                 chunks as i64,
                 &hash,
                 peer_fp,
+                &engine.identity.fingerprint,
             );
-            if let Some(hs) = &chunk_hashes {
-                let hs_json = serde_json::to_string(hs).unwrap_or_else(|_| "[]".into());
-                let _ = engine
-                    .store
-                    .kv_set(&format!("file:chunk_hashes:{file_id}"), &hs_json);
-            }
+            // chunk_hashes viajam no evento; persistir no kv do Rust era peso
+            // morto (ninguém lia) e vetor de bloat por file_id.
             let _ = engine.events.send(EngineEvent::FileAnnounceEv {
                 file_id: file_id.clone(),
                 name: name.clone(),

@@ -675,6 +675,8 @@ CREATE TABLE IF NOT EXISTS files (
   created_at INTEGER NOT NULL,
   seeded_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner_fp, created_at);
+CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at);
 CREATE TABLE IF NOT EXISTS voice_states (
   community_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,
@@ -689,6 +691,11 @@ CREATE TABLE IF NOT EXISTS voice_states (
 
 impl Store {
     pub const OUTBOX_MAX_ATTEMPTS: i64 = 12;
+    /// Storage Guard: teto de anúncios remotos por dono e global, e validade
+    /// do anúncio sem renovação (peers online reenviam a cada ~30 s).
+    pub const MAX_REMOTE_FILES_PER_PEER: i64 = 2_000;
+    pub const MAX_REMOTE_FILES_GLOBAL: i64 = 20_000;
+    pub const REMOTE_FILE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 }
 
 #[cfg(test)]
