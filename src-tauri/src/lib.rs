@@ -28,6 +28,7 @@ pub mod commands_storage;
 pub mod commands_voice;
 mod download_spool;
 mod download_target;
+mod resources;
 mod seed_files;
 pub mod sound_builtin;
 
@@ -438,6 +439,7 @@ fn boot_engine_with_store(
         if let Err(e) = store.replica_store_ensure_secret(&secret) {
             tracing::warn!("segredo de réplica não derivado: {e}");
         }
+        let resource_limits = resources::limits_from_store(&store);
         let engine = NetworkEngine::new_with_identity(
             Arc::new(store),
             kp,
@@ -445,6 +447,7 @@ fn boot_engine_with_store(
             state.data_dir.clone(),
         );
         engine.start().map_err(err)?;
+        engine.resource_set_limits(resource_limits);
         // Carrega raiz de confiança + cache de manifestos do banco local.
         engine.init_release_trust();
         *state.engine.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine.clone());
@@ -1448,6 +1451,9 @@ fn main() {
             commands_files::retention_get,
             commands_files::retention_set,
             commands_files::retention_run,
+            resources::resource_status,
+            resources::resource_probe,
+            resources::resource_set_limits,
             commands_net::privacy_get,
             commands_net::privacy_set,
             commands_net::proxy_addr_get,

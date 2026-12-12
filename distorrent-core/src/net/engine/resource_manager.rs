@@ -21,6 +21,9 @@ pub struct ResourceSample {
     pub online: Option<bool>,
     /// Operações simultâneas observadas (links em aberto, dials).
     pub concurrent_ops: Option<u32>,
+    /// Espaço livre/total do volume de dados. `None` = sem leitura.
+    pub storage_free_bytes: Option<u64>,
+    pub storage_total_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -36,6 +39,13 @@ pub enum LoadLevel {
 pub struct ResourceLimits {
     pub max_concurrent_ops: Option<u32>,
     pub pause_background: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct ResourceStatus {
+    pub sample: Option<ResourceSample>,
+    pub limits: ResourceLimits,
+    pub policy: ResourcePolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -116,6 +126,18 @@ fn level_of(s: &ResourceSample, limits: &ResourceLimits) -> LoadLevel {
             }
         }
     }
+    // Disco quase cheio é pressão real: replicação/verificação param antes de
+    // encher o volume. Só decide quando há livre E total observados.
+    if let (Some(free), Some(total)) = (s.storage_free_bytes, s.storage_total_bytes) {
+        if total > 0 {
+            let free_pct = free as f32 * 100.0 / total as f32;
+            if free < 256 * 1024 * 1024 || free_pct < 2.0 {
+                raise(&mut level, LoadLevel::Saturated);
+            } else if free < 1024 * 1024 * 1024 || free_pct < 5.0 {
+                raise(&mut level, LoadLevel::Elevated);
+            }
+        }
+    }
     if s.online == Some(false) {
         raise(&mut level, LoadLevel::Elevated);
     }
@@ -148,6 +170,14 @@ impl ResourceManager {
         };
         let level = level_of(&sample, &self.limits);
         Self::with_manual(policy_for(level), &self.limits)
+    }
+
+    pub fn status(&self) -> ResourceStatus {
+        ResourceStatus {
+            sample: self.last,
+            limits: self.limits,
+            policy: self.policy(),
+        }
     }
 
     fn with_manual(mut policy: ResourcePolicy, limits: &ResourceLimits) -> ResourcePolicy {
@@ -185,5 +215,13 @@ impl NetworkEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .policy()
+    }
+
+    /// Última leitura observada, limites manuais e política vigente.
+    pub fn resource_status(&self) -> ResourceStatus {
+        self.resources
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .status()
     }
 }

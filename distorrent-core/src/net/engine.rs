@@ -773,7 +773,7 @@ mod adaptive_route;
 
 // Adaptive Resource Manager (DI 12): observação só por sensores reais.
 #[path = "engine/resource_manager.rs"]
-mod resource_manager;
+pub mod resource_manager;
 
 #[cfg(test)]
 #[path = "engine/adaptive_route_tests.rs"]

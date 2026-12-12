@@ -233,7 +233,7 @@ pub(crate) fn download_dir_space(
 }
 
 #[cfg(target_os = "windows")]
-fn free_space(dir: &Path) -> Result<(u64, u64), String> {
+pub(crate) fn free_space(dir: &Path) -> Result<(u64, u64), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
@@ -251,9 +251,23 @@ fn free_space(dir: &Path) -> Result<(u64, u64), String> {
     Ok((free, total))
 }
 
-#[cfg(not(target_os = "windows"))]
-fn free_space(_dir: &Path) -> Result<(u64, u64), String> {
-    // Sem statvfs nesta árvore de dependências: devolver 0/0 é honesto e a UI
-    // simplesmente não mostra o aviso de espaço.
+#[cfg(unix)]
+pub(crate) fn free_space(dir: &Path) -> Result<(u64, u64), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| "caminho inválido para medir espaço".to_string())?;
+    let mut st = unsafe { std::mem::zeroed::<libc::statvfs>() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return Err(format!(
+            "não consegui medir o espaço livre em {}",
+            dir.display()
+        ));
+    }
+    let unit = st.f_frsize as u64;
+    Ok((unit * st.f_bavail as u64, unit * st.f_blocks as u64))
+}
+
+#[cfg(not(any(target_os = "windows", unix)))]
+pub(crate) fn free_space(_dir: &Path) -> Result<(u64, u64), String> {
     Ok((0, 0))
 }

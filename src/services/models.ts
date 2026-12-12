@@ -261,6 +261,41 @@ export interface StorageGuardView {
   server_allocations: Array<[string, number]>
 }
 
+/** Leitura observada do dispositivo (Parte 12). `null` = sensor ausente. */
+export interface ResourceSample {
+  cpu_pct: number | null
+  ram_pct: number | null
+  battery_pct: number | null
+  battery_charging: boolean | null
+  net_kbps: number | null
+  online: boolean | null
+  concurrent_ops: number | null
+  storage_free_bytes: number | null
+  storage_total_bytes: number | null
+}
+
+export type ResourceLoad = 'normal' | 'elevated' | 'saturated'
+
+export interface ResourcePolicy {
+  load: ResourceLoad
+  sync_interval_multiplier: number
+  max_transfers: number
+  discovery_enabled: boolean
+  background_paused: boolean
+}
+
+export interface ResourceLimits {
+  max_concurrent_ops: number | null
+  pause_background: boolean | null
+}
+
+/** Estado do gerenciador; `sample` só existe depois da primeira leitura. */
+export interface ResourceStatus {
+  sample: ResourceSample | null
+  limits: ResourceLimits
+  policy: ResourcePolicy
+}
+
 export interface DeviceView {
   device_id: string
   name: string
@@ -803,6 +838,17 @@ export interface DisTorrentServices {
   storageContributionSet?(gb: number): Promise<StorageContributionView>
   /** Quotas, uso observado e alocação declarada por servidor. */
   storageGuardStatus?(): Promise<StorageGuardView>
+  /** Recursos do dispositivo (Parte 12); sensores reais no app nativo. */
+  resourceStatus?(): Promise<ResourceStatus>
+  resourceProbe?(input: {
+    online: boolean | null
+    batteryPct: number | null
+    batteryCharging: boolean | null
+  }): Promise<ResourceStatus>
+  resourceSetLimits?(
+    maxConcurrentOps: number | null,
+    pauseBackground: boolean | null,
+  ): Promise<ResourceStatus>
   /** Dispositivos da conta (Parte 4); o registro é local ao cofre. */
   devicesList?(): Promise<DeviceView[]>
   deviceSelfGet?(): Promise<DeviceView | null>

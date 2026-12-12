@@ -17,6 +17,8 @@ fn sample(
         net_kbps: None,
         online: None,
         concurrent_ops: None,
+        storage_free_bytes: None,
+        storage_total_bytes: None,
     }
 }
 
@@ -118,6 +120,50 @@ fn recupera_para_normal_quando_a_carga_passa() {
     assert_eq!(p.max_transfers, 4);
     assert!(p.discovery_enabled);
     assert!(!p.background_paused);
+}
+
+#[test]
+fn disco_quase_cheio_reduz_tarefas_de_fundo() {
+    let mut rm = ResourceManager::default();
+    let s = ResourceSample {
+        storage_free_bytes: Some(100 * 1024 * 1024),
+        storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+        ..Default::default()
+    };
+    assert_eq!(rm.observe(s).load, LoadLevel::Saturated);
+
+    let s = ResourceSample {
+        storage_free_bytes: Some(900 * 1024 * 1024),
+        storage_total_bytes: Some(20 * 1024 * 1024 * 1024),
+        ..Default::default()
+    };
+    assert_eq!(rm.observe(s).load, LoadLevel::Elevated);
+
+    let s = ResourceSample {
+        storage_free_bytes: Some(50 * 1024 * 1024 * 1024),
+        storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+        ..Default::default()
+    };
+    assert_eq!(rm.observe(s).load, LoadLevel::Normal);
+}
+
+#[test]
+fn status_inclui_amostra_limites_e_politica() {
+    let mut rm = ResourceManager::default();
+    let vazio = rm.status();
+    assert!(vazio.sample.is_none());
+    assert_eq!(vazio.policy.load, LoadLevel::Normal);
+
+    let s = sample(Some(95.0), None, None, None);
+    rm.observe(s);
+    rm.set_limits(ResourceLimits {
+        max_concurrent_ops: Some(3),
+        pause_background: None,
+    });
+    let st = rm.status();
+    assert_eq!(st.sample, Some(s));
+    assert_eq!(st.limits.max_concurrent_ops, Some(3));
+    assert_eq!(st.policy.load, LoadLevel::Saturated);
 }
 
 #[test]

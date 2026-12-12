@@ -106,17 +106,20 @@
 - `dial2.rs`: orçamento de reconexão (30 tentativas/10 min), espera 15–90 s,
   jitter, estado honesto em `peer_diag` e limpeza do orçamento no sucesso.
 - `local_community.rs`: fila offline com dedupe por ID e reconciliador
-  determinístico (timestamp, autor, payload) com relatório de conflitos.
-  Transporte entre pares na LAN ainda não foi ligado ao motor.
-- `resource_manager.rs`: níveis Normal/Elevated/Saturated, limites manuais,
-  multiplicador de sincronização, transferências simultâneas, descoberta e
-  pausa de fundo. Sensores reais de CPU/RAM/bateria não existem no core; o app
-  precisa alimentar `resource_observe`.
+  determinístico (timestamp, autor, payload); frames LAN no motor e relatório
+  de conflitos.
+- `resource_manager.rs` + `src-tauri/src/resources.rs`: níveis
+  Normal/Elevated/Saturated, limites manuais persistidos, multiplicador de
+  sincronização, transferências simultâneas, descoberta e pausa de fundo.
+  Sensores de CPU/RAM (Windows/Linux), disco livre (Windows/Unix), bateria
+  (Windows/Linux ou WebView) e estado online; sensor ausente fica `None`.
+  Painel nos dois shells. A política é aplicada à descoberta/DHT; o agendador
+  de transferências ainda lê `max_transfers` só como teto de política.
 - `dht.rs`: precedência Env > Preferência > Default e `dht_set_preference`;
   PEX respeita a política de recursos. O relay MQTT continua sem TLS/auth e
   depende de decisão do dono.
-- Limitações: Local Community sem transporte; métricas de rota limitadas ao que
-  é observado; sem teste de partição longa.
+- Limitações: sensores de CPU/RAM não existem no Android; métricas de rota
+  limitadas ao observado; sem teste de partição longa.
 
 ### Identidade, dispositivos e fan-out
 
@@ -518,6 +521,13 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | 2026-12-12 | `cargo test --lib` (`distorrent-core`) | 526 passaram, 0 falharam |
 | 2026-12-12 | `cargo test --lib` (`src-tauri`) | 114 passaram, 0 falharam |
 | 2026-12-12 | `cargo fmt --check` (`distorrent-core`) | passou |
+| 2026-12-12 | `cargo test --lib resource_manager` (`distorrent-core`) | 10 passaram, 0 falharam |
+| 2026-12-12 | `npm run test:unit` | 1120 passaram, 0 falharam |
+| 2026-12-12 | `npm run build` | passou após o painel de recursos |
+| 2026-12-12 | `cargo test --lib` (`distorrent-core`) | 528 passaram, 0 falharam |
+| 2026-12-12 | `cargo test --lib` (`src-tauri`) | 115 passaram, 0 falharam |
+| 2026-12-12 | `cargo fmt --check` (`distorrent-core`) | passou |
+| 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
@@ -547,13 +557,13 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 7.8 | Recuperação de mensagens antigas | Completa | plano por réplica verificada + cursor, registro de metadado e fontes online, 15 testes | histórico de texto continua local (recuperação cobre blocos de arquivo) |
 | 8 | Replica Intelligence | Completa no código | `replica.rs` + registro no spool/save_file_stream + plano de recuperação | distribuição automática entre dispositivos não medida |
 | 9.1 | Arquitetura P2P | Parcial | TCP/UDP, DHT, STUN, punch, relays existentes | relay MQTT frágil/sem TLS |
-| 9.2 | Pontos únicos de falha | Bloqueada | múltiplos brokers/entradas não configuráveis | decisão do dono sobre TLS/auth/broker |
+| 9.2 | Pontos únicos de falha | Completa no código; TLS pendente | 4 brokers padrão + `DISTORRENT_MQTT_BROKERS` com múltiplas entradas, fallback por perna e proxy | brokers públicos sem TLS/auth; decisão do dono |
 | 9.3 | Adaptive Delivery | Parcial | `adaptive_route.rs` + 7 testes, integração no pedido de caminho | métricas limitadas (RTT observado) |
 | 9.4 | Self-Healing | Completa no código | orçamento 30/10 min, backoff/jitter, 5 testes | partição longa real |
 | 9.5 | Local Community Mode | Completa no código | fila offline + reconciliador + frames LAN no motor + testes | teste em dois dispositivos reais |
 | 10 | Network Map | Completa no código | componente + modelo puro + 10 testes, sem IP/fingerprint | validar nos shells |
 | 11 | Data Integrity Guardian | Completa no código | `integrity.rs` + Guardian no download real + testes | corrupção real entre peers |
-| 12 | Adaptive Resource Manager | Parcial | `resource_manager.rs`, política e limites, 8 testes | sensores reais e UI |
+| 12 | Adaptive Resource Manager | Parcial | `resource_manager.rs` + `resources.rs`: CPU/RAM/disco/bateria/online, limites persistidos, painel nos dois shells, 10 core + 1 Tauri + 6 TS | sem CPU/RAM no Android; política ligada à descoberta/DHT, não ao agendador de transferências |
 | 13 | Community Memory | Completa no código | core + UI + 12 testes Rust + 7 TS + sync distribuída | teste multi-dispositivo real |
 | 14 | Universal Activity Stream | Completa no código | auditoria autorizada, cursor, filtros/pesquisa, UI + 8 TS | — |
 | 15 | Presence Engine | Completa no código | TTL, `since`, sessão por aparelho com sync assinada, visibilidade e UI nos dois shells, 11 Rust + 3 TS | sync entre aparelhos reais da mesma conta não exercitada |
@@ -564,7 +574,7 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 18 | Updates Linux/Android | Parcial | código de update/rollback, gate de manifesto, docs | build e instalação reais não executados |
 | 19 | Segurança contra abusos | Parcial | quotas, reputação, limites, integridade | TLS do relay e auditoria contínua |
 | 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença/quadro colaborativo/apps | runtime de apps e validação em dispositivos reais |
-| 21 | Testes e validação | Parcial | 526 core + 114 Tauri + 1114 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
+| 21 | Testes e validação | Parcial | 528 core + 115 Tauri + 1120 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
 | 22 | Implantação e distribuição | Parcial | workflows em `.local-ci/`, scripts de release | release 1.2.0 não gerada |
 | — | Release 1.2.0 + auto-update | Pendente | decisão do dono: `1.2.0-alpha` / `v1.2.0` | só depois de fechar as lacunas acima |
 

@@ -107,6 +107,7 @@ import { setDesiredPresence } from '../services/appState'
 import { VoiceDeviceSettings } from '../components/prefs/VoiceDeviceSettings'
 import { MessageRetentionSettings } from '../components/prefs/MessageRetentionSettings'
 import { StorageDeviceSettings } from '../components/prefs/StorageDeviceSettings'
+import { ResourceSettings } from '../components/prefs/ResourceSettings'
 import { AppsSettings } from '../components/prefs/AppsSettings'
 import { CallPrivacySettings } from '../components/prefs/CallPrivacySettings'
 import { usePrivacySettings } from '../services/usePrivacySettings'
@@ -4434,6 +4435,10 @@ export default function ThemeShell({ designId }: {designId:string}){
             <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: muted, marginBottom: 8, marginTop: 24 }}>ARMAZENAMENTO E DISPOSITIVOS</div>
             <div style={{ marginBottom: 16 }}>
               <StorageDeviceSettings inputBg={inputBg} borderColor={borderColor} text={text} muted={muted} accent={t.accent} />
+            </div>
+
+            <div style={{ marginBottom: 16 }}>
+              <ResourceSettings inputBg={inputBg} borderColor={borderColor} text={text} muted={muted} accent={t.accent} />
             </div>
 
             <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: muted, marginBottom: 8, marginTop: 24 }}>APLICATIVOS P2P</div>

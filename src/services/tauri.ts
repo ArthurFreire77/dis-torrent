@@ -76,6 +76,19 @@ export const tauriServices: DisTorrentServices = {
     invoke<import('./models').StorageContributionView>('storage_contribution_set', { gb }),
   storageGuardStatus: () =>
     invoke<import('./models').StorageGuardView>('storage_guard_status'),
+  resourceStatus: () =>
+    invoke<import('./models').ResourceStatus>('resource_status'),
+  resourceProbe: (input) =>
+    invoke<import('./models').ResourceStatus>('resource_probe', {
+      online: input.online,
+      batteryPct: input.batteryPct,
+      batteryCharging: input.batteryCharging,
+    }),
+  resourceSetLimits: (maxConcurrentOps, pauseBackground) =>
+    invoke<import('./models').ResourceStatus>('resource_set_limits', {
+      maxConcurrentOps,
+      pauseBackground,
+    }),
   devicesList: () => invoke<import('./models').DeviceView[]>('devices_list'),
   deviceSelfGet: () => invoke<import('./models').DeviceView | null>('device_self_get'),
   deviceSelfEnsure: (name) =>
