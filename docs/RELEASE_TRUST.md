@@ -402,7 +402,7 @@ recebe desafio e permanece `NAO_VERIFICADO`.
 - `set_attest_transcript` guarda o hash do transcript da sessão atual (mapa
   limitado a 4096, limpo ao estourar).
 
-Na desconexão (`engine.rs`, depois de `forget_peer`), `peer_trust`,
+Na desconexão (`engine.rs`, depois de remover o link), `peer_trust`,
 `attest_nonce` e `attest_transcript` daquele peer são **removidos**: o veredito é
 por sessão, e reconectar sem nova prova não herda o estado anterior.
 

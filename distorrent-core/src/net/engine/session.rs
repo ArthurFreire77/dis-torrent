@@ -322,7 +322,6 @@ pub(super) async fn register_and_run(
         }
     };
     if removed {
-        engine.netlimiter.forget_peer(peer_fp);
         {
             // Estado de confiança é POR SESSÃO: reconectar sem nova prova não herda o veredito antigo.
             let mut m = engine.peer_trust.lock().unwrap_or_else(|e| e.into_inner());

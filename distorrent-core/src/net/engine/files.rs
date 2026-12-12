@@ -5,6 +5,25 @@
 use super::*;
 
 impl NetworkEngine {
+    /// Enfileira o frame para todos os peers. Só considera entregue se o canal
+    /// do motor aceitou o envio: com a fila fechada o anúncio precisa ser
+    /// repetido no próximo ciclo.
+    fn queue_announce(&self, peers: &[String], frame: &SecureFrame) -> bool {
+        let mut enfileirado = false;
+        for fp in peers {
+            if self
+                .cmd_tx
+                .send(EngineCmd::SendToPeer(fp.clone(), frame.clone()))
+                .is_ok()
+            {
+                enfileirado = true;
+            } else {
+                break;
+            }
+        }
+        enfileirado
+    }
+
     pub fn file_announce(
         &self,
         file_id: &str,
@@ -22,26 +41,21 @@ impl NetworkEngine {
             &self.identity.fingerprint,
             &self.identity.fingerprint,
         )?;
-        for fp in self.online_peer_fps() {
-            self.cmd_tx
-                .send(EngineCmd::SendToPeer(
-                    fp,
-                    SecureFrame::FileAnnounce {
-                        file_id: file_id.into(),
-                        name: name.into(),
-                        size,
-                        chunks,
-                        hash: hash.into(),
-                        chunk_hashes: None,
-                    },
-                ))
-                .ok();
+        let frame = SecureFrame::FileAnnounce {
+            file_id: file_id.into(),
+            name: name.into(),
+            size,
+            chunks,
+            hash: hash.into(),
+            chunk_hashes: None,
+        };
+        if self.queue_announce(&self.online_peer_fps(), &frame) {
+            let _ = self.store.touch_file_seeded(
+                file_id,
+                &self.identity.fingerprint,
+                crate::identity::now_ms(),
+            );
         }
-        let _ = self.store.touch_file_seeded(
-            file_id,
-            &self.identity.fingerprint,
-            crate::identity::now_ms(),
-        );
         Ok(())
     }
 
@@ -63,26 +77,21 @@ impl NetworkEngine {
             &self.identity.fingerprint,
             &self.identity.fingerprint,
         )?;
-        for fp in self.online_peer_fps() {
-            self.cmd_tx
-                .send(EngineCmd::SendToPeer(
-                    fp,
-                    SecureFrame::FileAnnounce {
-                        file_id: file_id.into(),
-                        name: name.into(),
-                        size,
-                        chunks,
-                        hash: hash.into(),
-                        chunk_hashes: Some(chunk_hashes.clone()),
-                    },
-                ))
-                .ok();
+        let frame = SecureFrame::FileAnnounce {
+            file_id: file_id.into(),
+            name: name.into(),
+            size,
+            chunks,
+            hash: hash.into(),
+            chunk_hashes: Some(chunk_hashes),
+        };
+        if self.queue_announce(&self.online_peer_fps(), &frame) {
+            let _ = self.store.touch_file_seeded(
+                file_id,
+                &self.identity.fingerprint,
+                crate::identity::now_ms(),
+            );
         }
-        let _ = self.store.touch_file_seeded(
-            file_id,
-            &self.identity.fingerprint,
-            crate::identity::now_ms(),
-        );
         Ok(())
     }
 
@@ -105,8 +114,14 @@ impl NetworkEngine {
 
     pub fn reannounce_files(&self) {
         self.prune_storage_guard();
+        self.netlimiter.prune_refilled();
         let me = self.identity.fingerprint.clone();
-        let Ok(arquivos) = self.store.my_seed_files(&me) else {
+        let now = crate::identity::now_ms();
+        let Ok(arquivos) = self.store.my_seed_files_batch(
+            &me,
+            REANNOUNCE_BATCH as i64,
+            now - REANNOUNCE_MIN_AGE_MS,
+        ) else {
             return;
         };
         if arquivos.is_empty() {
@@ -116,49 +131,47 @@ impl NetworkEngine {
         if online.is_empty() {
             return;
         }
-        let now = crate::identity::now_ms();
-        for (file_id, name, size, chunks, hash, seeded_at) in arquivos {
-            if now.saturating_sub(seeded_at) < 30_000 && seeded_at != 0 {
-                continue;
+        for (file_id, name, size, chunks, hash, _) in arquivos {
+            let frame = SecureFrame::FileAnnounce {
+                file_id: file_id.clone(),
+                name,
+                size: size.max(0) as u64,
+                chunks: chunks.max(0) as u32,
+                hash,
+                chunk_hashes: None,
+            };
+            if self.queue_announce(&online, &frame) {
+                let _ = self.store.touch_file_seeded(&file_id, &me, now);
             }
-            for fp in &online {
-                self.cmd_tx
-                    .send(EngineCmd::SendToPeer(
-                        fp.clone(),
-                        SecureFrame::FileAnnounce {
-                            file_id: file_id.clone(),
-                            name: name.clone(),
-                            size: size.max(0) as u64,
-                            chunks: chunks.max(0) as u32,
-                            hash: hash.clone(),
-                            chunk_hashes: None,
-                        },
-                    ))
-                    .ok();
-            }
-            let _ = self.store.touch_file_seeded(&file_id, &me, now);
         }
     }
 
     pub fn flush_files_to(&self, peer_fp: &str) {
         let me = self.identity.fingerprint.clone();
-        let Ok(arquivos) = self.store.my_seed_files(&me) else {
+        let now = crate::identity::now_ms();
+        let Ok(arquivos) =
+            self.store
+                .my_seed_files_batch(&me, FLUSH_BATCH as i64, now - REANNOUNCE_MIN_AGE_MS)
+        else {
             return;
         };
         for (file_id, name, size, chunks, hash, _) in arquivos {
-            self.cmd_tx
-                .send(EngineCmd::SendToPeer(
-                    peer_fp.to_string(),
-                    SecureFrame::FileAnnounce {
-                        file_id,
-                        name,
-                        size: size.max(0) as u64,
-                        chunks: chunks.max(0) as u32,
-                        hash,
-                        chunk_hashes: None,
-                    },
-                ))
-                .ok();
+            let frame = SecureFrame::FileAnnounce {
+                file_id: file_id.clone(),
+                name,
+                size: size.max(0) as u64,
+                chunks: chunks.max(0) as u32,
+                hash,
+                chunk_hashes: None,
+            };
+            if self
+                .cmd_tx
+                .send(EngineCmd::SendToPeer(peer_fp.to_string(), frame))
+                .is_err()
+            {
+                break;
+            }
+            let _ = self.store.touch_file_seeded(&file_id, &me, now);
         }
     }
 

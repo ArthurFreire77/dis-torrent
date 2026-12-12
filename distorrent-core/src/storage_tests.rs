@@ -434,6 +434,40 @@ fn anuncio_renova_so_para_o_mesmo_dono() {
 }
 
 #[test]
+fn lote_de_seed_respeita_corte_ordem_e_limite() {
+    let store = Store::open_in_memory().unwrap();
+    let me = "me";
+    for (id, seeded) in [("a", 0), ("b", 100), ("c", 200)] {
+        store.announce_file(id, id, 1, 1, "h", me, me).unwrap();
+        store
+            .locked()
+            .execute(
+                "UPDATE files SET seeded_at=?2 WHERE file_id=?1",
+                params![id, seeded],
+            )
+            .unwrap();
+    }
+    store
+        .announce_file("alheio", "alheio", 1, 1, "h", "outro", me)
+        .unwrap();
+
+    let lote = store.my_seed_files_batch(me, 10, 150).unwrap();
+    let ids: Vec<&str> = lote.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(ids, ["a", "b"], "corte por seeded_at e ordem estável");
+
+    let lote = store.my_seed_files_batch(me, 1, 150).unwrap();
+    assert_eq!(lote.len(), 1, "o LIMIT evita carregar a biblioteca inteira");
+    assert_eq!(lote[0].0, "a", "o mais antigo vem primeiro");
+
+    let lote = store.my_seed_files_batch(me, 10, i64::MAX).unwrap();
+    assert_eq!(lote.len(), 3, "arquivo de outro dono não entra no lote");
+    assert!(
+        lote.iter().all(|f| f.0 != "alheio"),
+        "o lote é só da própria identidade"
+    );
+}
+
+#[test]
 fn storage_guard_poda_remotos_e_preserva_proprio() {
     let store = Store::open_in_memory().unwrap();
     let me = "me";

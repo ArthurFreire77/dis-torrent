@@ -677,6 +677,7 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner_fp, created_at);
 CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at);
+CREATE INDEX IF NOT EXISTS idx_files_seeded ON files(owner_fp, seeded_at);
 CREATE TABLE IF NOT EXISTS voice_states (
   community_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,

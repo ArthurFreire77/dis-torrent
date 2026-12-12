@@ -1841,3 +1841,127 @@ async fn anuncio_vazio_nao_aceita_milhoes_de_blocos() {
     assert!(r.is_err(), "tamanho zero deve recusar chunks > 1");
     assert!(e.store.get_file("vazio").unwrap().is_none());
 }
+
+fn link_online(e: &Arc<NetworkEngine>, fp: &str) {
+    e.links.lock().unwrap().insert(
+        fp.into(),
+        Arc::new(PeerLink {
+            state: StdMutex::new(PeerLinkState::Online),
+            tx: None,
+            drop_notify: Notify::new(),
+            via_relay: false,
+            initiator: false,
+            since_ms: std::sync::atomic::AtomicI64::new(crate::identity::now_ms()),
+        }),
+    );
+}
+
+#[test]
+fn reanuncio_rotaciona_lote_e_so_marca_quem_enfileirou() {
+    let (e, _dir) = mk_engine("ReanuncioLote");
+    let me = e.identity.fingerprint.clone();
+    let total = REANNOUNCE_BATCH + 5;
+    for i in 0..total {
+        e.store
+            .announce_file(&format!("f{i}"), "f.bin", 10, 1, "h", &me, &me)
+            .unwrap();
+    }
+    link_online(&e, "peer-lote");
+    let mut cmds = e.cmd_rx.lock().unwrap().take().unwrap();
+
+    e.reannounce_files();
+    let mut enviados = 0;
+    while let Ok(cmd) = cmds.try_recv() {
+        if matches!(
+            cmd,
+            EngineCmd::SendToPeer(_, SecureFrame::FileAnnounce { .. })
+        ) {
+            enviados += 1;
+        }
+    }
+    assert_eq!(
+        enviados, REANNOUNCE_BATCH,
+        "um ciclo nao pode despejar a biblioteca inteira"
+    );
+    let pendentes = e.store.my_seed_files_batch(&me, 10_000, i64::MAX).unwrap();
+    assert_eq!(
+        pendentes.iter().filter(|f| f.5 == 0).count(),
+        total - REANNOUNCE_BATCH,
+        "so quem entrou na fila pode marcar seeded_at"
+    );
+
+    e.reannounce_files();
+    let mut restantes = 0;
+    while let Ok(cmd) = cmds.try_recv() {
+        if matches!(
+            cmd,
+            EngineCmd::SendToPeer(_, SecureFrame::FileAnnounce { .. })
+        ) {
+            restantes += 1;
+        }
+    }
+    assert_eq!(restantes, total - REANNOUNCE_BATCH, "o lote seguinte roda");
+}
+
+#[test]
+fn reanuncio_nao_marca_seed_com_fila_fechada() {
+    let (e, _dir) = mk_engine("ReanuncioSemFila");
+    let me = e.identity.fingerprint.clone();
+    e.store
+        .announce_file("f", "f.bin", 10, 1, "h", &me, &me)
+        .unwrap();
+    link_online(&e, "peer-fila");
+    drop(e.cmd_rx.lock().unwrap().take().unwrap());
+
+    e.reannounce_files();
+
+    let lote = e.store.my_seed_files_batch(&me, 10, i64::MAX).unwrap();
+    assert_eq!(lote.len(), 1);
+    assert_eq!(
+        lote[0].5, 0,
+        "sem enfileirar, o proximo ciclo tenta de novo"
+    );
+}
+
+#[test]
+fn flush_ao_conectar_limita_lote_e_rotaciona() {
+    let (e, _dir) = mk_engine("FlushLote");
+    let me = e.identity.fingerprint.clone();
+    let total = FLUSH_BATCH + 3;
+    for i in 0..total {
+        e.store
+            .announce_file(&format!("f{i}"), "f.bin", 10, 1, "h", &me, &me)
+            .unwrap();
+    }
+    let mut cmds = e.cmd_rx.lock().unwrap().take().unwrap();
+
+    e.flush_files_to("peer-flush");
+    let mut enviados = 0;
+    while let Ok(cmd) = cmds.try_recv() {
+        if matches!(
+            cmd,
+            EngineCmd::SendToPeer(_, SecureFrame::FileAnnounce { .. })
+        ) {
+            enviados += 1;
+        }
+    }
+    assert_eq!(enviados, FLUSH_BATCH);
+    let pendentes = e.store.my_seed_files_batch(&me, 10_000, i64::MAX).unwrap();
+    assert_eq!(
+        pendentes.iter().filter(|f| f.5 == 0).count(),
+        3,
+        "o restante fica para os proximos ciclos"
+    );
+
+    e.flush_files_to("outro-peer");
+    let mut restantes = 0;
+    while let Ok(cmd) = cmds.try_recv() {
+        if matches!(
+            cmd,
+            EngineCmd::SendToPeer(_, SecureFrame::FileAnnounce { .. })
+        ) {
+            restantes += 1;
+        }
+    }
+    assert_eq!(restantes, 3, "o lote seguinte alcanca quem sobrou");
+}

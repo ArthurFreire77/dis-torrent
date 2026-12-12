@@ -291,8 +291,13 @@ impl KeyedBuckets {
         }
     }
 
-    fn forget(&mut self, key: &str) {
-        self.cells.remove(key);
+    /// Células que já voltaram ao burst podem sair: esquecer ou manter cheio
+    /// dá o mesmo orçamento. As demais ficam para valer entre reconexões.
+    fn prune_refilled(&mut self, now: Instant) {
+        self.cells.retain(|_, c| {
+            let dt = now.duration_since(c.last).as_secs_f64().max(0.0);
+            c.tokens + dt * self.rate_per_s < self.burst
+        });
     }
 }
 
@@ -937,59 +942,31 @@ impl NetLimiter {
             .unwrap_or(true)
     }
 
-    pub fn forget_peer(&self, peer_fp: &str) {
-        self.frames_ip
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.frames_kill_ip
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.bytes_ip
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.bytes_kill_ip
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.relay_hello
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.chunk_req
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.file_announce
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.call_sig
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.friend_req
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.join_attempt
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.attest
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.manifest_push
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
-        self.attest_fail
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget(peer_fp);
+    /// Manutenção periódica dos mapas de orçamento. Só remove quem já
+    /// reabasteceu por completo; reconectar não zera o que foi consumido.
+    pub fn prune_refilled(&self) {
+        let now = Instant::now();
+        for b in [
+            &self.tcp_accept_ip,
+            &self.disc_udp_ip,
+            &self.relay_hello,
+            &self.frames_ip,
+            &self.frames_kill_ip,
+            &self.bytes_ip,
+            &self.bytes_kill_ip,
+            &self.chunk_req,
+            &self.file_announce,
+            &self.call_sig,
+            &self.friend_req,
+            &self.join_attempt,
+            &self.attest,
+            &self.manifest_push,
+            &self.attest_fail,
+        ] {
+            b.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .prune_refilled(now);
+        }
     }
 
     pub fn snapshot(&self) -> LimitsSnapshot {

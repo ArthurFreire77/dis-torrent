@@ -86,8 +86,8 @@ Agora:
 | Mecanismo | Onde | Quando |
 |---|---|---|
 | `seeded_at` na tabela `files` (schema v9) | `storage.rs` | grava o instante do último anúncio |
-| `reannounce_files()` | tique de 15 s | re-anuncia seus arquivos para os online (no máximo a cada 30 s por arquivo) |
-| `flush_files_to(peer)` | peer fica `Online` | manda tudo que você tem para quem acabou de subir |
+| `reannounce_files()` | tique de 15 s | re-anuncia até 128 arquivos por tique, dos menos recentes, no máximo a cada 30 s por arquivo |
+| `flush_files_to(peer)` | peer fica `Online` | manda até 128 arquivos ainda não anunciados nos últimos 30 s; o resto entra na rotação |
 | `seed.meta.<file_id>` (caminho no disco) | `seed_files.rs` | reabre a semeadura no boot, sem copiar o arquivo |
 
 ## Retomada após fechar o app

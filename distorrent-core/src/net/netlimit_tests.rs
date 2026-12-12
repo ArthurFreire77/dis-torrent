@@ -2,8 +2,7 @@
 // Ficam num arquivo irmao, declarado por #[path] em netlimit.rs.
 
 use super::*;
-use super::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn limiter() -> NetLimiter {
     let l = NetLimiter {
@@ -91,23 +90,65 @@ fn slots_cap_e_release() {
 }
 
 #[test]
-fn esquecer_peer_devolve_o_burst() {
+fn reconexao_nao_devolve_o_burst() {
     let l = limiter();
     let mut cfg = Limits::default();
     cfg.relay_hello_per_peer_10s = 1;
     cfg.relay_hello_burst = 1;
+    cfg.file_announce_per_peer_10s = 1;
+    cfg.file_announce_burst = 1;
+    cfg.chunk_req_per_peer_10s = 1;
+    cfg.chunk_req_burst = 1;
     l.reconfigure(cfg);
     assert_eq!(l.allow_relay_hello("p"), Decision::Allowed);
+    assert_eq!(l.allow_file_announce("p"), Decision::Allowed);
+    assert_eq!(l.allow_chunk_request("p"), Decision::Allowed);
+    assert_eq!(l.allow_relay_hello("p"), Decision::Blocked);
+    assert_eq!(l.allow_file_announce("p"), Decision::Blocked);
+    assert_eq!(l.allow_chunk_request("p"), Decision::Blocked);
+
+    l.prune_refilled();
+
     assert_eq!(
         l.allow_relay_hello("p"),
         Decision::Blocked,
-        "burst 1 já foi consumido"
+        "a manutenção da desconexão não pode devolver burst"
     );
-    l.forget_peer("p");
     assert_eq!(
-        l.allow_relay_hello("p"),
+        l.allow_file_announce("p"),
+        Decision::Blocked,
+        "anúncio também vale por identidade entre conexões"
+    );
+    assert_eq!(
+        l.allow_chunk_request("p"),
+        Decision::Blocked,
+        "pedido de bloco não pode ser renovado reconectando"
+    );
+    assert_eq!(
+        l.allow_relay_hello("outro"),
         Decision::Allowed,
-        "esquecer zera o bucket do peer"
+        "o bloqueio de um peer não vaza para outro"
+    );
+}
+
+#[test]
+fn manutencao_so_remove_buckets_reabastecidos() {
+    let now = Instant::now();
+    let mut b = KeyedBuckets::new(10, 10);
+    assert!(b.check_at("cheio", 1.0, now));
+    assert!(b.check_at("vazio", 10.0, now));
+
+    b.prune_refilled(now);
+    assert_eq!(b.cells.len(), 2, "nada reabasteceu ainda");
+
+    b.prune_refilled(now + Duration::from_secs(5));
+    assert!(
+        !b.cells.contains_key("cheio"),
+        "célula que voltou ao burst pode sair"
+    );
+    assert!(
+        b.cells.contains_key("vazio"),
+        "célula ainda abaixo do burst precisa continuar bloqueando"
     );
 }
 

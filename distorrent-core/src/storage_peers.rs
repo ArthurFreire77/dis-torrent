@@ -220,18 +220,24 @@ impl Store {
         .map_err(Into::into)
     }
 
+    /// Lote de arquivos próprios elegíveis para anúncio, do mais antigo para o
+    /// mais novo. `seeded_before_ms` corta quem foi anunciado recentemente;
+    /// `i64::MAX` inclui todos. O `LIMIT` evita carregar a biblioteca inteira.
     #[allow(clippy::type_complexity)]
-    pub fn my_seed_files(
+    pub fn my_seed_files_batch(
         &self,
         owner_fp: &str,
+        limit: i64,
+        seeded_before_ms: i64,
     ) -> Result<Vec<(String, String, i64, i64, String, i64)>> {
         let conn = self.locked();
         let mut st = conn.prepare(
             "SELECT file_id,name,size,chunks,hash,seeded_at FROM files
-             WHERE owner_fp=?1 ORDER BY seeded_at",
+             WHERE owner_fp=?1 AND (seeded_at=0 OR seeded_at<=?2)
+             ORDER BY seeded_at ASC, rowid ASC LIMIT ?3",
         )?;
         let rows = st
-            .query_map(params![owner_fp], |r| {
+            .query_map(params![owner_fp, seeded_before_ms, limit.max(0)], |r| {
                 Ok((
                     r.get(0)?,
                     r.get(1)?,

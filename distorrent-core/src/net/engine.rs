@@ -1895,6 +1895,13 @@ pub const MAX_ANNOUNCED_FILE_BYTES: u64 = 500 * 1024 * 1024 * 1024;
 
 const MAX_CHUNK_BYTES: usize = 512 * 1024;
 
+/// Anúncios de arquivo por ciclo de manutenção: bibliotecas grandes rotacionam
+/// em vez de despejar tudo de uma vez no canal do motor.
+const REANNOUNCE_BATCH: usize = 128;
+/// Primeiro lote enviado a um peer recém-conectado; o resto entra na rotação.
+const FLUSH_BATCH: usize = 128;
+const REANNOUNCE_MIN_AGE_MS: i64 = 30_000;
+
 const MAX_REACTION_ID_CHARS: usize = 128;
 const MAX_REACTION_EMOJI_CHARS: usize = 16;
 const MAX_REACTION_EMOJI_BYTES: usize = 64;
