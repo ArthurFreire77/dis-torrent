@@ -36,6 +36,30 @@
   - `e9ed97a` — transferência de propriedade com prova dos dois lados;
   - `8ce65a7` — merge de `feat/ownership-transfer` na `main`.
 
+## Programa DI (auditoria e execução, iniciado em 2026-12-12)
+
+- A especificação DI cita `1.1.83`, mas o código, as tags e a última release
+  continuam em `1.1.82-pre-alpha`. Nada foi bumpado nem publicado.
+- Modelo principal da sessão: DeepSeek V4.1 Flash. Kimi K3.1 Pro existe nos
+  provedores `nvidia`/`kilo`, mas não há troca de modelo da sessão em runtime;
+  os executores são os subagentes DeepSeek configurados.
+- Fase A concluída: versão, release, tags, `origin/main` e baseline verificados.
+- Fase B em andamento: quatro auditorias somente-leitura delegadas a subagentes
+  DeepSeek (rede, armazenamento, experiência/apps/chamadas e
+  identidade/segurança/plataforma). Os resultados entram neste arquivo antes de
+  qualquer implementação do bloco correspondente.
+- Ordem inicial dos blocos, ajustável após a auditoria:
+  1. fundação de armazenamento (contribuição, quotas por servidor, IMR e
+     proteção da última cópia);
+  2. integridade e recuperação (Data Integrity Guardian, blocos ausentes);
+  3. rede (self-healing, rotas alternativas, presença);
+  4. identidade (revogação de dispositivo e multi-dispositivo);
+  5. experiência (Activity Stream, Community Memory, Network Map);
+  6. aplicativos e chamadas adaptativas;
+  7. plataforma (updates Linux/Android, rollback, CI/CD).
+- Regra mantida: cada bloco só é declarado concluído com testes executados e
+  registro real; push, tag e release continuam dependentes de autorização.
+
 ## Arquitetura identificada
 
 - Frontend React 18 + TypeScript/Vite em `src/`; desktop `ThemeShell`, mobile
