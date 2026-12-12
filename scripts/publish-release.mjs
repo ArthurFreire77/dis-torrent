@@ -16,6 +16,7 @@ if (!tag || !notesFile || assets.length === 0) {
 }
 
 const repo = 'ArthurFreire77/dis-torrent'
+const releaseVersion = process.env.RELEASE_VERSION?.trim() || tag.replace(/^v/, '')
 const cred = execFileSync('git', ['credential', 'fill'], {
   input: 'protocol=https\nhost=github.com\n\n',
   encoding: 'utf8',
@@ -58,7 +59,7 @@ try {
   const body = JSON.stringify({
     tag_name: tag,
     target_commitish: head,
-    name: `DisTorrent ${tag.replace(/^v/, '')}-pre-alpha`,
+    name: `DisTorrent ${releaseVersion}`,
     body: readFileSync(notesFile, 'utf8'),
     draft: false,
     prerelease: false,

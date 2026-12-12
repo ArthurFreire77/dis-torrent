@@ -100,13 +100,17 @@ if (!/^PASS\b/m.test(verify)) {
 }
 
 // 4) Upload (o publish-release resolve a release pela tag e sobe os assets).
-run('node', [
-  'scripts/publish-release.mjs',
-  tag,
-  notes,
-  ...assets,
-  join(dir, 'distorrent-manifest.bin'),
-])
+run(
+  'node',
+  [
+    'scripts/publish-release.mjs',
+    tag,
+    notes,
+    ...assets,
+    join(dir, 'distorrent-manifest.bin'),
+  ],
+  { env: { ...process.env, RELEASE_VERSION: version } },
+)
 
 console.log(`\nrelease ${tag} publicada.`)
 console.log(`https://github.com/ArthurFreire77/dis-torrent/releases/tag/${tag}`)
