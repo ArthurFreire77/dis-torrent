@@ -136,6 +136,8 @@ pub(super) async fn register_and_run(
         .ok();
 
     engine.flush_files_to(peer_fp);
+    engine.flush_local_events_to(peer_fp);
+    engine.memory_sync_request(peer_fp);
 
     if via_relay && peer_proto_v >= 1 && engine.punch_enabled() {
         spawn_punch_upgrade(engine.clone(), peer_fp.to_string());

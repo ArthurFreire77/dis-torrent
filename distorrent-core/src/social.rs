@@ -7,6 +7,8 @@ mod social_reads;
 #[path = "social_meta.rs"]
 mod social_meta;
 
+pub use social_meta::{MemoryItem, MemoryRevision, MemoryTombstone};
+
 #[path = "social_profiles.rs"]
 mod social_profiles;
 

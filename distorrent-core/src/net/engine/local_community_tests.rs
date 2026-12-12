@@ -1,6 +1,6 @@
 // Testes do Local Community Mode: fila offline, dedupe e conflito determinístico.
 
-use super::local_community::{reconcile, LocalEvent, OfflineQueue};
+use crate::local_community::{reconcile, LocalEvent, OfflineQueue};
 
 fn ev(id: &str, ts: i64, author: &str, payload: &str) -> LocalEvent {
     LocalEvent::new(id, ts, author, payload)

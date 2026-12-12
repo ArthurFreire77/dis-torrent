@@ -5,6 +5,7 @@ pub mod cache;
 pub mod device_registry;
 pub mod group_trash;
 pub mod identity;
+pub mod local_community;
 pub mod media;
 pub mod metrics;
 pub mod migration;

@@ -328,6 +328,17 @@ pub enum EngineEvent {
         custom_emoji: String,
         since: i64,
     },
+    /// Merge da fila Local Community (DI 9.5): contagens observadas neste lado.
+    LocalCommunityMerged {
+        community_id: String,
+        accepted: usize,
+        duplicates: usize,
+        conflicts: usize,
+    },
+    CommunityMemoryChanged {
+        community_id: String,
+        changed: usize,
+    },
     ProfileChanged {
         fp: String,
         profile: crate::social::ProfileView,
@@ -525,6 +536,9 @@ pub fn frame_class(frame: &SecureFrame) -> u8 {
         | CommunityKicked { .. }
         | CommunityOwnerOffer(_)
         | CommunityOwnerChanged { .. }
+        | LocalCommunitySync { .. }
+        | LocalCommunityAck { .. }
+        | CommunityMemoryRequest { .. }
         | GroupCreated { .. }
         | GroupMemberAdded { .. }
         | GroupDeleted { .. }
@@ -561,7 +575,8 @@ pub fn frame_class(frame: &SecureFrame) -> u8 {
         | FileChunkData { .. }
         | FileHave { .. }
         | TunnelData { .. }
-        | CommunityState { .. } => 3,
+        | CommunityState { .. }
+        | CommunityMemorySync { .. } => 3,
         BuildChallenge { .. }
         | BuildAttestResponse { .. }
         | BuildManifestPush { .. }
@@ -720,6 +735,18 @@ mod f_social;
 #[path = "engine/f_tunnel.rs"]
 mod f_tunnel;
 
+#[path = "engine/f_local.rs"]
+mod f_local;
+
+#[path = "engine/local.rs"]
+mod local;
+
+#[path = "engine/f_memory.rs"]
+mod f_memory;
+
+#[path = "engine/memory_sync.rs"]
+mod memory_sync;
+
 #[path = "engine/runtime.rs"]
 mod runtime;
 
@@ -741,12 +768,6 @@ mod relay_loop;
 #[path = "engine/adaptive_route.rs"]
 mod adaptive_route;
 
-// Local Community Mode (DI 9.5): reconciliador puro pronto; a troca de filas
-// pelo motor (frame de protocolo) é integração pendente.
-#[allow(dead_code)]
-#[path = "engine/local_community.rs"]
-mod local_community;
-
 // Adaptive Resource Manager (DI 12): observação só por sensores reais.
 #[path = "engine/resource_manager.rs"]
 mod resource_manager;
@@ -755,8 +776,14 @@ mod resource_manager;
 #[path = "engine/adaptive_route_tests.rs"]
 mod adaptive_route_tests;
 #[cfg(test)]
+#[path = "engine/local_community_engine_tests.rs"]
+mod local_community_engine_tests;
+#[cfg(test)]
 #[path = "engine/local_community_tests.rs"]
 mod local_community_tests;
+#[cfg(test)]
+#[path = "engine/memory_sync_tests.rs"]
+mod memory_sync_tests;
 #[cfg(test)]
 #[path = "engine/resource_manager_tests.rs"]
 mod resource_manager_tests;

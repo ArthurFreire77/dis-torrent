@@ -219,6 +219,16 @@ impl crate::storage::Store {
 // autoridade de permissão; a UI só espelha o que o core recusar/aceitar.
 
 use crate::net::engine::NetworkEngine;
+use crate::protocol::{CommunityMemoryItemWire, CommunityMemoryTombstoneWire};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryTombstone {
+    pub id: String,
+    pub deleted_at: i64,
+    pub deleted_by: String,
+    pub version: u32,
+    pub public: bool,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MemoryRevision {
@@ -259,6 +269,9 @@ pub struct MemoryPage {
 struct MemoryDoc {
     schema: u32,
     items: Vec<MemoryItem>,
+    /// Lápides impedem que um item apagado volte por sync antigo.
+    #[serde(default)]
+    deleted: Vec<MemoryTombstone>,
 }
 
 const MEMORY_KV_PREFIX: &str = "community_memory:";
@@ -269,6 +282,7 @@ const MEMORY_MAX_BODY: usize = 8_000;
 const MEMORY_MAX_CATEGORY: usize = 40;
 const MEMORY_MAX_LINKS: usize = 16;
 const MEMORY_MAX_HISTORY: usize = 20;
+const MEMORY_MAX_TOMBSTONES: usize = 500;
 const MEMORY_MAX_DOC_BYTES: usize = 512 * 1024;
 const MEMORY_FORBIDDEN: [&str; 4] = ["<script", "</script", "<iframe", "javascript:"];
 
@@ -335,6 +349,26 @@ impl NetworkEngine {
         doc.schema = MEMORY_SCHEMA;
         doc.items
             .retain(|it| Self::memory_shape_ok(community_id, it));
+        doc.deleted.retain(|t| {
+            !t.id.is_empty()
+                && t.id.len() <= 64
+                && t.version >= 1
+                && t.deleted_at > 0
+                && t.deleted_by.len() <= 128
+        });
+        let mut seen_tomb = std::collections::HashSet::new();
+        doc.deleted.retain(|t| seen_tomb.insert(t.id.clone()));
+        let tombstones: std::collections::HashMap<String, u32> = doc
+            .deleted
+            .iter()
+            .map(|t| (t.id.clone(), t.version))
+            .collect();
+        doc.items
+            .retain(|it| tombstones.get(&it.id).map_or(true, |v| it.version > *v));
+        let live: std::collections::HashSet<String> =
+            doc.items.iter().map(|i| i.id.clone()).collect();
+        doc.deleted.retain(|t| !live.contains(&t.id));
+        doc.deleted.truncate(MEMORY_MAX_TOMBSTONES);
         let ids: std::collections::HashSet<String> =
             doc.items.iter().map(|i| i.id.clone()).collect();
         let mut seen = std::collections::HashSet::new();
@@ -365,6 +399,231 @@ impl NetworkEngine {
         self.store
             .kv_set(&Self::memory_key(community_id), &raw)
             .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn memory_item_wire(it: &MemoryItem) -> CommunityMemoryItemWire {
+        CommunityMemoryItemWire {
+            id: it.id.clone(),
+            community_id: it.community_id.clone(),
+            title: it.title.clone(),
+            body: it.body.clone(),
+            category: it.category.clone(),
+            links: it.links.clone(),
+            author_fp: it.author_fp.clone(),
+            created_at: it.created_at,
+            updated_at: it.updated_at,
+            version: it.version,
+            public: it.public,
+        }
+    }
+
+    fn memory_item_from_wire(w: &CommunityMemoryItemWire) -> MemoryItem {
+        MemoryItem {
+            id: w.id.clone(),
+            community_id: w.community_id.clone(),
+            title: w.title.clone(),
+            body: w.body.clone(),
+            category: w.category.clone(),
+            links: w.links.clone(),
+            author_fp: w.author_fp.clone(),
+            created_at: w.created_at,
+            updated_at: w.updated_at,
+            version: w.version,
+            public: w.public,
+            history: Vec::new(),
+        }
+    }
+
+    pub(crate) fn memory_tombstone_wire(t: &MemoryTombstone) -> CommunityMemoryTombstoneWire {
+        CommunityMemoryTombstoneWire {
+            id: t.id.clone(),
+            deleted_at: t.deleted_at,
+            deleted_by: t.deleted_by.clone(),
+            version: t.version,
+            public: t.public,
+        }
+    }
+
+    fn memory_tombstone_from_wire(w: &CommunityMemoryTombstoneWire) -> MemoryTombstone {
+        MemoryTombstone {
+            id: w.id.clone(),
+            deleted_at: w.deleted_at,
+            deleted_by: w.deleted_by.clone(),
+            version: w.version,
+            public: w.public,
+        }
+    }
+
+    fn memory_revision_of(it: &MemoryItem) -> MemoryRevision {
+        MemoryRevision {
+            version: it.version,
+            title: it.title.clone(),
+            body: it.body.clone(),
+            category: it.category.clone(),
+            links: it.links.clone(),
+            edited_by: it.author_fp.clone(),
+            edited_at: it.updated_at,
+        }
+    }
+
+    /// Estado visível para um membro; usado pelo pedido de sync ao reconectar.
+    pub(crate) fn memory_snapshot_for(
+        &self,
+        community_id: &str,
+        viewer_fp: &str,
+    ) -> Result<
+        (
+            Vec<CommunityMemoryItemWire>,
+            Vec<CommunityMemoryTombstoneWire>,
+        ),
+        String,
+    > {
+        if !self.memory_is_member(community_id, viewer_fp) {
+            return Err("sem permissão para ler a memória da comunidade".into());
+        }
+        let doc = self.memory_doc_load(community_id);
+        let manager = self.memory_can_manage(community_id, viewer_fp);
+        let items = doc
+            .items
+            .iter()
+            .filter(|it| self.memory_can_read(community_id, viewer_fp, it))
+            .map(Self::memory_item_wire)
+            .collect();
+        let tombstones = doc
+            .deleted
+            .iter()
+            .filter(|t| manager || t.public)
+            .map(Self::memory_tombstone_wire)
+            .collect();
+        Ok((items, tombstones))
+    }
+
+    /// Aplica itens/tombstones de um manager remoto. Determinístico: vence
+    /// versão, depois updated_at, depois o autor lexicograficamente. O estado
+    /// perdedor entra no histórico local em vez de sumir.
+    pub(crate) fn memory_apply_remote(
+        &self,
+        community_id: &str,
+        sender_fp: &str,
+        viewer_fp: &str,
+        items: &[CommunityMemoryItemWire],
+        tombstones: &[CommunityMemoryTombstoneWire],
+    ) -> Result<usize, String> {
+        if !self.memory_can_manage(community_id, sender_fp) {
+            return Err("remetente sem permissão para sincronizar a memória".into());
+        }
+        if !self.memory_is_member(community_id, viewer_fp) {
+            return Err("sem vínculo com a comunidade".into());
+        }
+        let mut doc = self.memory_doc_load(community_id);
+        let mut changed = 0usize;
+
+        for w in tombstones {
+            let t = Self::memory_tombstone_from_wire(w);
+            if t.id.is_empty() || t.id.len() > 64 || t.version == 0 || t.deleted_at <= 0 {
+                continue;
+            }
+            match doc.deleted.iter_mut().find(|x| x.id == t.id) {
+                Some(cur) if t.version > cur.version => {
+                    *cur = t.clone();
+                    changed += 1;
+                }
+                None => {
+                    doc.deleted.push(t.clone());
+                    changed += 1;
+                }
+                _ => {}
+            }
+            if let Some(pos) = doc.items.iter().position(|it| it.id == t.id) {
+                let it = &doc.items[pos];
+                if t.version > it.version
+                    || (t.version == it.version && t.deleted_at >= it.updated_at)
+                {
+                    doc.items.remove(pos);
+                    changed += 1;
+                }
+            }
+        }
+        doc.deleted
+            .sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at).then(a.id.cmp(&b.id)));
+        doc.deleted.truncate(MEMORY_MAX_TOMBSTONES);
+
+        for w in items {
+            if w.community_id != community_id {
+                continue;
+            }
+            let incoming = Self::memory_item_from_wire(w);
+            if !Self::memory_shape_ok(community_id, &incoming) {
+                continue;
+            }
+            if !self.memory_can_read(community_id, viewer_fp, &incoming) {
+                continue;
+            }
+            if let Some(t) = doc.deleted.iter().find(|t| t.id == incoming.id) {
+                if t.version >= incoming.version {
+                    continue;
+                }
+            }
+            match doc.items.iter().position(|it| it.id == incoming.id) {
+                None => {
+                    doc.items.push(incoming);
+                    changed += 1;
+                }
+                Some(pos) => {
+                    let local = doc.items[pos].clone();
+                    let local_wins = incoming.version < local.version
+                        || (incoming.version == local.version
+                            && (incoming.updated_at < local.updated_at
+                                || (incoming.updated_at == local.updated_at
+                                    && incoming.author_fp > local.author_fp)));
+                    if local_wins {
+                        let rev = Self::memory_revision_of(&incoming);
+                        if !local
+                            .history
+                            .iter()
+                            .any(|r| r.version == rev.version && r.edited_at == rev.edited_at)
+                        {
+                            doc.items[pos].history.insert(0, rev);
+                            doc.items[pos].history.truncate(MEMORY_MAX_HISTORY);
+                            changed += 1;
+                        }
+                    } else {
+                        let mut merged = incoming;
+                        let mut hist = local.history.clone();
+                        hist.insert(0, Self::memory_revision_of(&local));
+                        hist.truncate(MEMORY_MAX_HISTORY);
+                        merged.history = hist;
+                        doc.items[pos] = merged;
+                        changed += 1;
+                    }
+                }
+            }
+        }
+
+        let ids: std::collections::HashSet<String> =
+            doc.items.iter().map(|i| i.id.clone()).collect();
+        for it in &mut doc.items {
+            it.links.retain(|l| ids.contains(l) && l != &it.id);
+            it.links.dedup();
+        }
+        if changed > 0 {
+            doc.schema = MEMORY_SCHEMA;
+            self.memory_doc_store(community_id, &doc)?;
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn memory_peer_can_manage(&self, community_id: &str, fp: &str) -> bool {
+        self.memory_can_manage(community_id, fp)
+    }
+
+    pub(crate) fn memory_item_visible_to(
+        &self,
+        community_id: &str,
+        viewer_fp: &str,
+        item: &MemoryItem,
+    ) -> bool {
+        self.memory_can_read(community_id, viewer_fp, item)
     }
 
     fn memory_can_manage(&self, community_id: &str, actor_fp: &str) -> bool {
@@ -513,6 +772,7 @@ impl NetworkEngine {
         doc.items.push(item.clone());
         doc.schema = MEMORY_SCHEMA;
         self.memory_doc_store(community_id, &doc)?;
+        self.memory_broadcast_item(community_id, &item);
         Ok(item)
     }
 
@@ -534,16 +794,28 @@ impl NetworkEngine {
             return Err("sem permissão para gerenciar a memória da comunidade".into());
         }
         let mut doc = self.memory_doc_load(community_id);
-        let before = doc.items.len();
-        doc.items.retain(|i| i.id != item_id);
-        if doc.items.len() == before {
+        let Some(removido) = doc.items.iter().find(|i| i.id == item_id).cloned() else {
             return Err("item não encontrado".into());
-        }
+        };
+        doc.items.retain(|i| i.id != item_id);
         for it in &mut doc.items {
             it.links.retain(|l| l != item_id);
         }
+        let tombstone = MemoryTombstone {
+            id: removido.id.clone(),
+            deleted_at: crate::identity::now_ms(),
+            deleted_by: actor_fp.to_string(),
+            version: removido.version.saturating_add(1),
+            public: removido.public,
+        };
+        doc.deleted.push(tombstone.clone());
+        doc.deleted
+            .sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at).then(a.id.cmp(&b.id)));
+        doc.deleted.truncate(MEMORY_MAX_TOMBSTONES);
         doc.schema = MEMORY_SCHEMA;
-        self.memory_doc_store(community_id, &doc)
+        self.memory_doc_store(community_id, &doc)?;
+        self.memory_broadcast_tombstone(community_id, &tombstone);
+        Ok(())
     }
 
     /// Lista com busca (título/corpo/categoria), filtro de categoria e cursor.

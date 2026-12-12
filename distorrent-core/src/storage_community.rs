@@ -259,6 +259,19 @@ impl Store {
         .ok()
     }
 
+    /// Comunidades em que o fp é membro. Usado para saber o que sincronizar
+    /// com um peer sem varrer o estado inteiro.
+    pub fn community_ids_for_member(&self, fp: &str) -> Result<Vec<String>> {
+        let conn = self.locked();
+        let mut st = conn.prepare(
+            "SELECT community_id FROM community_members WHERE fp=?1 ORDER BY community_id",
+        )?;
+        let rows = st
+            .query_map(params![fp], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn channel_rows(&self, community_id: &str) -> Result<Vec<ChannelMetaRow>> {
         let conn = self.locked();
         let mut st = conn.prepare(

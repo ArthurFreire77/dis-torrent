@@ -164,6 +164,43 @@ pub struct CommunityOwnerTransfer {
     pub to_sig: String,
 }
 
+/// Evento da fila Local Community trocado na LAN. O payload é opaco; o
+/// receptor só aceita autoria do peer autenticado e aplica a regra de merge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalEventWire {
+    pub id: String,
+    pub ts: i64,
+    pub author_fp: String,
+    pub payload: String,
+}
+
+/// Item da Community Memory no fio, sem o histórico local (que é reconstruído
+/// pelo receptor). Mantém a sincronização dentro de um orçamento previsível.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommunityMemoryItemWire {
+    pub id: String,
+    pub community_id: String,
+    pub title: String,
+    pub body: String,
+    pub category: String,
+    pub links: Vec<String>,
+    pub author_fp: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub version: u32,
+    pub public: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommunityMemoryTombstoneWire {
+    pub id: String,
+    pub deleted_at: i64,
+    pub deleted_by: String,
+    pub version: u32,
+    /// Visibilidade do item apagado: membro comum só recebe lápide pública.
+    pub public: bool,
+}
+
 pub const OWNER_TRANSFER_DOMAIN: &[u8] = b"distorrent/community-owner-transfer/v1";
 
 /// Payload canônico com domain separation e tamanho explícito por string.
@@ -231,6 +268,26 @@ pub enum SecureFrame {
     },
     CommunitySyncRequest {
         community_id: String,
+    },
+    /// Fila local ainda não confirmada por este peer (DI 9.5).
+    LocalCommunitySync {
+        community_id: String,
+        events: Vec<LocalEventWire>,
+    },
+    /// Pedido de estado da Community Memory (DI 13) ao reconectar.
+    CommunityMemoryRequest {
+        community_id: String,
+    },
+    /// Itens/tombstones visíveis para o destinatário. Merge é determinístico.
+    CommunityMemorySync {
+        community_id: String,
+        items: Vec<CommunityMemoryItemWire>,
+        tombstones: Vec<CommunityMemoryTombstoneWire>,
+    },
+    /// Confirmação de recebimento/merge; não prova leitura pela UI.
+    LocalCommunityAck {
+        community_id: String,
+        ids: Vec<String>,
     },
     CommunityState {
         community_id: String,

@@ -530,7 +530,26 @@ fn migrate(conn: &Connection) -> Result<()> {
            detail TEXT NOT NULL DEFAULT '',
            created_at INTEGER NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_integrity_failures ON integrity_failures(content_id, created_at);",
+         CREATE INDEX IF NOT EXISTS idx_integrity_failures ON integrity_failures(content_id, created_at);
+         CREATE TABLE IF NOT EXISTS local_events (
+           community_id TEXT NOT NULL,
+           id TEXT NOT NULL,
+           ts INTEGER NOT NULL,
+           author_fp TEXT NOT NULL,
+           payload TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           PRIMARY KEY(community_id, id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_local_events_ts ON local_events(community_id, ts);
+         CREATE TABLE IF NOT EXISTS local_event_syncs (
+           community_id TEXT NOT NULL,
+           event_id TEXT NOT NULL,
+           peer_fp TEXT NOT NULL,
+           synced_at INTEGER NOT NULL,
+           PRIMARY KEY(community_id, event_id, peer_fp)
+         );
+         CREATE INDEX IF NOT EXISTS idx_local_event_syncs_peer
+           ON local_event_syncs(peer_fp, community_id);",
     )?;
     Ok(())
 }

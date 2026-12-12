@@ -202,6 +202,12 @@ pub(super) async fn handle_frame(
         | SecureFrame::EmojiUpsert { .. } => {
             return f_social::handle_social(engine, peer_fp, peer_pubkey, peer_nick, frame).await;
         }
+        SecureFrame::LocalCommunitySync { .. } | SecureFrame::LocalCommunityAck { .. } => {
+            return f_local::handle_local(engine, peer_fp, peer_pubkey, peer_nick, frame).await;
+        }
+        SecureFrame::CommunityMemoryRequest { .. } | SecureFrame::CommunityMemorySync { .. } => {
+            return f_memory::handle_memory(engine, peer_fp, peer_pubkey, peer_nick, frame).await;
+        }
         SecureFrame::TunnelOffer { .. }
         | SecureFrame::TunnelAnswer { .. }
         | SecureFrame::TunnelData { .. } => {

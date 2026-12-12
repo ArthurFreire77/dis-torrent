@@ -585,6 +585,7 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
                 engine.maintain_groups();
                 engine.reannounce_voice_channels();
                 engine.reannounce_files();
+                engine.flush_local_events();
                 engine.room_tick_arc();
             }
             _ = presence_tick.tick() => {
