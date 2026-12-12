@@ -18,11 +18,11 @@ Uma funcionalidade só está pronta quando **funciona de verdade** e tem teste. 
 5. **Sem servidor central obrigatório** — qualquer infraestrutura auxiliar deve ser explícita, opcional e documentada em `AUX_SERVICES.md`.
 6. **Privacidade em logs** — nunca logar chaves privadas, corpos de mensagem ou segredos de sessão.
 
-## Assinatura de release (somente o dono)
+## Assinatura de release (mantenedor)
 
-A assinatura do manifesto e a publicação de releases são feitas
-**exclusivamente pelo dono do repositório**. Contribuidores e agentes não
-assinam nem publicam releases.
+A assinatura do manifesto e a publicação de releases são feitas pelo
+**mantenedor do repositório**. Contribuidores externos não assinam nem publicam
+releases.
 
 - **2-de-3 é obrigatório.** Duas chaves distintas; nunca use as três.
 - `verify-release.mjs` precisa dar `PASS` (exit != 0 = não publique).
