@@ -406,6 +406,10 @@ export default function ThemeShell({ designId }: {designId:string}){
   const [showCreateGroup, setShowCreateGroup] = useState(false)
   const [showGroupPanel, setShowGroupPanel] = useState(false)
   const [leaveTarget, setLeaveTarget] = useState<{ id: string; title: string; owner: boolean } | null>(null)
+  const abrirSaidaDoGrupo = async (id: string, title: string) => {
+    const owner = (await services.groupOwner(id).catch(() => null)) === identity?.fingerprint
+    setLeaveTarget({ id, title, owner })
+  }
   const [showQuitMenu, setShowQuitMenu] = useState(false)
   const [groupRosters, setGroupRosters] = useState<Record<string, [string, string][]>>({})
   useEffect(() => {
@@ -2408,7 +2412,7 @@ export default function ThemeShell({ designId }: {designId:string}){
                           <Icon d={Icons.phone} size={11} /> {callActionBusy ? 'entrando…' : `Entrar ${sala.participants.length || ''}`}
                         </button>
                       )}
-                      <button title={c.kind === 'group' ? 'Sair ou apagar o grupo' : 'Apagar conversa'} onClick={async (e) => { e.stopPropagation(); if (c.kind === 'group') { const owner = (await services.groupOwner(c.id).catch(() => null)) === identity?.fingerprint; setLeaveTarget({ id: c.id, title: c.title, owner }); return } if (!confirm(`Apagar conversa com ${c.title}?`)) return; try { await services.conversationDelete(c.id); if (selConv === c.id) setSelConv(null); refreshConvos() } catch (err: any) { setError(String(err?.message ?? err)) } }} style={{ background: 'transparent', border: 'none', color: muted, cursor: 'pointer', padding: 4, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Icon d={c.kind === 'group' ? Icons.minus : Icons.trash} size={14} /></button>
+                      <button title={c.kind === 'group' ? 'Sair ou apagar o grupo' : 'Apagar conversa'} onClick={async (e) => { e.stopPropagation(); if (c.kind === 'group') { void abrirSaidaDoGrupo(c.id, c.title); return } if (!confirm(`Apagar conversa com ${c.title}?`)) return; try { await services.conversationDelete(c.id); if (selConv === c.id) setSelConv(null); refreshConvos() } catch (err: any) { setError(String(err?.message ?? err)) } }} style={{ background: 'transparent', border: 'none', color: muted, cursor: 'pointer', padding: 4, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Icon d={c.kind === 'group' ? Icons.minus : Icons.trash} size={14} /></button>
                     </div>
                     )
                   })}
@@ -2664,6 +2668,16 @@ export default function ThemeShell({ designId }: {designId:string}){
                 <button onClick={() => { if (chamadaBloqueada.ok) startCall('video'); else setError(chamadaBloqueada.reason ?? 'só amigos podem ligar') }} disabled={!callsOk || !chamadaBloqueada.ok} title={!chamadaBloqueada.ok ? (chamadaBloqueada.reason ?? 'só amigos podem ligar') : callsOk ? 'Iniciar chamada de vídeo' : `Iniciar chamada de vídeo — ${callsUnavailableDetail}`} aria-label="Iniciar chamada de vídeo" style={{ background: 'transparent', border: 'none', color: callsOk && chamadaBloqueada.ok ? muted : t.red, cursor: callsOk && chamadaBloqueada.ok ? 'pointer' : 'not-allowed', padding: 6, borderRadius: 6, display: 'flex', opacity: callsOk && chamadaBloqueada.ok ? 1 : 0.45 }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><polygon points="23 7 13 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg></button>
                 <button onClick={() => setShowAddToCall(true)} title="Adicionar amigos à chamada" style={{ background: 'transparent', border: 'none', color: muted, cursor: 'pointer', padding: 6, borderRadius: 6, display: 'flex' }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg></button>
                 <button onClick={() => setShowCreateGroup(true)} title="Criar grupo (igual Discord)" style={{ background: inputBg, border: `1px solid ${borderColor}`, color: t.accent, cursor: 'pointer', padding: '4px 8px', borderRadius: 6, fontSize: 11, fontWeight: 800 }}>+ Grupo</button>
+                {ehGrupo && selConv && (
+                  <button
+                    onClick={() => void abrirSaidaDoGrupo(selConv, selConvObj?.title || 'Grupo')}
+                    title="Sair do grupo"
+                    aria-label="Sair do grupo"
+                    style={{ background: 'transparent', border: 'none', color: t.red, cursor: 'pointer', padding: 6, borderRadius: 6, display: 'flex' }}
+                  >
+                    <Icon d={Icons.logout} size={18} />
+                  </button>
+                )}
                 <span style={{ width: 1, height: 20, background: borderColor, margin: '0 4px' }}/>
                 {}
                 <button
@@ -3992,10 +4006,9 @@ export default function ThemeShell({ designId }: {designId:string}){
             <div style={{ marginTop: 14, paddingTop: 12, borderTop: `1px solid ${borderColor}` }}>
               <Button
                 variant="danger"
-                onClick={async () => {
-                  const owner = (await services.groupOwner(selConv).catch(() => null)) === identity?.fingerprint
+                onClick={() => {
                   setShowGroupPanel(false)
-                  setLeaveTarget({ id: selConv, title: selConvObj?.title || 'Grupo', owner })
+                  void abrirSaidaDoGrupo(selConv, selConvObj?.title || 'Grupo')
                 }}
               >
                 Sair ou apagar o grupo

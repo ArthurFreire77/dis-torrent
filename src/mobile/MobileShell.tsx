@@ -2213,6 +2213,9 @@ export default function MobileShell() {
           {isGroupConv && (
             <button aria-label="Membros do grupo" title="Membros, renomear ou remover" className="m-iconbtn" onClick={() => setShowGroupPanel(true)}><Icon d={Icons.users} size={17} /></button>
           )}
+          {isGroupConv && selConv && (
+            <button aria-label="Sair do grupo" title="Sair do grupo" className="m-iconbtn" onClick={() => { void deleteConv(selConv, selConvObj?.title || 'Grupo', true) }} style={{ color: t.red }}><Icon d={Icons.logout} size={17} /></button>
+          )}
           <button aria-label="Mais opções" title="Mais" className="m-iconbtn" onClick={() => setTopMenu((v) => !v)}><span style={{ fontSize: 18, lineHeight: 1 }}>⋯</span></button>
           {topMenu && (
             <div onClick={() => setTopMenu(false)} style={{ position: 'fixed', inset: 0, zIndex: 150, background: 'rgba(0,0,0,.4)' }}>
@@ -2222,6 +2225,7 @@ export default function MobileShell() {
                   { id: 'pins', label: `Fixadas (${pinnedMsgs.length})`, icon: Icons.pin },
                   { id: 'downloads', label: dlCount > 0 ? `Downloads (${dlCount})` : 'Downloads', icon: Icons.download },
                   ...(isChannel ? [{ id: 'members', label: 'Membros do canal', icon: Icons.users }] : []),
+                  ...(isGroupConv ? [{ id: 'leave', label: 'Sair do grupo', icon: Icons.logout }] : []),
                   { id: 'status', label: 'Meu status', icon: Icons.smile },
                 ].map((it) => (
                   <button
@@ -2232,6 +2236,7 @@ export default function MobileShell() {
                       else if (it.id === 'pins') setShowPins(true)
                       else if (it.id === 'downloads') setShowDownloads(true)
                       else if (it.id === 'members') setShowMembers(true)
+                      else if (it.id === 'leave') { if (selConv) void deleteConv(selConv, selConvObj?.title || 'Grupo', true) }
                       else if (it.id === 'status') setProfilePeer({ fp: myFp, name: identity?.nickname ?? 'você' })
                     }}
                     style={{ display: 'flex', alignItems: 'center', gap: 9, background: 'transparent', border: 'none', color: t.text, textAlign: 'left', padding: '9px 10px', borderRadius: 6, fontSize: 13, cursor: 'pointer' }}
