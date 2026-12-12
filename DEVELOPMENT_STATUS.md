@@ -10,7 +10,7 @@
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
 - Decisão do dono: tentar `1.2.0-pre-alpha` com atualização automática; se o
   pipeline não fechar, permanecer na linha `1.1.83`.
-- `origin/main` está em `43d5fb9`; o `main` local está 14 commits à frente,
+- `origin/main` está em `43d5fb9`; o `main` local está 15 commits à frente,
   ainda sem push.
 - Commits locais relevantes:
   - `5e14b33` — privacidade de chamadas 1:1 no motor;
@@ -40,6 +40,9 @@
 
 - A especificação DI cita `1.1.83`, mas o código, as tags e a última release
   continuam em `1.1.82-pre-alpha`. Nada foi bumpado nem publicado.
+- Especificação completa preservada em `docs/DI.md`; leia antes de executar
+  qualquer parte do programa. O arquivo só será removido ao final, por pedido do
+  dono.
 - Modelo principal da sessão: DeepSeek V4.1 Flash. Kimi K3.1 Pro existe nos
   provedores `nvidia`/`kilo`, mas não há troca de modelo da sessão em runtime;
   os executores são os subagentes DeepSeek configurados.
