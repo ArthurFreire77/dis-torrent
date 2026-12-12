@@ -134,7 +134,9 @@ pub(super) async fn handle_frame(
         | SecureFrame::CommunityState { .. }
         | SecureFrame::CommunityKicked { .. }
         | SecureFrame::ChannelReorder { .. }
-        | SecureFrame::CommunitySyncRequest { .. } => {
+        | SecureFrame::CommunitySyncRequest { .. }
+        | SecureFrame::CommunityOwnerOffer(_)
+        | SecureFrame::CommunityOwnerChanged { .. } => {
             return f_community::handle_community(engine, peer_fp, peer_pubkey, peer_nick, frame)
                 .await;
         }

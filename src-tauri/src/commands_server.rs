@@ -266,6 +266,45 @@ pub(crate) fn community_rename(
 }
 
 #[tauri::command]
+pub(crate) fn community_owner_offer(
+    community_id: String,
+    to_fp: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    engine(&state)?
+        .community_owner_offer(&community_id, &to_fp)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub(crate) fn community_owner_accept(
+    community_id: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    engine(&state)?
+        .community_owner_accept(&community_id)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub(crate) fn community_owner_decline(
+    community_id: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    engine(&state)?
+        .community_owner_decline(&community_id)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub(crate) fn community_owner_pending(
+    community_id: String,
+    state: State<AppState>,
+) -> Result<Option<distorrent_core::net::engine::CommunityOwnerPendingView>, String> {
+    Ok(engine(&state)?.community_owner_pending(&community_id))
+}
+
+#[tauri::command]
 pub(crate) fn role_create(
     community_id: String,
     name: String,

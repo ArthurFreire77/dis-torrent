@@ -20,6 +20,7 @@ export function MemberManager({
   onAssign,
   onUnassign,
   onKick,
+  onTransferOwner,
 }: {
   members: [string, string, string][]
   roles: RoleView[]
@@ -29,10 +30,14 @@ export function MemberManager({
   onAssign: (fp: string, roleId: string) => Promise<void>
   onUnassign: (fp: string, roleId: string) => Promise<void>
   onKick: (fp: string) => Promise<void>
+  /** Só o dono no app nativo recebe esta ação. */
+  onTransferOwner?: (fp: string) => Promise<void>
 }) {
   const [busca, setBusca] = useState('')
   const [filtroCargo, setFiltroCargo] = useState('')
   const [paraExpulsar, setParaExpulsar] = useState<[string, string] | null>(null)
+  const [paraTransferir, setParaTransferir] = useState<[string, string] | null>(null)
+  const [confirmou, setConfirmou] = useState(false)
   const [ocupado, setOcupado] = useState(false)
 
   const filtrados = useMemo(() => {
@@ -319,6 +324,20 @@ export function MemberManager({
                         <span style={{ fontSize: 11, color: ui.muted }}>todos os cargos dados</span>
                       )}
 
+                      {onTransferOwner && fp !== ownerFp && !souEu && (
+                        <Tooltip label={`Transferir propriedade para ${nick || fp.slice(0, 8)}`}>
+                          <IconButton
+                            icon="crown"
+                            label={`Transferir propriedade para ${nick || fp}`}
+                            onClick={() => {
+                              setConfirmou(false)
+                              setParaTransferir([fp, nick])
+                            }}
+                            size={30}
+                          />
+                        </Tooltip>
+                      )}
+
                       {fp !== ownerFp && (
                         <Tooltip label={`Expulsar ${nick || fp}`}>
                           <IconButton
@@ -374,6 +393,67 @@ export function MemberManager({
           A pessoa perde acesso a todos os canais deste servidor. Ela pode entrar de novo se
           outro convite for gerado. As mensagens que ela enviou continuam aqui.
         </Notice>
+      </Modal>
+
+      <Modal
+        open={paraTransferir !== null}
+        onClose={() => { if (!ocupado) setParaTransferir(null) }}
+        title="Transferir propriedade?"
+        subtitle={paraTransferir ? `${paraTransferir[1] || paraTransferir[0].slice(0, 12)} vira dono do servidor` : undefined}
+        width={520}
+        footer={
+          <>
+            <span style={{ flex: 1 }} />
+            <Button onClick={() => setParaTransferir(null)} disabled={ocupado}>
+              Cancelar
+            </Button>
+            <Button
+              variant="danger"
+              icon="crown"
+              busy={ocupado}
+              disabled={!confirmou}
+              onClick={async () => {
+                if (!paraTransferir) return
+                setOcupado(true)
+                try {
+                  await onTransferOwner?.(paraTransferir[0])
+                  setParaTransferir(null)
+                } catch {
+                  // O shell dono da ação mostra o erro real; aqui só não fecha.
+                } finally {
+                  setOcupado(false)
+                }
+              }}
+            >
+              Enviar oferta
+            </Button>
+          </>
+        }
+      >
+        <Notice tone="warning" icon="warn">
+          A pessoa precisa aceitar em até 5 minutos e estar online. Depois do aceite você deixa de
+          ser dono e vira membro — não há como desfazer sozinho.
+        </Notice>
+        <label
+          style={{
+            display: 'flex',
+            gap: 8,
+            alignItems: 'flex-start',
+            marginTop: 14,
+            fontSize: 12,
+            color: ui.text,
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={confirmou}
+            onChange={(e) => setConfirmou(e.target.checked)}
+            style={{ marginTop: 2 }}
+          />
+          Entendi que a propriedade só muda quando a outra pessoa aceitar e que eu perco os
+          poderes de dono nesse momento.
+        </label>
       </Modal>
     </div>
   )

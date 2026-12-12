@@ -1528,6 +1528,7 @@ fn malicious_state(owner: &str) -> SecureFrame {
         category: "x".into(),
         icon: "y".into(),
         is_public: true,
+        owner_transfer: None,
     }
 }
 

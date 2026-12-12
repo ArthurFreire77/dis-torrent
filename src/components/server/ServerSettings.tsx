@@ -65,6 +65,8 @@ export interface ServerSettingsProps {
   onMemberAssign: (fp: string, roleId: string) => Promise<void>
   onMemberUnassign: (fp: string, roleId: string) => Promise<void>
   onMemberKick: (fp: string) => Promise<void>
+  /** Só no app nativo; some quando ausente. */
+  onMemberTransferOwner?: (fp: string) => Promise<void>
   onBotCreate: (data: { name: string; roleId: string | null }) => Promise<void>
   onBotUpdate: (id: string, patch: { name?: string; roleId?: string | null; online?: boolean; perms?: number }) => Promise<void>
   onBotDelete: (id: string) => Promise<void>
@@ -466,6 +468,7 @@ export default function ServerSettings(props: ServerSettingsProps) {
                 onAssign={props.onMemberAssign}
                 onUnassign={props.onMemberUnassign}
                 onKick={props.onMemberKick}
+                onTransferOwner={ehDono ? props.onMemberTransferOwner : undefined}
               />
             )}
 

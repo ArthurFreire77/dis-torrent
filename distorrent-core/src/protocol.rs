@@ -139,6 +139,54 @@ pub fn handshake_transcript(
     h.finalize().as_bytes().to_vec()
 }
 
+/// Oferta de transferência de dono de um servidor. `from_fp` não viaja aqui:
+/// o receptor usa o peer autenticado da sessão.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommunityOwnerOffer {
+    pub community_id: String,
+    pub to_fp: String,
+    pub nonce: String,
+    pub at_ms: i64,
+    pub exp_ms: i64,
+    pub from_sig: String,
+}
+
+/// Prova final: as duas assinaturas cobrem o mesmo payload canônico.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommunityOwnerTransfer {
+    pub community_id: String,
+    pub from_fp: String,
+    pub to_fp: String,
+    pub nonce: String,
+    pub at_ms: i64,
+    pub exp_ms: i64,
+    pub from_sig: String,
+    pub to_sig: String,
+}
+
+pub const OWNER_TRANSFER_DOMAIN: &[u8] = b"distorrent/community-owner-transfer/v1";
+
+/// Payload canônico com domain separation e tamanho explícito por string.
+pub fn owner_transfer_sign_bytes(
+    community_id: &str,
+    from_fp: &str,
+    to_fp: &str,
+    nonce: &str,
+    at_ms: i64,
+    exp_ms: i64,
+) -> Vec<u8> {
+    let mut out =
+        Vec::with_capacity(128 + community_id.len() + from_fp.len() + to_fp.len() + nonce.len());
+    out.extend_from_slice(OWNER_TRANSFER_DOMAIN);
+    for part in [community_id, from_fp, to_fp, nonce] {
+        out.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        out.extend_from_slice(part.as_bytes());
+    }
+    out.extend_from_slice(&at_ms.to_be_bytes());
+    out.extend_from_slice(&exp_ms.to_be_bytes());
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SecureFrame {
     Msg(MessageEnvelope),
@@ -206,9 +254,16 @@ pub enum SecureFrame {
         /// antigos = privado, que é o comportamento seguro.
         #[serde(default)]
         is_public: bool,
+        /// Prova do último dono→novo dono, quando o dono atual tem uma.
+        #[serde(default)]
+        owner_transfer: Option<CommunityOwnerTransfer>,
     },
     CommunityKicked {
         community_id: String,
+    },
+    CommunityOwnerOffer(CommunityOwnerOffer),
+    CommunityOwnerChanged {
+        proof: CommunityOwnerTransfer,
     },
     ChannelMsg {
         community_id: String,

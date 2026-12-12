@@ -56,6 +56,7 @@ impl NetworkEngine {
         }
         let (description, category, icon) = self.store.community_meta(&id).unwrap_or_default();
         let is_public = self.store.community_is_public(&id).unwrap_or(false);
+        let owner_transfer = self.owner_proof(&id);
         Ok(SecureFrame::CommunityState {
             community_id: id,
             name,
@@ -69,6 +70,7 @@ impl NetworkEngine {
             category,
             icon,
             is_public,
+            owner_transfer,
         })
     }
 
