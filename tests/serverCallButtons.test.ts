@@ -9,7 +9,7 @@ const manager = readFileSync('src/services/callManager.ts', 'utf8')
 const shell = readFileSync('src/designs/ThemeShell.tsx', 'utf8')
 const mobile = readFileSync('src/mobile/MobileShell.tsx', 'utf8')
 const voiceChannels = readFileSync('distorrent-core/src/net/engine/voice_channels.rs', 'utf8')
-const fVoice = readFileSync('distorrent-core/src/net/engine/f_voice.rs', 'utf8')
+const fVoice = readFileSync('distorrent-core/src/net/engine/f_voice.rs', 'utf8').replace(/\r\n/g, '\n')
 
 test('mute no canal PUBLICA voice_state (senão o mic dos outros nunca muda)', () => {
   const mute = manager.slice(manager.indexOf('toggleMute()'))
