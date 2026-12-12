@@ -231,7 +231,7 @@ fn persist_secret(store: &Store, kp: &Keypair, identity: &Identity) -> Result<()
     #[cfg(target_os = "android")]
     {
         // Android não tem keyring neste build. O sandbox + allowBackup=false
-        // limitam o dano; a limitação está documentada em THREAT_MODEL.md.
+        // limitam o dano; a limitação está documentada em SECURITY.md.
         tracing::info!("Android: secret no SQLite (sandbox do app, allowBackup=false)");
         store.save_identity(identity, &secret).map_err(err)?;
         return Ok(());
@@ -1778,12 +1778,12 @@ fn enable_webrtc(_app: &tauri::AppHandle) {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run_mobile() {
-    std::env::set_var("DISTORRENT_DHT", "1");
+    distorrent_core::net::dht::apply_default_dht_env();
     main();
 }
 
 pub fn run() {
-    std::env::set_var("DISTORRENT_DHT", "1");
+    distorrent_core::net::dht::apply_default_dht_env();
     #[cfg(target_os = "linux")]
     isolate_fontconfig_cache_best_effort();
     main();

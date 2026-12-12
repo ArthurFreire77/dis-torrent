@@ -61,6 +61,23 @@ pub fn bit_dht_enabled() -> bool {
     )
 }
 
+/// O app liga o DHT por padrão, mas nunca sobrescreve a escolha explícita.
+pub fn should_apply_default_dht(
+    dht: Option<&std::ffi::OsStr>,
+    no_dht: Option<&std::ffi::OsStr>,
+) -> bool {
+    dht.is_none() && no_dht.is_none()
+}
+
+pub fn apply_default_dht_env() {
+    if should_apply_default_dht(
+        std::env::var_os("DISTORRENT_DHT").as_deref(),
+        std::env::var_os("DISTORRENT_NO_DHT").as_deref(),
+    ) {
+        std::env::set_var("DISTORRENT_DHT", "1");
+    }
+}
+
 pub async fn spawn_bit_dht(engine: Arc<NetworkEngine>) {
     if !bit_dht_enabled() {
         debug!(
@@ -128,5 +145,23 @@ pub async fn spawn_bit_dht(engine: Arc<NetworkEngine>) {
             let fp = fp.clone();
             tokio::task::spawn_blocking(move || eng.bit_dht_lookup_and_dial(fp));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_apply_default_dht;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn default_dht_respeita_escolha_explicita() {
+        assert!(should_apply_default_dht(None, None));
+        assert!(!should_apply_default_dht(Some(OsStr::new("0")), None));
+        assert!(!should_apply_default_dht(Some(OsStr::new("1")), None));
+        assert!(!should_apply_default_dht(None, Some(OsStr::new("1"))));
+        assert!(!should_apply_default_dht(
+            Some(OsStr::new("1")),
+            Some(OsStr::new("0"))
+        ));
     }
 }

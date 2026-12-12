@@ -196,7 +196,7 @@ fn arg(name: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
-    std::env::set_var("DISTORRENT_DHT", "1");
+    distorrent_core::net::dht::apply_default_dht_env();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
