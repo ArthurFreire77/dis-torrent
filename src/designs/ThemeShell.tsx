@@ -3192,7 +3192,7 @@ export default function ThemeShell({ designId }: {designId:string}){
                   const baixar = async () => {
                     setError(null)
                     try {
-                      await startDownload(fmeta)
+                      await startDownload(fmeta, m.direction === 'in' ? m.author_fp : undefined)
                     } catch (e: any) { setError(String(e?.message ?? e)) }
                   }
                   const salvarFigurinha = async () => {

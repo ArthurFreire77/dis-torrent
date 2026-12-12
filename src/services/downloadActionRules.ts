@@ -2,7 +2,6 @@ import type { DownloadStatus } from './downloadQueue.ts'
 import { LARGE_DOWNLOAD_BYTES, type DownloadDirPromptInfo } from './downloadDirPrompt.ts'
 
 export type DownloadActionKind =
-  | 'no-announce'
   | 'resaved'
   | 'resumed'
   | 'retried'

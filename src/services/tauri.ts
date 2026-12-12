@@ -440,6 +440,12 @@ export const tauriServices: DisTorrentServices = {
   fileAnnounce: (fid, name, size, chunks, hash, chunkHashes?: string[]) => invoke<void>('file_announce', { fileId: fid, name, size, chunks, hash, chunkHashes: chunkHashes ?? null }),
   fileRequestChunk: (fid,idx,holder) => invoke<void>('file_request_chunk', { fileId: fid, index: idx, holderFp: holder }),
   fileSendChunk: (target,fid,idx,b64) => invoke<void>('file_send_chunk', { targetFp: target, fileId: fid, index: idx, dataB64: b64 }),
+  fileRecoveryRegister: (fid, name, size, chunks, hash, ownerFp) =>
+    invoke<boolean>('file_recovery_register', { fileId: fid, name, size, chunks, hash, ownerFp }),
+  fileRecoveryPlan: (fid, missing) =>
+    invoke<import('./models').FileRecoveryPlan>('file_recovery_plan', { fileId: fid, missing }),
+  fileRecoveryRequest: (fid, holder, indices) =>
+    invoke<number>('file_recovery_request', { fileId: fid, holderFp: holder, indices }),
   spoolBegin: (fid, size, name) => invoke<{ have: number; bitmap_b64: string; dir: string }>('spool_begin', { fileId: fid, size, name }),
   spoolPut: (fid, idx, dataB64, size) => invoke<number>('spool_put', { fileId: fid, index: idx, dataB64, size }),
   spoolPutBatch: (fid, size, entries) => invoke<number>('spool_put_batch', { fileId: fid, size, entries }),

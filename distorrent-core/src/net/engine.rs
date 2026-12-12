@@ -699,6 +699,9 @@ mod voice_channels;
 #[path = "engine/files.rs"]
 mod files;
 
+#[path = "engine/recovery.rs"]
+mod recovery;
+
 #[path = "engine/frames.rs"]
 mod frames;
 
@@ -2861,6 +2864,10 @@ mod engine_tests_part2;
 #[cfg(test)]
 #[path = "engine/engine_tests/ownership.rs"]
 mod engine_tests_ownership;
+
+#[cfg(test)]
+#[path = "engine/engine_tests/recovery.rs"]
+mod engine_tests_recovery;
 
 #[cfg(test)]
 #[path = "engine/engine_relay_lock_tests.rs"]

@@ -231,7 +231,7 @@ function MobileFileCard({ m, mine, fmeta, pct, speed, status, error, announced, 
   announced: boolean
   previewUrl?: string
   previewBusy?: boolean
-  onDownload: (fileId: string) => void
+  onDownload: (meta: FileMsgMeta) => void
   onRetry: (m: StoredMessage) => void
   onPreview?: () => void
 }) {
@@ -247,7 +247,7 @@ function MobileFileCard({ m, mine, fmeta, pct, speed, status, error, announced, 
       previewBusy={previewBusy}
       progress={{ pct, speed, status, error }}
       pal={{ text: t.text, heading: t.heading, muted: t.muted, accent: t.accent, input: t.input, border: t.border, main: t.main, green: t.green, red: t.red, yellow: t.yellow }}
-      onDownload={() => onDownload(fmeta.file_id)}
+      onDownload={() => onDownload(fmeta)}
       onPreview={onPreview}
       onRetry={() => onRetry(m)}
     />
@@ -1089,11 +1089,9 @@ export default function MobileShell() {
   }, [conversations, identity?.fingerprint, refreshConvos])
   const removeFriend = useCallback(async (fp: string, nickname: string) => { if (!confirm(`Remover ${nickname || fp} dos amigos?`)) return; try { await services.friendRemove(fp); refreshFriends(); refreshConvos() } catch (err: any) { setError(String(err?.message ?? err)) } }, [refreshFriends, refreshConvos])
   const blockFriend = useCallback(async (fp: string, nickname: string) => { if (!confirm(`Bloquear ${nickname || fp}? As mensagens recebidas serão rejeitadas.`)) return; try { await services.friendBlock(fp); refreshFriends(); refreshConvos(); setNotice('Participante bloqueado') } catch (err: any) { setError(String(err?.message ?? err)) } }, [refreshFriends, refreshConvos])
-  const downloadFile = useCallback((fileId: string) => {
-    const cur = fileSwarm.files.get(fileId)
-    if (!cur) { setError('anúncio do arquivo ainda não chegou — aguarde uns segundos'); return }
+  const downloadFile = useCallback((meta: FileMsgMeta, ownerFp?: string) => {
     setError(null)
-    void startDownload({ file_id: fileId, name: cur.name, size: cur.size, chunks: cur.chunks, hash: cur.hash })
+    void startDownload(meta, ownerFp)
       .catch((e: any) => setError(String(e?.message ?? e)))
   }, [])
   const callsSupport = getCallsSupport()
@@ -1738,7 +1736,7 @@ export default function MobileShell() {
               previewUrl={previews[fmeta.file_id]}
               previewBusy={!!previewBusy[fmeta.file_id]}
               onPreview={(() => { const sf = fileSwarm.files.get(fmeta.file_id); return sf ? () => requestPreview(sf) : undefined })()}
-              onDownload={downloadFile} onRetry={resendMessage}
+              onDownload={(meta) => downloadFile(meta, msg.direction === 'in' ? msg.author_fp : undefined)} onRetry={resendMessage}
             />
           )
         : undefined

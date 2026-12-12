@@ -169,6 +169,37 @@ export interface StorageContributionView {
   max_gb: number
 }
 
+/** Fonte de recuperação: réplica com hash conferido ou dono do anúncio. */
+export interface RecoveryHolder {
+  peer_fp: string
+  verified: boolean
+  verified_at: number
+}
+
+export interface RecoveryRange {
+  start: number
+  end: number
+}
+
+/** Plano da Parte 7.8; `available` só é true com fonte online para os blocos. */
+export interface FileRecoveryPlan {
+  file_id: string
+  name: string
+  size: number
+  chunks: number
+  hash: string
+  owner_fp: string
+  missing_count: number
+  missing_ranges: RecoveryRange[]
+  next_cursor: number | null
+  holders: RecoveryHolder[]
+  known_verified: number
+  checked_peers: number
+  complete: boolean
+  available: boolean
+  reason: string | null
+}
+
 /** Visão do Storage Guard (comando `storage_guard_status`). */
 export interface StorageGuardView {
   contribution_bytes: number
@@ -699,6 +730,10 @@ export interface DisTorrentServices {
   netDiag(): Promise<NetDiag>
   /** Réplicas registradas (Parte 8); ausente fora do app nativo. */
   storageReplicaReport?(): Promise<StorageReplicaReport>
+  /** Recuperação de blocos antigos (Parte 7.8); só no app nativo. */
+  fileRecoveryRegister?(fileId: string, name: string, size: number, chunks: number, hash: string, ownerFp: string): Promise<boolean>
+  fileRecoveryPlan?(fileId: string, missing: number[]): Promise<FileRecoveryPlan>
+  fileRecoveryRequest?(fileId: string, holderFp: string, indices: number[]): Promise<number>
   /** Contribuição declarada de armazenamento (Parte 7.1). */
   storageContributionGet?(): Promise<StorageContributionView>
   storageContributionSet?(gb: number): Promise<StorageContributionView>

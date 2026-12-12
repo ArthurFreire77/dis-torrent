@@ -13,6 +13,7 @@ pub mod moderation;
 pub mod names;
 pub mod net;
 pub mod protocol;
+pub mod recovery;
 pub mod release;
 pub mod social;
 pub mod storage;

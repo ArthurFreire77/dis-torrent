@@ -14,6 +14,7 @@ import { inFlightForLimit, getDownloadSpeedLimit } from './downloadSpeed'
 import { isTauriRuntime, isAndroidRuntime, isTauriAndroid } from '../shared/runtime.ts'
 import { bytesToBase64, base64ToBytes } from '../shared/base64.ts'
 import { sleep } from '../shared/async.ts'
+import type { FileRecoveryPlan } from './models'
 
 export {
   CHUNK, MAX_CHUNKS, FILE_MARKER, FILE_PREFIX,
@@ -49,6 +50,8 @@ const INDEX_TTL_MS = 7 * 24 * 60 * 60 * 1000
 /** Teto do catálogo de anúncios remotos: flood não pode encher a memória da WebView. */
 const MAX_CATALOG_FILES = 1000
 const MAX_CATALOG_CHUNKS = 16_000_000
+/** Teto de blocos por plano no core; o swarm segue pedindo além dessa janela. */
+const RECOVERY_PLAN_BLOCKS = 4096
 
 export { encodeFileMeta as encodeFileBody, parseFileBody }
 
@@ -95,6 +98,10 @@ export interface SwarmFile {
   pendingWrites?: number
   /** Blocos com escrita em voo (não pedir de novo enquanto o disco trabalha). */
   writing?: Set<number>
+  /** Fonte de cada bloco aceito nesta sessão; base da verificação de réplica. */
+  blockSources?: Map<number, string>
+  /** Fontes do plano de recuperação: pedidos passam pela validação do core. */
+  recoverySources?: Set<string>
 }
 
 function b64(bytes: Uint8Array): string {
@@ -431,6 +438,7 @@ export class FileSwarm {
         this.lastError = 'anúncio divergente para o mesmo file_id — ignorado'
         return false
       }
+      if (!existing.owner_fp) existing.owner_fp = from_fp
       existing.seeders.add(from_fp)
       existing.lastSeen.set(from_fp, Date.now())
       if (!existing.chunkHashes && this.validChunkHashes(chunkHashes, chunks)) existing.chunkHashes = chunkHashes
@@ -446,19 +454,7 @@ export class FileSwarm {
       this.lastError = 'catálogo de arquivos cheio — anúncio ignorado'
       return false
     }
-    let ch = this.validChunkHashes(chunkHashes, chunks) ? chunkHashes : undefined
-    if (!ch) {
-      try {
-        const raw = localStorage.getItem(`distorrent:file:chunk_hashes:${file_id}`)
-        if (raw) { const parsed = JSON.parse(raw); if (this.validChunkHashes(parsed, chunks)) ch = parsed } 
-      } catch {  }
-    }
-    if (!ch) {
-      try {
-        const j = localStorage.getItem(`distorrent:filemeta:${file_id}`)
-        if (j) { const o = JSON.parse(j); if (this.validChunkHashes(o?.chunkHashes, chunks)) ch = o.chunkHashes }
-      } catch {  }
-    }
+    const ch = this.validChunkHashes(chunkHashes, chunks) ? chunkHashes : this.chunkHashesFromStore(file_id, chunks)
     const sf: SwarmFile = { file_id, name: safeName, size, chunks, hash, chunkHashes: ch, have: new ChunkSet(chunks), data: new Map(), seeders: new Set([from_fp]), owner_fp: from_fp, lastSeen: new Map([[from_fp, Date.now()]]) }
     this.files.set(file_id, sf)
     try { localStorage.setItem(`distorrent:filemeta:${file_id}`, JSON.stringify({ name: safeName, size, chunks, hash, chunkHashes: ch })) } catch {  }
@@ -468,6 +464,130 @@ export class FileSwarm {
 
   private validChunkHashes(ch: unknown, chunks: number): ch is string[] {
     return Array.isArray(ch) && ch.length === chunks && ch.every((h) => typeof h === 'string' && h.length > 0)
+  }
+
+  private chunkHashesFromStore(file_id: string, chunks: number): string[] | undefined {
+    try {
+      const raw = localStorage.getItem(`distorrent:file:chunk_hashes:${file_id}`)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (this.validChunkHashes(parsed, chunks)) return parsed
+      }
+    } catch {  }
+    try {
+      const j = localStorage.getItem(`distorrent:filemeta:${file_id}`)
+      if (j) {
+        const o = JSON.parse(j)
+        if (this.validChunkHashes(o?.chunkHashes, chunks)) return o.chunkHashes
+      }
+    } catch {  }
+    return undefined
+  }
+
+  /**
+   * Prepara o arquivo a partir do metadado da mensagem, mesmo sem anúncio ao
+   * vivo (conversa antiga). O autor é só a fonte declarada; o conteúdo segue
+   * verificado por hash bloco a bloco.
+   */
+  ensureFromMeta(meta: FileMsgMeta, ownerFp?: string): SwarmFile {
+    const existing = this.files.get(meta.file_id)
+    if (existing) {
+      if (!existing.owner_fp && ownerFp) existing.owner_fp = ownerFp
+      return existing
+    }
+    const verr = validateAnnounce(meta.size, meta.chunks)
+    if (verr) throw new Error(verr)
+    if (!meta.file_id || meta.file_id.length > 128) throw new Error('file_id inválido no metadado do arquivo')
+    const safeName = baseNameOf(meta.name).trim().slice(0, 200)
+    if (!safeName || safeName.startsWith('.')) throw new Error('nome de arquivo inválido no metadado')
+    if (!this.makeCatalogRoom(meta.chunks)) throw new Error('catálogo de arquivos cheio — não dá para preparar a recuperação')
+    const sf: SwarmFile = {
+      file_id: meta.file_id,
+      name: safeName,
+      size: meta.size,
+      chunks: meta.chunks,
+      hash: meta.hash,
+      chunkHashes: this.chunkHashesFromStore(meta.file_id, meta.chunks),
+      have: new ChunkSet(meta.chunks),
+      data: new Map(),
+      seeders: new Set(),
+      owner_fp: ownerFp ?? '',
+      lastSeen: new Map(),
+    }
+    this.files.set(meta.file_id, sf)
+    this.onChange?.()
+    return sf
+  }
+
+  /**
+   * Só devolve uma fonte quando ela serviu TODOS os blocos desta sessão. Um
+   * arquivo montado de vários peers não vira réplica verificada de ninguém.
+   */
+  singleSource(sf: SwarmFile): string | null {
+    if (sf.chunks <= 0 || sf.have.size !== sf.chunks) return null
+    const src = sf.blockSources?.get(0)
+    if (!src) return null
+    for (let i = 1; i < sf.chunks; i++) {
+      if (sf.blockSources?.get(i) !== src) return null
+    }
+    return src
+  }
+
+  /**
+   * Recuperação da Parte 7.8: registra o metadado da mensagem (quando há autor),
+   * consulta o plano no core e liga o swarm apenas às fontes com réplica
+   * verificada ou ao dono do anúncio. Sem fonte online, falha de forma honesta.
+   */
+  async recover(meta: FileMsgMeta, ownerFp?: string): Promise<FileRecoveryPlan | null> {
+    const sf = this.ensureFromMeta(meta, ownerFp)
+    await this.ensureHydrated(sf)
+    if (sf.have.size >= sf.chunks) return null
+    const missing = this.missingIndices(sf, RECOVERY_PLAN_BLOCKS)
+    if (missing.length === 0) return null
+
+    let regError: unknown = null
+    if (ownerFp && services.fileRecoveryRegister) {
+      try {
+        await services.fileRecoveryRegister(sf.file_id, sf.name, sf.size, sf.chunks, sf.hash, ownerFp)
+      } catch (e) { regError = e }
+    }
+    if (!services.fileRecoveryPlan) {
+      throw new Error('recuperação por réplica verificada disponível apenas no app nativo')
+    }
+    let plan: FileRecoveryPlan
+    try {
+      plan = await services.fileRecoveryPlan(sf.file_id, missing)
+    } catch (e) {
+      const base = describeError(e)
+      throw new Error(regError ? `${base} — registro local falhou: ${describeError(regError)}` : base)
+    }
+    if (plan.complete) return plan
+    if (!plan.available || plan.holders.length === 0) {
+      throw new Error(plan.reason || 'nenhuma fonte online com réplica verificada ou anúncio deste arquivo')
+    }
+    if (!sf.owner_fp && plan.owner_fp) sf.owner_fp = plan.owner_fp
+    // O plano lista só fontes online validadas pelo core; os pedidos a elas
+    // passam por `file_recovery_request`, que revalida réplica/dono.
+    if (!sf.recoverySources) sf.recoverySources = new Set()
+    for (const h of plan.holders) {
+      sf.recoverySources.add(h.peer_fp)
+      sf.seeders.add(h.peer_fp)
+      sf.lastSeen.set(h.peer_fp, Date.now())
+    }
+    this.lastError = null
+    this.onChange?.()
+    void this.fetchSwarm(sf)
+    return plan
+  }
+
+  private missingIndices(sf: SwarmFile, limit: number): number[] {
+    const missing: number[] = []
+    for (const i of sf.have.missing()) {
+      if (sf.writing?.has(i)) continue
+      missing.push(i)
+      if (missing.length >= limit) break
+    }
+    return missing
   }
 
   onChunkData(file_id: string, index: number, b64data: string, from_fp: string) {
@@ -526,6 +646,8 @@ export class FileSwarm {
         .then(() => this.enqueueSpoolWrite(file_id, index, b64data, sf.size))
         .then(() => {
           sf.have.add(index)
+          if (!sf.blockSources) sf.blockSources = new Map()
+          sf.blockSources.set(index, from_fp)
           sf.seeders.add(from_fp)
           sf.lastSeen.set(from_fp, Date.now())
           this.badPeers.delete(k)
@@ -553,6 +675,8 @@ export class FileSwarm {
       void services.cachePut(spoolKey(file_id, index), b64data).catch(() => {  })
     }
     sf.have.add(index)
+    if (!sf.blockSources) sf.blockSources = new Map()
+    sf.blockSources.set(index, from_fp)
     sf.seeders.add(from_fp)
     sf.lastSeen.set(from_fp, Date.now())
     this.badPeers.delete(k)
@@ -641,12 +765,7 @@ export class FileSwarm {
     await this.ensureHydrated(sf)
     // Percorrer só o que falta: com 2 milhões de blocos, materializar a lista
     // inteira (`Array.from({length: chunks})`) trava a UI por segundos.
-    const missing: number[] = []
-    for (const i of sf.have.missing()) {
-      if (sf.writing?.has(i)) continue
-      missing.push(i)
-      if (missing.length >= MAX_IN_FLIGHT * 8) break
-    }
+    const missing = this.missingIndices(sf, MAX_IN_FLIGHT * 8)
     const faltando = sf.chunks - sf.have.size
     if (faltando <= 0) { this.clearRetry(file_id); return }
 
@@ -734,7 +853,14 @@ export class FileSwarm {
     const prev = this.chunkTimers.get(k)
     if (prev !== undefined) window.clearTimeout(prev)
     this.chunkTimers.set(k, timer)
-    services.fileRequestChunk(sf.file_id, index, peer).catch((e) => {
+    // Fonte de recuperação precisa passar pela validação do core; as demais
+    // seguem o pedido normal do swarm.
+    const pedido: Promise<unknown> = sf.recoverySources?.has(peer)
+      ? (services.fileRecoveryRequest
+          ? services.fileRecoveryRequest(sf.file_id, peer, [index])
+          : Promise.reject(new Error('pedido de recuperação indisponível neste app')))
+      : services.fileRequestChunk(sf.file_id, index, peer)
+    pedido.catch((e) => {
       this.failChunk(sf, index, peer, `chunk ${index}: falha ao pedir (${describeError(e)})`)
     })
   }
@@ -979,6 +1105,8 @@ export class FileSwarm {
     if (!sf) return
     sf.have.clear()
     sf.data.clear()
+    sf.blockSources?.clear()
+    sf.recoverySources?.clear()
     sf.completed = false
     this.hydratedFiles.delete(file_id)
     // O `.part` foi descartado: a próxima escrita precisa reservar de novo.
@@ -1017,6 +1145,8 @@ export class FileSwarm {
     this.clearFileTimers(file_id)
     sf.data.clear()
     sf.have.clear()
+    sf.blockSources?.clear()
+    sf.recoverySources?.clear()
     this.spoolReady.delete(file_id)
     if (sf.onDisk && !this.sourceFiles.has(file_id)) void services.spoolDiscard(file_id).catch(() => {  })
     if (services.kind === 'native') {
@@ -1085,12 +1215,14 @@ export class FileSwarm {
     if (sf.have.size !== sf.chunks) throw new Error(`ainda faltam ${sf.chunks - sf.have.size} chunks — não dá para salvar`)
     if (this.saving.has(sf.file_id)) throw new Error('salvamento já em andamento para este arquivo')
     const safeName = baseNameOf(sf.name) || 'arquivo'
+    // Só marca réplica de quem serviu o arquivo inteiro nesta sessão.
+    const fonte = this.singleSource(sf)
     this.saving.add(sf.file_id)
     try {
       // Arquivo grande RECEBIDO: o spool já está no disco; só falta verificar
       // e mover. (Quem está SEMEANDO grande não tem spool: o arquivo já é dele.)
       if (sf.onDisk && isTauri() && !this.sourceFiles.has(sf.file_id)) {
-        const saved = await services.spoolFinish(sf.file_id, safeName, sf.size, sf.hash, sf.owner_fp)
+        const saved = await services.spoolFinish(sf.file_id, safeName, sf.size, sf.hash, fonte)
         sf.savedPath = saved
         return saved
       }
@@ -1107,7 +1239,7 @@ export class FileSwarm {
             savedPath = await tauriInvoke<string>('save_file_stream', {
               jobId, name: safeName, dataB64: b64(c), flush: ultimo, totalBytes: sf.size,
               expectBlake3: ultimo ? sf.hash : null,
-              fileId: sf.file_id, sourceFp: sf.owner_fp,
+              fileId: sf.file_id, sourceFp: fonte,
             })
           }
           if (typeof savedPath !== 'string' || !savedPath.trim()) savedPath = safeName

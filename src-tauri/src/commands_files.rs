@@ -417,6 +417,48 @@ pub(crate) fn file_send_chunk(
         .map_err(err)
 }
 
+/// Registro de metadados de mensagem antiga (DI 7.8) para o plano achar o
+/// autor e as réplicas. Não anuncia e não baixa nada.
+#[tauri::command]
+pub(crate) fn file_recovery_register(
+    file_id: String,
+    name: String,
+    size: u64,
+    chunks: u32,
+    hash: String,
+    owner_fp: String,
+    state: State<AppState>,
+) -> Result<bool, String> {
+    engine(&state)?
+        .file_recovery_register(&file_id, &name, size, chunks, &hash, &owner_fp)
+        .map_err(err)
+}
+
+/// Plano de recuperação (DI 7.8): blocos ausentes do lado local + fontes
+/// verificadas online. Não baixa nada sozinho; só declara o que é possível.
+#[tauri::command]
+pub(crate) fn file_recovery_plan(
+    file_id: String,
+    missing: Vec<u32>,
+    state: State<AppState>,
+) -> Result<distorrent_core::recovery::RecoveryPlan, String> {
+    engine(&state)?
+        .file_recovery_plan(&file_id, &missing)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub(crate) fn file_recovery_request(
+    file_id: String,
+    holder_fp: String,
+    indices: Vec<u32>,
+    state: State<AppState>,
+) -> Result<usize, String> {
+    engine(&state)?
+        .file_recovery_request(&file_id, &holder_fp, &indices)
+        .map_err(err)
+}
+
 const STREAM_EXIF_STRIP_MAX: u64 = 32 * 1024 * 1024;
 
 fn hash_stream_file(path: &std::path::Path) -> Result<String, String> {

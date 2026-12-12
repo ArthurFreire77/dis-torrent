@@ -20,19 +20,18 @@ async function confirmLargeDestination(meta: FileMsgMeta): Promise<boolean> {
   })
 }
 
-export async function startDownload(meta: FileMsgMeta): Promise<DownloadActionKind> {
+export async function startDownload(meta: FileMsgMeta, ownerFp?: string): Promise<DownloadActionKind> {
   const sf = fileSwarm.files.get(meta.file_id)
   const queued = downloadManager.get(meta.file_id)
   const complete = !!sf && sf.chunks > 0 && sf.have.size >= sf.chunks
   const kind = decideDownloadAction(complete, queued?.status)
-  if (kind === 'no-announce') {
-    throw new Error('o anúncio deste arquivo ainda não chegou — aguarde uns segundos')
-  }
   if (kind === 'resumed') {
+    if (!sf) await fileSwarm.recover(meta, ownerFp)
     downloadManager.resume(meta.file_id)
     return kind
   }
   if (kind === 'retried') {
+    if (!sf) await fileSwarm.recover(meta, ownerFp)
     downloadManager.retry(meta.file_id)
     return kind
   }
@@ -43,6 +42,11 @@ export async function startDownload(meta: FileMsgMeta): Promise<DownloadActionKi
   if (kind === 'resaved') {
     if (sf) await fileSwarm.download(sf)
     return kind
+  }
+  // Conversa antiga: sem anúncio ou sem fonte viva, o plano da Parte 7.8
+  // decide se há réplica verificada/dono online. Sem fonte, o erro é honesto.
+  if (!sf || (sf.have.size < sf.chunks && sf.seeders.size === 0)) {
+    await fileSwarm.recover(meta, ownerFp)
   }
   downloadManager.enqueue({
     file_id: meta.file_id,

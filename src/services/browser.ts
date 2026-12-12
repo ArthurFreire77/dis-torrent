@@ -1375,6 +1375,25 @@ export const browserServices: DisTorrentServices = {
     } catch {  }
     return Promise.resolve()
   },
+  fileRecoveryRegister: () => Promise.resolve(false),
+  fileRecoveryPlan: (fileId: string) => Promise.resolve({
+    file_id: fileId,
+    name: '',
+    size: 0,
+    chunks: 0,
+    hash: '',
+    owner_fp: '',
+    missing_count: 0,
+    missing_ranges: [],
+    next_cursor: null,
+    holders: [],
+    known_verified: 0,
+    checked_peers: 0,
+    complete: false,
+    available: false,
+    reason: 'recuperação por réplica verificada disponível apenas no app nativo',
+  }),
+  fileRecoveryRequest: () => Promise.reject(new Error('recuperação por réplica verificada disponível apenas no app nativo')),
 
   // Sem disco no navegador: o fileSwarm cai no caminho em memória.
   spoolBegin: () => Promise.reject(new Error('download em disco disponível apenas no app nativo')),

@@ -496,7 +496,7 @@ etapa.
 | 7.5 | Criptografia de réplicas | Ausente | — | não existe plano de dados de réplicas |
 | 7.6 | Retenção | Parcial | 30 dias no catálogo, teto e renovação | políticas por servidor/categoria |
 | 7.7 | IMR | Parcial | pontuação, evicção segura, última cópia, 18 testes | réplicas não alimentadas pela rede |
-| 7.8 | Recuperação de mensagens antigas | Parcial | swarm existente | integrar ao Guard/IMR e retomar por cursor |
+| 7.8 | Recuperação de mensagens antigas | Completa | plano por réplica verificada + cursor, registro de metadado e fontes online, 15 testes | histórico de texto continua local (recuperação cobre blocos de arquivo) |
 | 8 | Replica Intelligence | Parcial | `replica.rs` + testes | sem registro automático no fluxo de rede |
 | 9.1 | Arquitetura P2P | Parcial | TCP/UDP, DHT, STUN, punch, relays existentes | relay MQTT frágil/sem TLS |
 | 9.2 | Pontos únicos de falha | Bloqueada | múltiplos brokers/entradas não configuráveis | decisão do dono sobre TLS/auth/broker |
