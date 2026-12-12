@@ -273,8 +273,13 @@ impl KeyedBuckets {
     }
 
     fn check_at(&mut self, key: &str, units: f64, now: Instant) -> bool {
-        if self.cells.len() > MAP_CAP {
-            self.cells.clear();
+        if !self.cells.contains_key(key) && self.cells.len() >= MAP_CAP {
+            // Nunca zerar o mapa: isso devolveria o burst a todas as
+            // identidades. Só quem já reabasteceu pode sair.
+            self.prune_refilled(now);
+            if self.cells.len() >= MAP_CAP {
+                return false;
+            }
         }
         let cell = self.cells.entry(key.to_string()).or_insert(Cell {
             tokens: self.burst,

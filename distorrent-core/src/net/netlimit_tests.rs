@@ -153,6 +153,37 @@ fn manutencao_so_remove_buckets_reabastecidos() {
 }
 
 #[test]
+fn mapa_cheio_nao_devolve_burst_para_todos() {
+    let t0 = Instant::now();
+    let mut b = KeyedBuckets::new(1, 2);
+    assert!(b.check_at("vitima", 1.0, t0));
+    assert!(b.check_at("vitima", 1.0, t0));
+    assert!(!b.check_at("vitima", 1.0, t0));
+
+    for i in 0..MAP_CAP {
+        b.check_at(&format!("atacante{i}"), 1.0, t0);
+    }
+
+    assert!(
+        !b.check_at("vitima", 1.0, t0),
+        "mapa cheio não pode devolver o burst de quem já gastou"
+    );
+    assert!(
+        !b.check_at("nova", 1.0, t0),
+        "identidade nova é recusada em vez de derrubar o mapa inteiro"
+    );
+
+    assert!(
+        b.check_at("nova", 1.0, t0 + Duration::from_secs(10)),
+        "a manutenção libera espaço quando as células reabastecem"
+    );
+    assert!(
+        b.cells.contains_key("vitima"),
+        "quem ainda não reabasteceu continua limitado"
+    );
+}
+
+#[test]
 fn snapshot_conta_rejeicoes() {
     let l = limiter();
     let mut cfg = Limits::default();
