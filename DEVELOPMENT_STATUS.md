@@ -81,6 +81,26 @@
 
 ## Concluído nesta etapa
 
+### P0: injeção de comando ao abrir release (`updater.rs`)
+
+- `open_release_page` concatenava a URL em `cmd /C start`, então `&`, `|` ou
+  `^` na URL viravam comando do Windows. Agora a URL passa por
+  `release_page_allowed` (HTTPS, host e caminho oficiais, sem query/fragmento e
+  só caracteres seguros) e o Windows abre por `ShellExecuteW`, sem shell.
+- `open_external` usa o mesmo helper; a duplicação de código do Windows saiu.
+- Testes cobrem `&`, `?`, `%`, repositório parecido, host errado e HTTP puro.
+
+### Regra 7.3: prévia de mídia só com clique
+
+- O desktop e o celular baixavam prévia de imagem/vídeo sozinhos ao ver o
+  anúncio, e a figurinha baixava ao montar o card. Isso violava a Parte 7.3.
+- Agora o card mostra “Ver prévia” para mídia dentro do limite e só então chama
+  `prepareMedia`; a figurinha mostra “Ver figurinha” e só busca depois do clique.
+- O cache de 7 dias continua valendo para os bytes que o usuário pediu; a
+  montagem a partir de blob já presente não faz rede.
+- Limites mantidos: imagem até 7 MB e vídeo até 40 MB para prévia; acima disso
+  só “Baixar”. Nada é transcodificado.
+
 ### Privacidade de chamadas 1:1 (`5e14b33`)
 
 - O motor é a autoridade: chamada 1:1 de quem não é amizade aceita é recusada por
@@ -247,29 +267,94 @@
 
 ## Auditorias concluídas
 
-Quatro auditorias somente-leitura foram executadas antes das correções:
+Quatro auditorias somente-leitura foram executadas antes das correções. Nenhum
+subagente rodou build, teste, commit ou alteração: os achados abaixo vêm de leitura
+de código e estão marcados como não validados em runtime quando é o caso.
 
-1. **Armazenamento distribuído.** Não existe motor de replicação, quotas por
-   servidor, IMR ou proteção automática da última cópia. O catálogo de arquivos
-   crescia sem teto e o KV de chunk hashes era peso morto. O Storage Guard desta
-   etapa fechou o crescimento básico com teto por dono/global e retenção de 30
-   dias; contribuição de 1–10 GB, quota por servidor, IMR e evicção inteligente
-   continuam ausentes.
-2. **Identidade e experiência.** A migração entre dispositivos está mesclada na
-   `main`, mas ainda não foi validada com dois aparelhos; a transferência de
-   propriedade de servidor está implementada no core desde `e9ed97a`, com prova
-   assinada pelos dois lados, e também aguarda teste real. O texto de UI que
-   prometia transferência foi corrigido. Presença e mapa de rede exigem validação
-   de privacidade e de estado real antes de evoluir.
-3. **Release/auto-update.** O cliente compara o núcleo `N.N.N`, exige manifesto
-   assinado 2-de-3 e trust root embutida. Publicar `1.2.0` exige tag `v1.2.0`,
-   manifesto `1.2.0-pre-alpha`, quatro assets e `verify-release.mjs` com `PASS`.
-4. **Rede P2P.** O relay MQTT público é ponto único de falha e não usa TLS; o
-   core só liga o DHT com `DISTORRENT_DHT=1`, enquanto o app força a variável; o
-   STUN cacheava falha por 60 s; o punch enviava sonda UDP para a porta TCP. As
-   três últimas foram corrigidas nesta etapa: falha do STUN expira em 10 s, o
-   cache é invalidado ao trocar de modo e o punch virou TCP-only com a porta
-   externa correta. O relay sem TLS e a política de DHT no core seguem pendentes.
+### Achados consolidados e prioridade
+
+| Prioridade | Achado | Evidência | Estado |
+|---|---|---|---|
+| P0 | Injeção de comando em `open_release_page` no Windows (`cmd /C start` concatenava a URL) | `src-tauri/src/updater.rs:430` | **Corrigido nesta etapa**: allowlist de página e `ShellExecuteW`, com teste |
+| P0 | Relay MQTT público em porta 1883 sem TLS, com brokers fixos | `net/relay.rs`, `net/relay_mqtt.rs` | Aberto; exige decisão de TLS/autenticação ou broker próprio |
+| P0 | DHT “opt-in” na documentação, mas ligada pelo app antes de subir o motor | `src-tauri/src/lib.rs:1781,1786`, `host/src/main.rs:199` | Aberto; alinhar produto e consentimento |
+| P0 | Job `core-net` do CI com `continue-on-error` e suíte que engole falha | `.github/workflows/ci.yml:79,100-114` | Aberto; gate de rede não bloqueia regressão |
+| P0 (potencial) | Sem teto de participantes de chamada em mesh; autorização de frames `CallRoom` não confirmada | `callManager.ts`, `call_room.rs` | Validar antes de declarar seguro |
+| P1 | `release.yml` publica assets sem exigir manifesto assinado 2-de-3 | `.github/workflows/release.yml:265-279` | Aberto; publicação manual continua correta |
+| P1 | Prévia de imagem/vídeo baixa bytes sozinha, violando a regra 7.3 | `src/services/fileRules.ts:79-105`, shells | **Corrigido nesta etapa** (ver abaixo) |
+| P1 | `PermissionKind::Other` liberado de forma genérica na WebView | `src-tauri/src/lib.rs` | Aberto; restringir ao caso de captura de tela |
+| P1 | Sem revogação de dispositivo; segredo Android guardado em SQLite | auditoria de segurança | Aberto |
+| P1 | Sem Adaptive Delivery; escolha de rota é só contagem de falhas | `engine/privacy.rs`, `engine/session.rs` | Aberto |
+| P1 | Fallback de relay de chamadas desativado; diagnóstico diz “sem áudio-via-relay” | `callRelayFallback.ts`, `callIce.ts` | Estado ambíguo; alinhar código e texto |
+| P1 | `PresenceEngine.since` reiniciado a cada heartbeat de 30 s | `social_profiles.rs`, `runtime.rs:590-605` | Aberto; “há X tempo” mente |
+| P2 | Inbox do relay ainda usa `distorrent_r_<fp>` cru | `engine/bitdht.rs`, `runtime.rs` | Aberto; migração compatível |
+| P2 | STUN público revela IP a terceiros mesmo em modo cifrado | `net/stun.rs` | Aberto; STUN configurável |
+| P2 | Sem presença multi-dispositivo (`fp` único) | `social.rs` | Aberto |
+| P2 | `ROADMAP.md` desatualizado em relação ao código | `ROADMAP.md:5-30` | Aberto |
+
+### Armazenamento distribuído
+
+- Não existe motor de replicação, quotas por servidor, IMR, Replica Intelligence
+  nem proteção automática da última cópia. O catálogo de arquivos crescia sem teto
+  e o KV de chunk hashes era peso morto. O Storage Guard desta etapa fechou o
+  crescimento básico com teto por dono/global e retenção de 30 dias; contribuição
+  de 1–10 GB, quota por servidor, IMR e evicção inteligente continuam ausentes.
+- Prévia de imagem/vídeo disparava download automático ao renderizar o anexo, o
+  que contraria a Parte 7.3. A correção exige ação explícita do usuário e está
+  coberta por teste de regra.
+- O StormVault lista backups sem recalcular hash; “aparece na lista” não prova
+  integridade. A verificação de conteúdo precisa ocorrer na listagem e após a
+  restauração.
+- O EXIF é removido depois do hash no fluxo de arquivo; isso pode tornar o hash
+  armazenado diferente do byte final. O pipeline precisa decidir a ordem e cobrir
+  os dois caminhos (`save_file` e `save_file_stream`).
+
+### Rede P2P
+
+- O relay MQTT público é ponto único de falha e não usa TLS. Sem broker próprio,
+  metadados e frames de controle trafegam em claro; um broker hostil pode negar
+  serviço ou manipular entrega.
+- O core só liga o DHT com `DISTORRENT_DHT=1`, mas o app define a variável antes
+  de subir o motor. A documentação diz “opt-in”; o produto liga por padrão.
+- O STUN cacheava falha por 60 s e o punch enviava sonda UDP para a porta TCP. As
+  duas foram corrigidas nesta etapa: falha do STUN expira em 10 s, o cache é
+  invalidado ao trocar de modo e o punch virou TCP-only com a porta externa
+  correta.
+- Self-healing existe (backoff até 15 s, ping, outbox com requeue, proxy após
+  falhas), mas não há limite total de tentativas por peer nem teste de partição
+  longa.
+- Adaptive Delivery não existe como especificado: há failover reativo por
+  contagem de falhas, sem pontuação de latência, perda, jitter ou privacidade.
+- O fallback de relay das chamadas está desativado no frontend; a chamada falha
+  sem caminho alternativo em NAT restritivo. O texto do diagnóstico reconhece isso,
+  mas os arquivos de fallback continuam no repositório.
+
+### Identidade, experiência, apps e chamadas
+
+- A migração entre dispositivos está mesclada na `main`, mas ainda não foi
+  validada com dois aparelhos; a transferência de propriedade de servidor está
+  implementada no core desde `e9ed97a`, com prova assinada pelos dois lados, e
+  também aguarda teste real. O texto de UI que prometia transferência foi
+  corrigido.
+- Network Map: não existe tela nem payload de mapa. O `ConnectionDiagnostics` é
+  local, não mostra IP e abrevia fingerprints de terceiros. O anúncio de
+  descoberta já usa tópico derivado (`bbca1cb`), mas o inbox do relay continua com
+  o fingerprint cru.
+- Universal Activity Stream: o core grava `audit_log` por comunidade e a API
+  `auditList` existe, mas nenhuma tela a consome; não há stream global, cursor nem
+  paginação. Community Memory não existe (busca, pins, bookmarks e threads não
+  substituem).
+- Presença: TTL de 90 s, refresh de 30 s e queda de link marca offline de
+  imediato. Defeitos: `since` reiniciado pelo heartbeat, status desconhecido vira
+  `online` (fail-open) e não há presença por dispositivo.
+- Aplicativos: o que existe é a ponte local de bots (`/v1`, loopback, segredo no
+  caminho, limites de corpo e taxa), sem sandbox de SO e sem API de apps de
+  terceiros. Chamadas: mesh puro, um `RTCPeerConnection` por peer, sem teto de
+  participantes; Adaptive Calls é só auto-downgrade por perda/jitter e objetos
+  colaborativos não existem.
+- Release/auto-update: o cliente compara o núcleo `N.N.N`, exige manifesto
+  assinado 2-de-3 e trust root embutida. O fluxo manual está correto; o workflow
+  de release do CI ainda não exige o manifesto.
 
 ## Validações executadas
 
@@ -283,7 +368,13 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
 | 2026-12-11 | `cargo test --lib` | 435 passaram, 0 falharam |
 | 2026-12-11 | `cargo clippy --lib --tests` | sem erros; avisos preexistentes |
 | 2026-12-11 | `cargo check --lib` (`src-tauri`) | passou |
-| 2026-12-11 | `cargo clippy --lib` (`src-tauri`) | sem erros; 18 avisos preexistentes |
+| 2026-12-12 | `cargo test --lib updater::tests` (`src-tauri`) | 15 passaram, 0 falharam |
+| 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou |
+| 2026-12-12 | `cargo check --all-targets` (`src-tauri`) | passou; 2 avisos preexistentes |
+| 2026-12-12 | `npm run typecheck` | passou |
+| 2026-12-12 | `npm run lint` | passou |
+| 2026-12-12 | `npm run test:unit` | 1013 passaram, 0 falharam |
+| 2026-12-12 | `npm run build` | passou |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
@@ -301,33 +392,64 @@ etapa.
 | Autorização de estado de comunidade | Completa no código | `3313def` + testes | teste com dono e membro reais |
 | PEX com vínculo social | Completa no código | `3313def` + teste | validar em rede |
 | Storage Guard de anúncios | Parcial | `017eda4`, `84a9b80`, `e57e502`, `40e7160`, `abe591c` + testes | quota por servidor, IMR e contribuição |
+| Contribuição de 1–10 GB por dispositivo | Ausente | auditoria de armazenamento | projetar quota e onboarding |
+| Quota por servidor e por usuário | Ausente | auditoria de armazenamento | implementar no Storage Guard |
+| Replicação/Replica Intelligence/IMR | Ausente | auditoria de armazenamento | projetar antes de implementar |
+| Proteção da última cópia | Ausente | auditoria de armazenamento | implementar com registro de indisponibilidade |
+| Download automático de prévias | Defeituosa (regra 7.3) | `fileRules.ts:79-105`, shells | exigir ação explícita |
+| StormVault | Parcial | backup local e testes existentes | verificar hash na listagem/restauração |
+| Ordem hash × EXIF | Defeituosa | `save_file_stream` | unificar pipeline antes do hash |
 | NAT/STUN/punch TCP | Corrigido no código | `9832120` + testes | validar em NAT real com dois peers |
+| Relay MQTT | Defeituosa (sem TLS) | `relay.rs`, `relay_mqtt.rs` | decidir TLS/autenticação ou broker próprio |
+| DHT | Divergente do contrato | `lib.rs`, `host/src/main.rs` | alinhar opt-in ou consentir na UI |
+| Adaptive Delivery | Ausente | `engine/privacy.rs`, `engine/session.rs` | pontuar latência/perda/privacidade |
+| Self-healing | Parcial | backoff, ping, outbox | testar partição longa |
 | Soundboard nas chamadas | Corrigido no código | `915bfdb` + 1012 testes | validar áudio com dois peers reais |
 | Sair do grupo | Completo no código | `ba68d05` | validar dono e membro em dois clientes |
-| Replicação/última cópia | Ausente | auditoria de armazenamento | projetar antes de implementar |
-| StormVault | Parcial | backup local e testes existentes | validar restauração completa |
 | Migração entre dispositivos | Completa no código, não validada em dois aparelhos | `4d4a686`, `2d944b0`, `73a536d` + testes do protocolo | testar pareamento real; avaliar revogação |
+| Revogação de dispositivo | Ausente | auditoria de segurança | implementar com registro assinado |
 | Transferência de propriedade | Completa no código, sem teste em dois peers | `e9ed97a`, `8ce65a7` + 7 testes Rust e 11 TS | testar oferta, aceite e sincronização offline |
-| Network Map/Activity/Memory | Não validada | diagnóstico local sem IP; anúncio hasheado em `bbca1cb` | derivar o inbox do relay |
-| Presença distribuída | Parcial | store/presença existentes | sincronização multi-dispositivo |
+| Network Map | Ausente | diagnóstico local sem IP; anúncio hasheado em `bbca1cb` | criar mapa com IDs temporários e derivar inbox |
+| Universal Activity Stream | Ausente (API sem tela) | `audit_log`, `auditList` | criar timeline com cursor e gate de moderador |
+| Community Memory | Ausente | busca/pins/bookmarks existentes | projetar com consentimento explícito |
+| Presença distribuída | Parcial/defeituosa | TTL e link OK; `since` e multi-dispositivo | corrigir `since`; presença por dispositivo |
+| Ecossistema de apps | Parcial (só bots) | ponte `/v1` com limites | sandbox, API versionada e assinatura |
+| Chamadas adaptativas | Parcial | `callQuality.ts`, auto-downgrade | cap de participantes e Adaptive Calls |
+| Objetos colaborativos | Ausente | — | projetar após P0/P1 de chamadas |
+| Fallback de relay de chamadas | Desativado/ambíguo | `callRelayFallback.ts` | alinhar código e diagnóstico |
+| Updates Windows | Completo no código | manifesto 2-de-3 + testes | teste real de auto-update |
+| Updates Linux/Android | Pendente | — | validar pacote, assinatura e rollback |
+| CI de release | Defeituosa | `release.yml:265-279` sem manifesto | exigir `verify-release.mjs` = `PASS` |
 | Release 1.2.0 + auto-update | Pendente | pipeline existente | executar só com autorização |
 
 ## Próximas tarefas
 
-1. Validar o soundboard com dois peers reais: voz, efeitos, mute por pessoa e
+1. P0 de injeção em `open_release_page` e prévia automática de mídia (regra 7.3):
+   feitos nesta etapa, com testes e gates verdes.
+2. Corrigir a integridade do StormVault: hash verificado na listagem e depois da
+   restauração, e alinhar a ordem hash × EXIF em `save_file_stream`.
+3. Alinhar a DHT ao opt-in documentado ou pedir consentimento explícito na UI;
+   nenhuma das duas opções deve expor IP sem o usuário saber.
+4. Decidir com o dono o caminho do relay: TLS/autenticação no MQTT ou broker
+   comunitário configurável; até lá, documentar o risco e não declarar a rede
+   “sem pontos únicos”.
+5. Tornar `core-net` bloqueante no CI depois de estabilizar a suíte.
+6. Corrigir `PresenceEngine.since` e o fail-open de status desconhecido; depois
+   avaliar presença multi-dispositivo.
+7. Validar o cap de participantes de chamada e a autorização de `CallRoom` antes
+   de expor salas maiores.
+8. Validar o soundboard com dois peers reais: voz, efeitos, mute por pessoa e
    modo relay. Depende de instalação e dispositivos disponíveis.
-2. Testar o pareamento da migração em dois aparelhos reais, incluindo a senha do
+9. Testar o pareamento da migração em dois aparelhos reais, incluindo a senha do
    cofre e a limpeza do aparelho antigo.
-3. Fazer push dos commits quando o dono autorizar.
-4. Derivar o inbox do relay (`distorrent_r_<fp>`), com migração compatível; o
-   anúncio público já usa tópico hasheado.
-5. Testar a transferência de propriedade entre dois clientes reais: oferta,
-   aceite, expiração, membro offline sincronizando e recusa de prova forjada.
-6. Evoluir o Storage Guard: quota por servidor, contribuição de 1–10 GB, IMR com
-   proteção da última cópia e registro honesto de indisponibilidade.
-7. Só então preparar `1.2.0-pre-alpha`: notas verificáveis, bump, builds Windows/
-   Linux/Android, manifesto assinado, `PASS` e teste real de auto-update.
-8. Manter este arquivo atualizado a cada bloco; não declarar teste não executado.
+10. Testar a transferência de propriedade entre dois clientes reais: oferta,
+    aceite, expiração, membro offline sincronizando e recusa de prova forjada.
+11. Evoluir o Storage Guard: quota por servidor, contribuição de 1–10 GB, IMR com
+    proteção da última cópia e registro honesto de indisponibilidade.
+12. Fazer push dos commits quando o dono autorizar; só então preparar
+    `1.2.0-pre-alpha` com notas verificáveis, builds, manifesto assinado, `PASS` e
+    teste real de auto-update.
+13. Manter este arquivo atualizado a cada bloco; não declarar teste não executado.
 
 ## Bloqueios
 

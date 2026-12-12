@@ -3,6 +3,9 @@
 > Prompt recebido em 2026-12-12. Preservado integralmente para leitura obrigatória
 > antes de qualquer bloco do programa DI. A versão de referência citada é `1.1.83`,
 > mas o código e a última release verificados estão em `1.1.82-pre-alpha`.
+> Este arquivo só deve ser removido quando todo o programa estiver concluído e o
+> dono confirmar a remoção (pedido original: "salva esse objetivo num md e quando
+> terminar apaga o md").
 
 # DI
 
@@ -1407,3 +1410,9 @@ O DisTorrent deve evoluir para uma plataforma de comunicação com:
 **A meta não é apenas adicionar funcionalidades. É construir uma infraestrutura de comunicação descentralizada que seja realmente utilizável, confiável, sustentável e independente de serviços centralizados obrigatórios.**
 
 Comece pela auditoria real da versão existente e avance para implementações verificáveis, utilizando Kimi como coordenador e DeepSeek como equipe de execução sempre que disponíveis.
+
+---
+
+> **Nota de encerramento:** este arquivo deve ser apagado somente quando todo o
+> programa DI estiver concluído e o dono confirmar a remoção. Até lá, é a fonte
+> oficial do objetivo e deve ser lido antes de cada bloco.
