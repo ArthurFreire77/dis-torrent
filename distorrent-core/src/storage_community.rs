@@ -555,6 +555,35 @@ impl Store {
         Ok(())
     }
 
+    /// Troca o dono e ajusta os papéis na MESMA transação: o antigo só perde
+    /// `owner` se ainda era dono, e o novo vira `owner` sem perder o apelido.
+    pub fn community_owner_set(&self, id: &str, old_owner: &str, new_owner: &str) -> Result<()> {
+        let mut conn = self.locked();
+        let tx = conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE communities SET owner_fp=?2 WHERE id=?1 AND owner_fp=?3",
+            params![id, new_owner, old_owner],
+        )?;
+        if n != 1 {
+            return Err(DistorrentError::Protocol(
+                "o dono do servidor já mudou — recarregue e tente de novo".into(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO community_members(community_id,fp,nickname,role,joined_at)
+             VALUES(?1,?2,'','owner',?3)
+             ON CONFLICT(community_id,fp) DO UPDATE SET role='owner'",
+            params![id, new_owner, crate::identity::now_ms()],
+        )?;
+        tx.execute(
+            "UPDATE community_members SET role='member'
+             WHERE community_id=?1 AND fp=?2 AND role='owner'",
+            params![id, old_owner],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn community_remove_local(&self, community_id: &str) -> Result<()> {
         let mut conn = self.locked();
         let tx = conn.transaction()?;

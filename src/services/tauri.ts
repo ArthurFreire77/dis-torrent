@@ -162,6 +162,18 @@ export const tauriServices: DisTorrentServices = {
 
   communityRename: (communityId, name) => invoke<void>('community_rename', { communityId, name }),
 
+  communityOwnerOffer: (communityId, toFp) =>
+    invoke<void>('community_owner_offer', { communityId, toFp }),
+
+  communityOwnerAccept: (communityId) =>
+    invoke<void>('community_owner_accept', { communityId }),
+
+  communityOwnerDecline: (communityId) =>
+    invoke<void>('community_owner_decline', { communityId }),
+
+  communityOwnerPending: (communityId) =>
+    invoke<import('./models').OwnerTransferOffer | null>('community_owner_pending', { communityId }),
+
   sendChannelMessage: (communityId, channelId, body) =>
     invoke<StoredMessage>('send_channel_message', { communityId, channelId, body }),
 

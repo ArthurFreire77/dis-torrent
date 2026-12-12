@@ -692,6 +692,16 @@ export const browserServices: DisTorrentServices = {
     return Promise.resolve()
   },
 
+  // Transferência exige assinatura dos dois lados no core; o navegador não tem autoridade.
+  communityOwnerOffer: () =>
+    Promise.reject(new Error('transferência de propriedade só existe no app nativo')),
+  communityOwnerAccept: () =>
+    Promise.reject(new Error('transferência de propriedade só existe no app nativo')),
+  communityOwnerDecline: () =>
+    Promise.reject(new Error('transferência de propriedade só existe no app nativo')),
+  communityOwnerPending: () =>
+    Promise.reject(new Error('transferência de propriedade só existe no app nativo')),
+
   joinPublicCommunity: (hostFp, communityId) => {
     // Modo navegador não tem host remoto: só existe o servidor desta máquina.
     const list = readList<import('./models').CommunityView>(WEB_KEYS.communities)

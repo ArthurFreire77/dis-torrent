@@ -31,7 +31,9 @@ use crate::net::vtunnel::{
     decode_envelope, encode_frag, encode_full, tunnel_key, tunnel_transcript, virtual_ipv6, TunMsg,
     TunnelPending, TunnelReassembler, TunnelSession, TUN_FRAG_MAX, TUN_FRAME_MAX,
 };
-use crate::protocol::{HandshakeFrame, MessageEnvelope, SecureFrame};
+use crate::protocol::{
+    CommunityOwnerOffer, CommunityOwnerTransfer, HandshakeFrame, MessageEnvelope, SecureFrame,
+};
 use crate::storage::{
     BotPatch, BotRow, ChannelMetaRow, Conversation, PeerRecord, RoleRow, Store, StoredMessage,
 };
@@ -137,6 +139,21 @@ pub enum EngineEvent {
     },
     CommunityRemoved {
         community_id: String,
+    },
+    /// Oferta de propriedade recebida (só para o destinatário).
+    CommunityOwnerOffer {
+        community_id: String,
+        from_fp: String,
+        nickname: String,
+        nonce: String,
+        at_ms: i64,
+        exp_ms: i64,
+    },
+    /// Prova aplicada: dono antigo virou membro e o novo assumiu.
+    CommunityOwnerChanged {
+        community_id: String,
+        from_fp: String,
+        to_fp: String,
     },
     GroupSynced {
         conv_id: String,
@@ -395,6 +412,16 @@ pub enum EngineEvent {
     },
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CommunityOwnerPendingView {
+    pub community_id: String,
+    pub from_fp: String,
+    pub nickname: String,
+    pub nonce: String,
+    pub at_ms: i64,
+    pub exp_ms: i64,
+}
+
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct CommunityChannelSeed {
@@ -456,6 +483,12 @@ struct PeerLink {
     since_ms: std::sync::atomic::AtomicI64,
 }
 
+#[derive(Clone)]
+struct IncomingOwnerOffer {
+    from_fp: String,
+    offer: CommunityOwnerOffer,
+}
+
 pub fn frame_class(frame: &SecureFrame) -> u8 {
     use SecureFrame::*;
     match frame {
@@ -489,6 +522,8 @@ pub fn frame_class(frame: &SecureFrame) -> u8 {
         | JoinCommunity { .. }
         | CommunitySyncRequest { .. }
         | CommunityKicked { .. }
+        | CommunityOwnerOffer(_)
+        | CommunityOwnerChanged { .. }
         | GroupCreated { .. }
         | GroupMemberAdded { .. }
         | GroupDeleted { .. }
@@ -606,6 +641,9 @@ mod read_models;
 #[path = "engine/community.rs"]
 mod community;
 
+#[path = "engine/ownership.rs"]
+mod ownership;
+
 #[path = "engine/moderation.rs"]
 mod moderation;
 
@@ -722,6 +760,10 @@ pub struct NetworkEngine {
     pending_joins: StdMutex<HashMap<String, String>>,
     join_retry: StdMutex<HashMap<String, (i64, u32)>>,
     community_sync_at: StdMutex<HashMap<String, i64>>,
+    /// Oferta de propriedade feita por mim (dono), pendente de aceite.
+    pending_owner_offers: StdMutex<HashMap<String, CommunityOwnerOffer>>,
+    /// Oferta recebida para eu aceitar, com o peer autenticado que a enviou.
+    pending_owner_in: StdMutex<HashMap<String, IncomingOwnerOffer>>,
     member_dial_at: StdMutex<HashMap<String, i64>>,
     listen_port: AtomicU16,
     started: StdMutex<bool>,
@@ -2742,6 +2784,10 @@ mod engine_tests_part1;
 #[cfg(test)]
 #[path = "engine/engine_tests/part2.rs"]
 mod engine_tests_part2;
+
+#[cfg(test)]
+#[path = "engine/engine_tests/ownership.rs"]
+mod engine_tests_ownership;
 
 #[cfg(test)]
 #[path = "engine/engine_relay_lock_tests.rs"]

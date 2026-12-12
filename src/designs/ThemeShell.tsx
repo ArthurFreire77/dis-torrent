@@ -48,6 +48,7 @@ import { DynamicStyles } from '../shared/dynamicStyles'
 import { UpdateOverlay, useUpdateGate } from '../components/UpdateGate'
 import { UpdateBootScreen } from '../components/UpdateBootScreen'
 import ServerSettings from '../components/server/ServerSettings'
+import { OwnerTransferPrompt } from '../components/server/OwnerTransferPrompt'
 import {
   ServerHubModal,
   InvitePanel,
@@ -253,6 +254,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   const [showPrivacyModal, setShowPrivacyModal] = useState(false)
   const [addrInput, setAddrInput] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [ownerOffer, setOwnerOffer] = useState<import('../services/models').OwnerTransferOffer | null>(null)
   const privacy = usePrivacySettings(setError)
   const {
     mode: privacyMode,
@@ -916,6 +918,13 @@ export default function ThemeShell({ designId }: {designId:string}){
       if (ev.type === 'friend_request_in') notifyFriend({ kind: 'request', nome })
       else if (ev.type === 'friend_accepted') notifyFriend({ kind: 'accepted', nome })
       else notifyFriend({ kind: 'removed', nome })
+    }
+    if (ev.type === 'community_owner_offer') setOwnerOffer(ev)
+    if (ev.type === 'community_owner_changed') {
+      setOwnerOffer(prev => prev?.community_id === ev.community_id ? null : prev)
+      refreshCommunities()
+      refreshConvos()
+      if (selCommunity === ev.community_id) refreshExtras(selCommunity)
     }
     if (ev.type === 'community_joined' || ev.type === 'channel_created' || ev.type === 'channel_deleted' || ev.type === 'role_created' || ev.type === 'bot_created') {
       refreshCommunities()
@@ -3601,6 +3610,26 @@ export default function ThemeShell({ designId }: {designId:string}){
       )}
 
       {}
+      <OwnerTransferPrompt
+        offer={ownerOffer}
+        serverName={communities.find(c => c.id === ownerOffer?.community_id)?.name}
+        onAccept={async () => {
+          if (!ownerOffer) return
+          await services.communityOwnerAccept(ownerOffer.community_id)
+          setOwnerOffer(null)
+          setNotice('você agora é dono deste servidor')
+          window.setTimeout(() => setNotice(null), 6000)
+          await refreshCommunities()
+          refreshConvos()
+          refreshExtras(ownerOffer.community_id)
+        }}
+        onDecline={async () => {
+          if (!ownerOffer) return
+          await services.communityOwnerDecline(ownerOffer.community_id)
+          setOwnerOffer(null)
+        }}
+      />
+
       {showServerSettings && selCommunity && activeComm && (
         <ServerSettings
           serverId={activeComm.id}
@@ -3680,6 +3709,16 @@ export default function ThemeShell({ designId }: {designId:string}){
             refreshCommunities()
             refreshExtras(selCommunity)
           }}
+          onMemberTransferOwner={services.kind === 'native' ? async (fp) => {
+            try {
+              await services.communityOwnerOffer(activeComm.id, fp)
+              setNotice('Oferta enviada — a pessoa precisa aceitar em até 5 minutos')
+              window.setTimeout(() => setNotice(null), 6000)
+            } catch (e) {
+              setError(String((e as { message?: string })?.message ?? e))
+              throw e
+            }
+          } : undefined}
           onBotCreate={async (d) => {
             await services.botCreate(selCommunity, d)
             refreshExtras(selCommunity)

@@ -68,6 +68,7 @@ import { resolveContactName } from '../services/contactNames'
 import { ProfileModal } from '../components/social/socialProfile'
 import { GroupPanel } from '../components/social/GroupPanel'
 import { GroupLeaveDialog } from '../components/social/GroupLeaveDialog'
+import { OwnerTransferPrompt } from '../components/server/OwnerTransferPrompt'
 import { QuitDialog } from '../components/QuitDialog'
 import { resolveSessionStart } from '../services/appUptime'
 import { shouldNotify, usePrefs } from '../shared/prefs'
@@ -294,6 +295,7 @@ export default function MobileShell() {
   const [communities, setCommunities] = useState<CommunityView[]>([])
   const [callActionBusy, setCallActionBusy] = useState(false)
   const [selCommunity, setSelCommunity] = useState<string | null>(null)
+  const [ownerOffer, setOwnerOffer] = useState<import('../services/models').OwnerTransferOffer | null>(null)
   const [showDrawer, setShowDrawer] = useState(false)
   const [showMembers, setShowMembers] = useState(false)
   const [friendsTab, setFriendsTab] = useState<'online' | 'todos' | 'pendentes' | 'bloqueados' | 'adicionar'>('online')
@@ -838,6 +840,11 @@ export default function MobileShell() {
       }, 3500)
     }
     if (ev.type === 'friend_request_in' || ev.type === 'friend_accepted' || ev.type === 'friend_removed') { refreshFriends(); refreshConvos(); const nome = (ev as unknown as { nickname?: string }).nickname || String((ev as unknown as { fp?: string }).fp ?? '').slice(0, 8); notifyFriend({ kind: ev.type === 'friend_request_in' ? 'request' : ev.type === 'friend_accepted' ? 'accepted' : 'removed', nome }) }
+    if (ev.type === 'community_owner_offer') setOwnerOffer(ev)
+    if (ev.type === 'community_owner_changed') {
+      setOwnerOffer(prev => prev?.community_id === ev.community_id ? null : prev)
+      refreshCommunities(); refreshConvos()
+    }
     if (ev.type === 'community_joined') { refreshCommunities(); refreshConvos() }
     if (ev.type === 'community_removed') { refreshCommunities(); refreshConvos(); if (selCommunity === ev.community_id) { setSelCommunity(null); setSelConv(null); setSelPeerFp(null) } }
     if (ev.type === 'group_synced') { refreshConvos(); refreshCommunities() }
@@ -3353,6 +3360,24 @@ export default function MobileShell() {
       )}
 
       {}
+      <OwnerTransferPrompt
+        offer={ownerOffer}
+        serverName={communities.find(c => c.id === ownerOffer?.community_id)?.name}
+        onAccept={async () => {
+          if (!ownerOffer) return
+          await services.communityOwnerAccept(ownerOffer.community_id)
+          setOwnerOffer(null)
+          setNotice('você agora é dono deste servidor')
+          refreshCommunities()
+          refreshConvos()
+        }}
+        onDecline={async () => {
+          if (!ownerOffer) return
+          await services.communityOwnerDecline(ownerOffer.community_id)
+          setOwnerOffer(null)
+        }}
+      />
+
       <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, background: t.rail, borderTop: `1px solid ${t.border}`, display: 'flex', padding: '6px 0 calc(6px + env(safe-area-inset-bottom))', zIndex: 10 }}>
         {([
           { id: 'home', label: 'Início', icon: Icons.home },

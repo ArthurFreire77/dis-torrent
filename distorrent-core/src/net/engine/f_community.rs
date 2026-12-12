@@ -129,22 +129,36 @@ pub(super) async fn handle_community(
             category,
             icon,
             is_public,
+            owner_transfer,
         } => {
-            let allowed = match engine
+            let stored = engine
                 .store
                 .get_community(&community_id)?
-                .map(|(_, _, o)| o)
-            {
+                .map(|(_, _, o)| o);
+            let owner_changed = stored.as_deref().map(|o| o != owner_fp).unwrap_or(false);
+            let allowed = match stored {
                 Some(stored_owner) => {
-                    if stored_owner != owner_fp {
-                        false
-                    } else if peer_fp == owner_fp {
+                    if stored_owner == owner_fp {
+                        if peer_fp != owner_fp {
+                            // Membro não dita estado: canais, cargos, bots e permissões só vêm do dono.
+                            // O sync de membro continua aceito como tráfego, mas não altera nada local.
+                            debug!(%peer_fp, %community_id, "CommunityState de membro ignorado");
+                            return Ok(());
+                        }
                         true
+                    } else if peer_fp == owner_fp {
+                        // Dono diferente do guardado só entra com prova que ligue o antigo ao novo.
+                        match owner_transfer.as_ref() {
+                            Some(proof) => {
+                                proof.community_id == community_id
+                                    && proof.from_fp == stored_owner
+                                    && proof.to_fp == owner_fp
+                                    && engine.verify_owner_transfer(proof).is_ok()
+                            }
+                            None => false,
+                        }
                     } else {
-                        // Membro não dita estado: canais, cargos, bots e permissões só vêm do dono.
-                        // O sync de membro continua aceito como tráfego, mas não altera nada local.
-                        debug!(%peer_fp, %community_id, "CommunityState de membro ignorado");
-                        return Ok(());
+                        false
                     }
                 }
                 None => {
@@ -205,10 +219,30 @@ pub(super) async fn handle_community(
                 &(description, category, icon),
                 is_public,
             )?;
+            engine.absorb_owner_proof(&community_id, &owner_fp, owner_transfer.as_ref());
             engine.clear_pending_join(&community_id);
+            if owner_changed {
+                let from_fp = owner_transfer
+                    .as_ref()
+                    .map(|p| p.from_fp.clone())
+                    .unwrap_or_default();
+                let _ = engine.events.send(EngineEvent::CommunityOwnerChanged {
+                    community_id: community_id.clone(),
+                    from_fp,
+                    to_fp: owner_fp.clone(),
+                });
+            }
             let _ = engine
                 .events
                 .send(EngineEvent::CommunityJoined { community_id, name });
+        }
+
+        SecureFrame::CommunityOwnerOffer(offer) => {
+            engine.handle_owner_offer(peer_fp, peer_nick, offer)?;
+        }
+
+        SecureFrame::CommunityOwnerChanged { proof } => {
+            engine.handle_owner_changed(peer_fp, &proof)?;
         }
 
         SecureFrame::CommunityKicked { community_id } => {

@@ -193,6 +193,21 @@ export type EngineEvent =
   | { type: 'friend_removed'; fp: string }
   | { type: 'community_joined'; community_id: string; name: string }
   | { type: 'community_removed'; community_id: string }
+  | {
+      type: 'community_owner_offer'
+      community_id: string
+      from_fp: string
+      nickname: string
+      nonce: string
+      at_ms: number
+      exp_ms: number
+    }
+  | {
+      type: 'community_owner_changed'
+      community_id: string
+      from_fp: string
+      to_fp: string
+    }
   | { type: 'group_synced'; conv_id: string; title: string }
   | { type: 'channel_created'; community_id: string; channel_id: string; name: string }
   | { type: 'channel_deleted'; community_id: string; channel_id: string }
@@ -283,6 +298,16 @@ export interface InviteView {
   link: string
   expires_at_ms: number
   scope: 'open' | 'fp'
+}
+
+/** Oferta de propriedade recebida, ainda pendente de aceite. */
+export interface OwnerTransferOffer {
+  community_id: string
+  from_fp: string
+  nickname: string
+  nonce: string
+  at_ms: number
+  exp_ms: number
 }
 
 export interface ChannelMeta {
@@ -677,6 +702,12 @@ export interface DisTorrentServices {
   communitySetMeta(communityId: string, patch: { description?: string; category?: string; icon?: string }): Promise<void>
   /** Liga/desliga "qualquer um entra". Só o dono muda. */
   communitySetPublic(communityId: string, isPublic: boolean): Promise<void>
+  /** O dono atual oferece a propriedade; o alvo precisa aceitar em até 5 min. */
+  communityOwnerOffer(communityId: string, toFp: string): Promise<void>
+  communityOwnerAccept(communityId: string): Promise<void>
+  communityOwnerDecline(communityId: string): Promise<void>
+  /** Oferta recebida ainda pendente, se houver. */
+  communityOwnerPending(communityId: string): Promise<OwnerTransferOffer | null>
   sendChannelMessage(communityId: string, channelId: string, body: string): Promise<StoredMessage>
   conversationsList(): Promise<Conversation[]>
   conversationsOverview(): Promise<ConversationOverview[]>
