@@ -385,27 +385,6 @@ pub async fn punch_dial(local_port: u16, remote: std::net::SocketAddr) -> Result
     Ok(stream)
 }
 
-pub async fn udp_punch_probe(remote: std::net::SocketAddr) {
-    use tokio::net::UdpSocket;
-    let bind = match remote {
-        std::net::SocketAddr::V4(_) => "0.0.0.0:0",
-        std::net::SocketAddr::V6(_) => "[::]:0",
-    };
-    let Ok(sock) = UdpSocket::bind(bind).await else {
-        return;
-    };
-    const PROBE: &[u8] = b"DisTorrent-PUNCH1";
-    for i in 0..3u8 {
-        let _ = sock.send_to(PROBE, remote).await;
-        if i < 2 {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-    }
-    let mut buf = [0u8; 64];
-    let _ = tokio::time::timeout(Duration::from_millis(200), sock.recv_from(&mut buf)).await;
-    debug!(%remote, "hole punch: probe UDP enviado (best-effort)");
-}
-
 pub struct HandshakeResult {
     pub session: Session,
     pub peer_fp: String,

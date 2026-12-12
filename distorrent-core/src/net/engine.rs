@@ -1592,6 +1592,26 @@ fn announce_lookup_once(engine: Arc<NetworkEngine>, peer_fp: String) {
     });
 }
 
+/// Endpoint do punch TCP simultâneo. A porta precisa ser a externa TCP
+/// (UPnP/NAT-PMP) ou a de escuta; a porta medida pelo STUN é UDP e não vale.
+fn punch_endpoint_for(
+    public_addr: Option<String>,
+    nat_ext_port: u16,
+    listen_port: u16,
+    stun: Option<SocketAddr>,
+) -> Option<String> {
+    if let Some(addr) = public_addr {
+        return Some(addr);
+    }
+    let ip = stun?.ip();
+    let port = if nat_ext_port != 0 {
+        nat_ext_port
+    } else {
+        listen_port
+    };
+    Some(format!("{ip}:{port}"))
+}
+
 fn spawn_punch_upgrade(engine: Arc<NetworkEngine>, peer_fp: String) {
     if !engine.punch_enabled() {
         return;
@@ -1650,23 +1670,17 @@ fn spawn_punch_upgrade(engine: Arc<NetworkEngine>, peer_fp: String) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            let my_endpoint = match current_endpoint {
-                Some(a) => Some(a),
-                None if privacy_allows_lan(&engine) => {
-                    let tcp_port = {
-                        let ext = engine.nat_external_port.load(Ordering::Relaxed);
-                        if ext != 0 {
-                            ext
-                        } else {
-                            engine.listen_port()
-                        }
-                    };
-                    crate::net::stun::stun_external_addr()
-                        .await
-                        .map(|a| format!("{}:{tcp_port}", a.ip()))
-                }
-                None => None,
+            let stun = if current_endpoint.is_none() && privacy_allows_lan(&engine) {
+                crate::net::stun::stun_external_addr().await
+            } else {
+                None
             };
+            let my_endpoint = punch_endpoint_for(
+                current_endpoint,
+                engine.nat_external_port.load(Ordering::Relaxed),
+                engine.listen_port(),
+                stun,
+            );
             let Some(my_endpoint) = my_endpoint else {
                 sleep(Duration::from_secs(5)).await;
                 continue;
@@ -1726,7 +1740,7 @@ async fn punch_and_register(
     {
         return;
     }
-    tokio::spawn(crate::net::transport::udp_punch_probe(remote));
+    // O upgrade é TCP simultâneo; sonda UDP não abre mapeamento para o TCP.
     const PUNCH_PARALLEL: usize = 3;
     const PUNCH_ROUNDS: usize = 2;
     for round in 0..PUNCH_ROUNDS {

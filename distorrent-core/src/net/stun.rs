@@ -13,6 +13,9 @@ const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
 const HEADER_LEN: usize = 20;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 const CACHE_TTL_MS: i64 = 60_000;
+// Falha de STUN costuma ser transitória; cachear `None` por 60 s deixava o
+// peer sem endpoint por dois ciclos de announce.
+const FAILURE_TTL_MS: i64 = 10_000;
 
 const STUN_SERVERS: &[&str] = &[
     "stun.l.google.com:19302",
@@ -170,10 +173,21 @@ fn cache_cell() -> &'static Cache {
     STUN_CACHE.get_or_init(|| StdMutex::new(None))
 }
 
+fn cache_entry_fresh(addr: Option<SocketAddr>, age_ms: i64) -> bool {
+    let ttl = if addr.is_some() {
+        CACHE_TTL_MS
+    } else {
+        FAILURE_TTL_MS
+    };
+    (0..ttl).contains(&age_ms)
+}
+
 fn cache_get() -> Option<Option<SocketAddr>> {
     let cell = cache_cell().lock().unwrap_or_else(|e| e.into_inner());
     match &*cell {
-        Some((addr, at)) if crate::identity::now_ms() - *at < CACHE_TTL_MS => Some(*addr),
+        Some((addr, at)) if cache_entry_fresh(*addr, crate::identity::now_ms() - *at) => {
+            Some(*addr)
+        }
         _ => None,
     }
 }
@@ -181,6 +195,12 @@ fn cache_get() -> Option<Option<SocketAddr>> {
 fn cache_put(addr: Option<SocketAddr>) {
     *cache_cell().lock().unwrap_or_else(|e| e.into_inner()) =
         Some((addr, crate::identity::now_ms()));
+}
+
+/// Descarta o endpoint memorizado; chamado quando a rede ou o modo de
+/// privacidade muda, pois o mapeamento NAT anterior deixa de valer.
+pub fn stun_invalidate() {
+    *cache_cell().lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 async fn query_one(server: &str) -> Option<SocketAddr> {
@@ -367,5 +387,21 @@ mod tests {
         assert!(!stun_flag_value(Some("no")));
         assert!(!stun_flag_value(Some("off")));
         assert!(!stun_flag_value(Some(" OFF ")));
+    }
+
+    #[test]
+    fn falha_de_stun_expira_mais_rapido_que_sucesso() {
+        let addr: SocketAddr = "203.0.113.9:40000".parse().unwrap();
+        assert!(cache_entry_fresh(Some(addr), 0));
+        assert!(cache_entry_fresh(Some(addr), CACHE_TTL_MS - 1));
+        assert!(!cache_entry_fresh(Some(addr), CACHE_TTL_MS));
+
+        assert!(cache_entry_fresh(None, 0));
+        assert!(cache_entry_fresh(None, FAILURE_TTL_MS - 1));
+        assert!(!cache_entry_fresh(None, FAILURE_TTL_MS));
+        assert!(
+            !cache_entry_fresh(None, CACHE_TTL_MS),
+            "falha não pode herdar o TTL do sucesso"
+        );
     }
 }

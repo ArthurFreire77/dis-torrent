@@ -11,6 +11,8 @@ impl NetworkEngine {
                 self.store.kv_set("privacy.mode", mode)?;
                 self.refresh_relay_for_privacy();
                 self.refresh_peer_relay();
+                // O mapeamento NAT medido antes da troca de modo não é confiável.
+                crate::net::stun::stun_invalidate();
                 if matches!(mode, "proxy" | "full") {
                     let direct: Vec<String> = {
                         let links = self.links.lock().unwrap_or_else(|e| e.into_inner());
