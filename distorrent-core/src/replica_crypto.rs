@@ -78,7 +78,7 @@ pub fn random_content_key() -> ContentKey {
     ContentKey(key)
 }
 
-fn valid_content_id(content_id: &str) -> Result<&str, DistorrentError> {
+pub(crate) fn valid_content_id(content_id: &str) -> Result<&str, DistorrentError> {
     let id = content_id.trim();
     if id.is_empty() || id.len() > CONTENT_ID_MAX || id.chars().any(|c| c.is_control()) {
         return Err(DistorrentError::Protocol(
@@ -177,6 +177,88 @@ pub fn open_replica(
             },
         )
         .map_err(|_| DistorrentError::Protocol("réplica cifrada não abre".into()))
+}
+
+/// Deriva a chave X25519 de réplica do segredo da identidade. HKDF com
+/// contexto próprio mantém a chave de réplica separada da chave de assinatura;
+/// o mesmo segredo de conta gera a mesma chave em outro aparelho.
+pub fn replica_secret_from_identity(
+    identity_secret_hex: &str,
+) -> Result<StaticSecret, DistorrentError> {
+    let raw = hex::decode(identity_secret_hex.trim())
+        .map_err(|_| DistorrentError::Protocol("segredo da identidade inválido".into()))?;
+    if raw.len() != REPLICA_KEY_LEN {
+        return Err(DistorrentError::Protocol(
+            "segredo da identidade com tamanho errado".into(),
+        ));
+    }
+    let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(b"distorrent/replica-key-salt/v1"), &raw);
+    let mut out = [0u8; REPLICA_KEY_LEN];
+    hk.expand(b"distorrent/replica-key/v1", &mut out)
+        .map_err(|_| DistorrentError::Protocol("HKDF da chave de réplica falhou".into()))?;
+    Ok(StaticSecret::from(out))
+}
+
+/// Confere a forma do envelope e da chave embrulhada sem ter a chave. É o que
+/// o host pode validar ao aceitar uma réplica de outra conta: ele guarda o
+/// ciphertext e a chave embrulhada, mas não consegue abrir o conteúdo.
+pub fn validate_sealed(
+    envelope: &ReplicaEnvelope,
+    wrapped: &WrappedReplicaKey,
+) -> Result<(), DistorrentError> {
+    if envelope.version != REPLICA_ENVELOPE_VERSION || wrapped.version != REPLICA_ENVELOPE_VERSION {
+        return Err(DistorrentError::Protocol(
+            "versão de réplica cifrada não suportada".into(),
+        ));
+    }
+    let content_id = valid_content_id(&envelope.content_id)?;
+    if wrapped.content_id != content_id {
+        return Err(DistorrentError::Protocol(
+            "chave embrulhada para outro conteúdo".into(),
+        ));
+    }
+    if envelope.key_id != wrapped.key_id {
+        return Err(DistorrentError::Protocol(
+            "chave embrulhada não corresponde ao envelope".into(),
+        ));
+    }
+    let nonce = URL_SAFE_NO_PAD
+        .decode(&envelope.nonce_b64)
+        .map_err(|_| DistorrentError::Protocol("nonce de réplica inválido".into()))?;
+    if nonce.len() != NONCE_LEN {
+        return Err(DistorrentError::Protocol(
+            "nonce de réplica inválido".into(),
+        ));
+    }
+    let ciphertext = URL_SAFE_NO_PAD
+        .decode(&envelope.ciphertext_b64)
+        .map_err(|_| DistorrentError::Protocol("réplica cifrada inválida".into()))?;
+    if ciphertext.len() < 16 {
+        return Err(DistorrentError::Protocol(
+            "réplica cifrada sem tag de autenticação".into(),
+        ));
+    }
+    let ephemeral = URL_SAFE_NO_PAD
+        .decode(&wrapped.ephemeral_public_b64)
+        .map_err(|_| DistorrentError::Protocol("chave efêmera inválida".into()))?;
+    if ephemeral.len() != 32 {
+        return Err(DistorrentError::Protocol("chave efêmera inválida".into()));
+    }
+    let wrap_nonce = URL_SAFE_NO_PAD
+        .decode(&wrapped.nonce_b64)
+        .map_err(|_| DistorrentError::Protocol("nonce de chave inválido".into()))?;
+    if wrap_nonce.len() != NONCE_LEN {
+        return Err(DistorrentError::Protocol("nonce de chave inválido".into()));
+    }
+    let wrapped_key = URL_SAFE_NO_PAD
+        .decode(&wrapped.ciphertext_b64)
+        .map_err(|_| DistorrentError::Protocol("chave embrulhada inválida".into()))?;
+    if wrapped_key.len() != REPLICA_KEY_LEN + 16 {
+        return Err(DistorrentError::Protocol(
+            "chave embrulhada com tamanho errado".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Embrulha a chave de conteúdo para um destinatário. O remetente usa uma
@@ -391,5 +473,38 @@ mod tests {
             let envelope = seal_replica(&key, "file-x", b"mesmo conteudo").unwrap();
             assert!(vistos.insert(envelope.ciphertext_b64));
         }
+    }
+
+    #[test]
+    fn chave_de_replica_deriva_do_segredo_da_identidade() {
+        let identidade = "11".repeat(32);
+        let a = replica_secret_from_identity(&identidade).unwrap();
+        let b = replica_secret_from_identity(&identidade).unwrap();
+        assert_eq!(a.to_bytes(), b.to_bytes());
+        let outra = replica_secret_from_identity(&"22".repeat(32)).unwrap();
+        assert_ne!(a.to_bytes(), outra.to_bytes());
+        assert!(replica_secret_from_identity("xyz").is_err());
+        assert!(replica_secret_from_identity(&"11".repeat(31)).is_err());
+    }
+
+    #[test]
+    fn validacao_do_host_aceita_par_correto_e_recusa_troca() {
+        let (_, recipient) = keypair();
+        let key = random_content_key();
+        let envelope = seal_replica(&key, "file-valid", b"conteudo").unwrap();
+        let wrapped = wrap_content_key(&recipient, &key, "file-valid").unwrap();
+        assert!(validate_sealed(&envelope, &wrapped).is_ok());
+
+        let mut outro_id = wrapped.clone();
+        outro_id.content_id = "file-outro".into();
+        assert!(validate_sealed(&envelope, &outro_id).is_err());
+
+        let mut outra_chave = wrapped.clone();
+        outra_chave.key_id = random_content_key().key_id();
+        assert!(validate_sealed(&envelope, &outra_chave).is_err());
+
+        let mut versao = envelope.clone();
+        versao.version = 7;
+        assert!(validate_sealed(&versao, &wrapped).is_err());
     }
 }

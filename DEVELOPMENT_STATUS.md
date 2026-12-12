@@ -80,14 +80,22 @@
   verificadas registradas e nunca remove a última cópia conhecida.
 - `replica.rs`: registro de réplicas por conteúdo, disponibilidade observada,
   conteúdos escassos, réplicas corrompidas e prioridade de vulneráveis.
+- `replica_store.rs` (Parte 7.5): plano de dados cifrado — envelope
+  XChaCha20-Poly1305 em disco, chave de conteúdo embrulhada para o destinatário,
+  hash blake3 conferido na gravação e na abertura, quota do Storage Guard,
+  rewrap e revogação. A chave X25519 de réplica é derivada da identidade por
+  HKDF (mesmo perfil abre em outro aparelho); o host guarda ciphertext sem
+  conseguir ler. 12 testes novos.
 - `integrity.rs`: verificação blake3 de blobs/blocos, isolamento de réplica ruim,
   sugestão de outra réplica verificada, log de falhas com teto.
 - `stormvault.rs`: verificação de conteúdo na listagem/abertura e detecção de
   backup idêntico por digest, sem reescrever o formato.
 - Limitações: o Guardian ainda não grava `integrity_failures` no fluxo de
   download; o registro de réplicas ainda não é alimentado pelo fluxo de rede; o
-  IMR é conservador (fail-safe) sem esse registro; não há plano de dados de
-  réplicas criptografadas (Parte 7.5).
+  IMR é conservador (fail-safe) sem esse registro; o transporte P2P que envia e
+  aceita envelopes de réplica ainda não está ligado ao motor, então o plano de
+  dados cifrado existe e é testado, mas nenhuma réplica remota é recebida
+  automaticamente.
 
 ### Rede, recursos e comunidade local
 
@@ -506,6 +514,10 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | 2026-12-12 | `npm run lint` | passou |
 | 2026-12-12 | `npm run test:unit` | 1114 passaram, 0 falharam |
 | 2026-12-12 | `npm run build` | passou |
+| 2026-12-12 | `cargo test --lib replica_store` (`distorrent-core`) | 12 passaram, 0 falharam |
+| 2026-12-12 | `cargo test --lib` (`distorrent-core`) | 526 passaram, 0 falharam |
+| 2026-12-12 | `cargo test --lib` (`src-tauri`) | 114 passaram, 0 falharam |
+| 2026-12-12 | `cargo fmt --check` (`distorrent-core`) | passou |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
@@ -529,7 +541,7 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 7.2 | Storage Guard | Parcial | quotas global/por dono aplicadas, reserva, taxa, UI de pressão | quota por servidor é declarativa (sem `community_id`) |
 | 7.3 | Regras de download | Completa | prévia só com clique; testes | validar nos dois shells em runtime |
 | 7.4 | Preservação da qualidade | Completa | hash blake3, sem transcodificação | vetor de arquivo grande real |
-| 7.5 | Criptografia de réplicas | Parcial | XChaCha20-Poly1305, chave embrulhada por destinatário, 6 testes | download/retenção ainda não gravam réplica cifrada |
+| 7.5 | Criptografia de réplicas | Completa no código; transporte pendente | `replica_store.rs`: envelope em disco, chave embrulhada, hash na gravação/abertura, quota, rewrap/revogação, chave derivada da identidade, 12 + 8 testes | transporte P2P de réplica e UI de retenção não ligados |
 | 7.6 | Retenção | Parcial | 30 dias no catálogo, teto e renovação | políticas por servidor/categoria |
 | 7.7 | IMR | Completa no código | pontuação, evicção segura, última cópia, 18 testes; Guardian grava réplica no download real | validação entre peers reais |
 | 7.8 | Recuperação de mensagens antigas | Completa | plano por réplica verificada + cursor, registro de metadado e fontes online, 15 testes | histórico de texto continua local (recuperação cobre blocos de arquivo) |
@@ -552,7 +564,7 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 18 | Updates Linux/Android | Parcial | código de update/rollback, gate de manifesto, docs | build e instalação reais não executados |
 | 19 | Segurança contra abusos | Parcial | quotas, reputação, limites, integridade | TLS do relay e auditoria contínua |
 | 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença/quadro colaborativo/apps | runtime de apps e validação em dispositivos reais |
-| 21 | Testes e validação | Parcial | 512 core + 107 Tauri + 1110 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
+| 21 | Testes e validação | Parcial | 526 core + 114 Tauri + 1114 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
 | 22 | Implantação e distribuição | Parcial | workflows em `.local-ci/`, scripts de release | release 1.2.0 não gerada |
 | — | Release 1.2.0 + auto-update | Pendente | decisão do dono: `1.2.0-alpha` / `v1.2.0` | só depois de fechar as lacunas acima |
 
@@ -561,8 +573,9 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 1. Definir e implementar o runtime isolado de apps (sandbox de SO ou WebView
    dedicado) antes de executar qualquer código; o contrato, a distribuição e as
    cotas já estão prontos e testados.
-2. Ligar `replica_crypto` ao plano de dados de réplicas (gravar/abrir envelope
-   no fluxo de réplica), sem quebrar a verificação por hash.
+2. Ligar o transporte P2P de réplica ao plano de dados: enviar/aceitar
+   envelope + chave embrulhada com quota e consentimento, e exercitar
+   aceitação/recuperação entre dois peers reais.
 3. Decidir com o dono o caminho do relay: TLS/autenticação no MQTT ou broker
    comunitário configurável; até lá, não declarar a rede “sem pontos únicos”.
 4. Validar nos dois shells Network Map, painel de armazenamento e Activity;

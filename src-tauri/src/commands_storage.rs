@@ -2,6 +2,17 @@
 // Irmão de lib.rs; o `mod` e o generate_handler! continuam lá.
 
 use super::*;
+use base64::Engine as _;
+
+const REPLICA_JSON_MAX: usize = 64 * 1024 * 1024;
+
+fn replica_content_id(raw: &str) -> Result<String, String> {
+    let id = raw.trim();
+    if id.is_empty() || id.len() > 128 || id.chars().any(|c| c.is_control()) {
+        return Err(err("content_id inválido para réplica cifrada"));
+    }
+    Ok(id.to_string())
+}
 
 #[derive(serde::Serialize)]
 pub(crate) struct StorageContributionView {
@@ -74,8 +85,76 @@ pub(crate) fn storage_replica_report(state: State<AppState>) -> Result<serde_jso
     let report = serde_json::json!({
         "escassos": store.replica_scarce_contents(2, 100).map_err(err)?,
         "distribuicao": store.replica_distribution(500).map_err(err)?,
+        "cifradas": store.replica_store_stats().map_err(err)?,
     });
     Ok(report)
+}
+
+#[tauri::command]
+pub(crate) fn storage_replica_store_list(
+    state: State<AppState>,
+) -> Result<serde_json::Value, String> {
+    let lista = open_store(&state)?.replica_store_list().map_err(err)?;
+    serde_json::to_value(lista).map_err(err)
+}
+
+#[tauri::command]
+pub(crate) fn storage_replica_store_stats(
+    state: State<AppState>,
+) -> Result<serde_json::Value, String> {
+    let stats = open_store(&state)?.replica_store_stats().map_err(err)?;
+    serde_json::to_value(stats).map_err(err)
+}
+
+/// Abre uma réplica cifrada deste perfil e devolve o conteúdo em base64.
+/// O hash blake3 é conferido no core antes de qualquer byte sair daqui.
+#[tauri::command]
+pub(crate) fn storage_replica_store_open(
+    content_id: String,
+    state: State<AppState>,
+) -> Result<String, String> {
+    let id = replica_content_id(&content_id)?;
+    let bytes = open_store(&state)?.replica_store_open(&id).map_err(err)?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+#[tauri::command]
+pub(crate) fn storage_replica_store_remove(
+    content_id: String,
+    state: State<AppState>,
+) -> Result<bool, String> {
+    let id = replica_content_id(&content_id)?;
+    open_store(&state)?.replica_store_remove(&id).map_err(err)
+}
+
+/// Host aceitando uma réplica de outra conta: valida a forma e a quota, grava
+/// ciphertext, mas não consegue abrir o conteúdo (sem o segredo do dono).
+#[tauri::command]
+pub(crate) fn storage_replica_store_put_sealed(
+    content_id: String,
+    envelope_json: String,
+    wrapped_json: String,
+    size: i64,
+    plaintext_hash: String,
+    state: State<AppState>,
+) -> Result<serde_json::Value, String> {
+    let id = replica_content_id(&content_id)?;
+    if envelope_json.len() > REPLICA_JSON_MAX || wrapped_json.len() > REPLICA_JSON_MAX {
+        return Err(err("envelope de réplica grande demais"));
+    }
+    let envelope: distorrent_core::storage::replica_crypto::ReplicaEnvelope =
+        serde_json::from_str(&envelope_json)
+            .map_err(|e| err(format!("envelope de réplica inválido: {e}")))?;
+    let wrapped: distorrent_core::storage::replica_crypto::WrappedReplicaKey =
+        serde_json::from_str(&wrapped_json)
+            .map_err(|e| err(format!("chave embrulhada inválida: {e}")))?;
+    if envelope.content_id != id || wrapped.content_id != id {
+        return Err(err("réplica enviada para outro content_id"));
+    }
+    let meta = open_store(&state)?
+        .replica_store_put_sealed(&envelope, &wrapped, size, &plaintext_hash)
+        .map_err(err)?;
+    serde_json::to_value(meta).map_err(err)
 }
 
 #[tauri::command]

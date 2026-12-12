@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 #[path = "storage_vault.rs"]
@@ -36,6 +36,9 @@ pub mod integrity;
 
 #[path = "replica_crypto.rs"]
 pub mod replica_crypto;
+
+#[path = "replica_store.rs"]
+pub mod replica_store;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -522,6 +525,16 @@ fn migrate(conn: &Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS idx_replicas_content ON file_replicas(content_id, verified_at);
          CREATE INDEX IF NOT EXISTS idx_replicas_peer ON file_replicas(peer_fp);
+         CREATE TABLE IF NOT EXISTS replica_objects (
+           content_id TEXT PRIMARY KEY,
+           key_id TEXT NOT NULL,
+           size INTEGER NOT NULL,
+           plaintext_hash TEXT NOT NULL,
+           blob_name TEXT NOT NULL,
+           wrapped_json TEXT NOT NULL,
+           stored_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_replica_objects_stored ON replica_objects(stored_at);
          CREATE TABLE IF NOT EXISTS integrity_failures (
            id INTEGER PRIMARY KEY AUTOINCREMENT,
            content_id TEXT NOT NULL,
@@ -627,6 +640,9 @@ fn insert_bot_row(conn: &Connection, b: &BotRow) -> Result<()> {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Pasta do banco; o plano de dados de réplicas grava envelopes ao lado.
+    /// `None` em banco de memória, onde não há disco para o ciphertext.
+    dir: Option<PathBuf>,
 }
 
 impl Store {

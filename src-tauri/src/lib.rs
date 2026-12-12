@@ -433,6 +433,11 @@ fn boot_engine_with_store(
                     .into(),
             );
         }
+        // Chave de réplica derivada da identidade (HKDF, contexto próprio):
+        // o mesmo perfil abre réplicas em qualquer aparelho.
+        if let Err(e) = store.replica_store_ensure_secret(&secret) {
+            tracing::warn!("segredo de réplica não derivado: {e}");
+        }
         let engine = NetworkEngine::new_with_identity(
             Arc::new(store),
             kp,
@@ -1536,6 +1541,11 @@ fn main() {
             commands_storage::storage_contribution_set_text,
             commands_storage::storage_guard_status,
             commands_storage::storage_replica_report,
+            commands_storage::storage_replica_store_list,
+            commands_storage::storage_replica_store_stats,
+            commands_storage::storage_replica_store_open,
+            commands_storage::storage_replica_store_remove,
+            commands_storage::storage_replica_store_put_sealed,
             commands_storage::storage_integrity_failures,
             commands_storage::storage_integrity_report,
             commands_storage::storage_replica_verified,

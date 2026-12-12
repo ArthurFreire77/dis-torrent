@@ -16,8 +16,13 @@ impl Store {
         conn.execute_batch(SCHEMA_V1)?;
         migrate(&conn)?;
         crate::social::migrate(&conn)?;
+        let dir = Some(match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        });
         Ok(Self {
             conn: Mutex::new(conn),
+            dir,
         })
     }
 
@@ -28,6 +33,7 @@ impl Store {
         crate::social::migrate(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            dir: None,
         })
     }
 
