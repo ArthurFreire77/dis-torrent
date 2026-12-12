@@ -161,6 +161,39 @@ export interface StorageReplicaReport {
   distribuicao: ReplicaDistributionRow[]
 }
 
+export interface StorageContributionView {
+  configured: boolean
+  gb: number
+  bytes: number
+  min_gb: number
+  max_gb: number
+}
+
+/** Visão do Storage Guard (comando `storage_guard_status`). */
+export interface StorageGuardView {
+  contribution_bytes: number
+  contribution_configured: boolean
+  per_owner_cap_bytes: number
+  per_server_cap_bytes: number
+  reserved_bytes: number
+  remote_used_bytes: number
+  own_used_bytes: number
+  free_bytes: number
+  utilization: number
+  per_owner: Array<{ owner_fp: string; bytes: number; files: number }>
+  server_allocations: Array<[string, number]>
+}
+
+export interface DeviceView {
+  device_id: string
+  name: string
+  owner_fp: string
+  device_pubkey_hex: string
+  added_at: number
+  last_seen: number
+  revoked_at: number | null
+}
+
 export interface Conversation {
   id: string
   kind: 'dm' | 'group' | string
@@ -666,6 +699,24 @@ export interface DisTorrentServices {
   netDiag(): Promise<NetDiag>
   /** Réplicas registradas (Parte 8); ausente fora do app nativo. */
   storageReplicaReport?(): Promise<StorageReplicaReport>
+  /** Contribuição declarada de armazenamento (Parte 7.1). */
+  storageContributionGet?(): Promise<StorageContributionView>
+  storageContributionSet?(gb: number): Promise<StorageContributionView>
+  /** Quotas, uso observado e alocação declarada por servidor. */
+  storageGuardStatus?(): Promise<StorageGuardView>
+  /** Dispositivos da conta (Parte 4); o registro é local ao cofre. */
+  devicesList?(): Promise<DeviceView[]>
+  deviceSelfGet?(): Promise<DeviceView | null>
+  deviceSelfEnsure?(name: string): Promise<DeviceView>
+  deviceRevoke?(deviceId: string, reason?: string | null): Promise<DeviceView>
+  deviceRemove?(deviceId: string): Promise<void>
+  /** Guardian (Parte 11) no fluxo real: registra bloco recusado e isola a origem. */
+  storageIntegrityReport?(
+    contentId: string,
+    peerFp: string,
+    kind: 'chunk_hash' | 'blob_hash' | 'transfer' | 'restore',
+    detail: string,
+  ): Promise<{ content_id: string; peer_fp: string; replacement_peer: string | null }>
   /** Estado real do firewall do Windows (só no app nativo). */
   firewallStatus(): Promise<FirewallStatus>
   /** Pede ao Windows para liberar o app; devolve o estado DEPOIS da tentativa. */
@@ -895,7 +946,7 @@ export interface DisTorrentServices {
   spoolPutBatch(fileId: string, size: number, entries: [number, string][]): Promise<number>
   spoolGet(fileId: string, index: number, size: number): Promise<string | null>
   spoolBitmap(fileId: string, size: number): Promise<{ have: number; bitmap_b64: string; dir: string }>
-  spoolFinish(fileId: string, name: string, size: number, expectBlake3?: string | null): Promise<string>
+  spoolFinish(fileId: string, name: string, size: number, expectBlake3?: string | null, sourceFp?: string | null): Promise<string>
   spoolDiscard(fileId: string): Promise<void>
   spoolStats(): Promise<{ bytes: number; entries: number }>
   spoolGc(): Promise<number>
@@ -915,7 +966,7 @@ export interface DisTorrentServices {
 
   serverRulesGet(communityId: string): Promise<ServerRules>
   serverRulesSet(rules: ServerRules): Promise<void>
-  auditList(communityId: string, limit?: number, beforeCreatedAt?: number | null, beforeId?: string | null): Promise<AuditEntry[]>
+  auditList(communityId: string, limit?: number, beforeCreatedAt?: number | null, beforeId?: string | null, query?: string | null, fromMs?: number | null, toMs?: number | null, action?: string | null): Promise<AuditEntry[]>
   reputationGet(fp: string): Promise<ReputationView>
   safetyNumber(peerFp: string): Promise<string>
   moderate(communityId: string, action: ModerationAction, target: string, reason?: string): Promise<void>

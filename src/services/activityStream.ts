@@ -122,3 +122,71 @@ export function describeAuditEntry(entry: AuditEntry): string {
 export function formatActivityTime(ts: number): string {
   return new Date(ts).toLocaleString('pt-BR')
 }
+
+/** Categorias do filtro (Parte 14); cada uma é uma lista de ações exatas. */
+export type ActivityCategory = 'moderacao' | 'membros' | 'canais' | 'servidor'
+
+export const ACTIVITY_CATEGORY_ACTIONS: Record<ActivityCategory, string[]> = {
+  moderacao: ['ban', 'unban', 'kick', 'mute', 'unmute', 'warn'],
+  membros: ['member_join', 'member_leave', 'role', 'roles', 'permission', 'permissions'],
+  canais: ['channel', 'channel_create', 'channel_delete', 'lock', 'unlock', 'pin'],
+  servidor: ['rules', 'settings', 'audit', 'apps_install'],
+}
+
+const ACTION_TO_CATEGORY: Record<string, ActivityCategory> = Object.fromEntries(
+  Object.entries(ACTIVITY_CATEGORY_ACTIONS).flatMap(([cat, actions]) =>
+    actions.map((a) => [a, cat as ActivityCategory]),
+  ),
+)
+
+export function activityCategory(action: string): ActivityCategory | 'outros' {
+  return ACTION_TO_CATEGORY[(action ?? '').trim().toLowerCase()] ?? 'outros'
+}
+
+export interface ActivityFilters {
+  query: string
+  fromMs: number
+  toMs: number
+  category: ActivityCategory | ''
+}
+
+export const EMPTY_ACTIVITY_FILTERS: ActivityFilters = {
+  query: '',
+  fromMs: 0,
+  toMs: 0,
+  category: '',
+}
+
+export function hasActivityFilters(f: ActivityFilters): boolean {
+  return Boolean(f.query.trim() || f.fromMs || f.toMs || f.category)
+}
+
+/** Filtro local para itens já carregados; o backend aplica o mesmo critério. */
+export function filterActivityEntries(items: AuditEntry[], f: ActivityFilters): AuditEntry[] {
+  const q = f.query.trim().toLowerCase()
+  const acoes = f.category ? new Set(ACTIVITY_CATEGORY_ACTIONS[f.category]) : null
+  return items.filter((e) => {
+    if (f.fromMs && e.created_at < f.fromMs) return false
+    if (f.toMs && e.created_at > f.toMs) return false
+    if (acoes && !acoes.has(e.action.trim().toLowerCase())) return false
+    if (q && !`${e.actor_fp} ${e.target_fp} ${e.reason} ${e.action}`.toLowerCase().includes(q)) return false
+    return true
+  })
+}
+
+/** Parâmetros do comando `audit_list`; listas vazias viram null. */
+export function activityFilterParams(f: ActivityFilters): {
+  query: string | null
+  fromMs: number | null
+  toMs: number | null
+  action: string | null
+} {
+  const q = f.query.trim().slice(0, 80)
+  const acoes = f.category ? ACTIVITY_CATEGORY_ACTIONS[f.category].join(',') : ''
+  return {
+    query: q || null,
+    fromMs: f.fromMs || null,
+    toMs: f.toMs || null,
+    action: acoes || null,
+  }
+}

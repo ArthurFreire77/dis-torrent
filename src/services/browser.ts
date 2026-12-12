@@ -1417,14 +1417,23 @@ export const browserServices: DisTorrentServices = {
     appendLocalAudit(rules.community_id, 'rules', '', 'regras atualizadas')
     return Promise.resolve()
   },
-  auditList: (cid, limit, beforeCreatedAt, beforeId) => {
+  auditList: (cid, limit, beforeCreatedAt, beforeId, query, fromMs, toMs, action) => {
     try {
       const raw = localStorage.getItem(`distorrent:audit:${cid}`)
       const list = raw ? (JSON.parse(raw) as AuditEntry[]) : []
       const comCursor = beforeCreatedAt != null && beforeId != null
         ? list.filter((e) => e.created_at < beforeCreatedAt! || (e.created_at === beforeCreatedAt && e.id < beforeId!))
         : list
-      const ordenada = [...comCursor].sort((a, b) => (b.created_at - a.created_at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      const q = (query ?? '').trim().toLowerCase()
+      const prefixo = (action ?? '').trim().toLowerCase()
+      const filtrada = comCursor.filter((e) => {
+        if (q && !`${e.actor_fp} ${e.target_fp} ${e.reason} ${e.action}`.toLowerCase().includes(q)) return false
+        if (fromMs && e.created_at < fromMs) return false
+        if (toMs && e.created_at > toMs) return false
+        if (prefixo && !e.action.toLowerCase().startsWith(prefixo)) return false
+        return true
+      })
+      const ordenada = [...filtrada].sort((a, b) => (b.created_at - a.created_at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
       const teto = Math.min(Math.max(limit ?? 100, 1), 500)
       return Promise.resolve(ordenada.slice(0, teto))
     } catch { return Promise.resolve([]) }

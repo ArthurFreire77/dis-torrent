@@ -1,6 +1,5 @@
 // Comandos Tauri: registro, pareamento, revogação e sincronização de
-// dispositivos. Filho de commands_migration (via #[path]); as linhas de
-// registro no generate_handler! de lib.rs ficam pendentes de inserção.
+// dispositivos. Filho de commands_migration (via #[path]).
 
 use crate::{err, open_store, AppState};
 use distorrent_core::device_registry::{
@@ -26,6 +25,49 @@ pub(crate) struct PairingGrantCreated {
 pub(crate) fn devices_list(state: State<AppState>) -> Result<Vec<DeviceInfo>, String> {
     let store = open_store(&state)?;
     Ok(store.device_list())
+}
+
+/// Garante a identidade deste aparelho no registro. A chave é só de
+/// instalação (não é a chave da conta) e fica no KV local.
+#[tauri::command]
+pub(crate) fn device_self_ensure(
+    state: State<AppState>,
+    name: Option<String>,
+) -> Result<DeviceInfo, String> {
+    let store = open_store(&state)?;
+    let owner = owner_fp(&store)?;
+    let secret_hex = match store.kv_get("device.self.secret_hex") {
+        Some(s) => s,
+        None => {
+            let kp = distorrent_core::identity::Keypair::generate();
+            let secret = kp.secret_hex();
+            store
+                .kv_set("device.self.secret_hex", &secret)
+                .map_err(err)?;
+            secret
+        }
+    };
+    let kp = distorrent_core::identity::Keypair::from_secret_hex(&secret_hex).map_err(err)?;
+    let name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("este aparelho");
+    store
+        .device_register(&owner, name, &kp.public_hex())
+        .map_err(err)
+}
+
+#[tauri::command]
+pub(crate) fn device_self_get(state: State<AppState>) -> Result<Option<DeviceInfo>, String> {
+    let store = open_store(&state)?;
+    let owner = owner_fp(&store)?;
+    let Some(secret_hex) = store.kv_get("device.self.secret_hex") else {
+        return Ok(None);
+    };
+    let kp = distorrent_core::identity::Keypair::from_secret_hex(&secret_hex).map_err(err)?;
+    let id = distorrent_core::device_registry::device_id_for(&owner, &kp.public_hex());
+    Ok(store.device_get(&id))
 }
 
 #[tauri::command]

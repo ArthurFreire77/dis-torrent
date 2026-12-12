@@ -137,6 +137,38 @@ impl NetworkEngine {
         before_created_at: Option<i64>,
         before_id: Option<&str>,
     ) -> Result<Vec<crate::moderation::AuditEntry>> {
+        self.ensure_audit_access(community_id)?;
+        self.store
+            .list_audit_page(community_id, limit, before_created_at, before_id)
+    }
+
+    /// Mesma autoridade de `audit_list`, com filtros da Parte 14.
+    #[allow(clippy::too_many_arguments)]
+    pub fn audit_list_filtered(
+        &self,
+        community_id: &str,
+        limit: i64,
+        before_created_at: Option<i64>,
+        before_id: Option<&str>,
+        query: &str,
+        from_ms: i64,
+        to_ms: i64,
+        action_prefix: &str,
+    ) -> Result<Vec<crate::moderation::AuditEntry>> {
+        self.ensure_audit_access(community_id)?;
+        self.store.list_audit_filtered(
+            community_id,
+            limit,
+            before_created_at,
+            before_id,
+            query,
+            from_ms,
+            to_ms,
+            action_prefix,
+        )
+    }
+
+    fn ensure_audit_access(&self, community_id: &str) -> Result<()> {
         let comm = self
             .store
             .get_community(community_id)?
@@ -154,8 +186,7 @@ impl NetworkEngine {
                 "sem permissão para ver o histórico".into(),
             ));
         }
-        self.store
-            .list_audit_page(community_id, limit, before_created_at, before_id)
+        Ok(())
     }
 
     pub fn reputation_get(&self, fp: &str) -> Result<(String, i32, u32)> {

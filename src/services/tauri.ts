@@ -68,6 +68,27 @@ export const tauriServices: DisTorrentServices = {
 
   netDiag: () => invoke<import('./models').NetDiag>('net_diag'),
   storageReplicaReport: () => invoke<import('./models').StorageReplicaReport>('storage_replica_report'),
+  storageContributionGet: () =>
+    invoke<import('./models').StorageContributionView>('storage_contribution_get'),
+  storageContributionSet: (gb) =>
+    invoke<import('./models').StorageContributionView>('storage_contribution_set', { gb }),
+  storageGuardStatus: () =>
+    invoke<import('./models').StorageGuardView>('storage_guard_status'),
+  devicesList: () => invoke<import('./models').DeviceView[]>('devices_list'),
+  deviceSelfGet: () => invoke<import('./models').DeviceView | null>('device_self_get'),
+  deviceSelfEnsure: (name) =>
+    invoke<import('./models').DeviceView>('device_self_ensure', { name }),
+  deviceRevoke: (deviceId, reason) =>
+    invoke<import('./models').DeviceView>('device_revoke', {
+      deviceId,
+      reason: reason ?? null,
+    }),
+  deviceRemove: (deviceId) => invoke<void>('device_remove', { deviceId }),
+  storageIntegrityReport: (contentId, peerFp, kind, detail) =>
+    invoke<{ content_id: string; peer_fp: string; replacement_peer: string | null }>(
+      'storage_integrity_report',
+      { contentId, peerFp, kind, detail },
+    ),
   firewallStatus: () => invoke<import('./models').FirewallStatus>('network_firewall_status'),
   firewallAllow: () => invoke<import('./models').FirewallStatus>('network_firewall_allow'),
   openFirewallConsole: () => invoke<import('./models').FirewallStatus>('network_firmware_open_firewall'),
@@ -424,8 +445,14 @@ export const tauriServices: DisTorrentServices = {
   spoolPutBatch: (fid, size, entries) => invoke<number>('spool_put_batch', { fileId: fid, size, entries }),
   spoolGet: (fid, idx, size) => invoke<string | null>('spool_get', { fileId: fid, index: idx, size }),
   spoolBitmap: (fid, size) => invoke<{ have: number; bitmap_b64: string; dir: string }>('spool_bitmap', { fileId: fid, size }),
-  spoolFinish: (fid, name, size, expectBlake3) =>
-    invoke<string>('spool_finish', { fileId: fid, name, size, expectBlake3: expectBlake3 ?? null }),
+  spoolFinish: (fid, name, size, expectBlake3, sourceFp) =>
+    invoke<string>('spool_finish', {
+      fileId: fid,
+      name,
+      size,
+      expectBlake3: expectBlake3 ?? null,
+      sourceFp: sourceFp ?? null,
+    }),
   spoolDiscard: (fid) => invoke<void>('spool_discard', { fileId: fid }),
   spoolStats: () => invoke<{ bytes: number; entries: number }>('spool_stats'),
   spoolGc: () => invoke<number>('spool_gc'),
@@ -446,7 +473,7 @@ export const tauriServices: DisTorrentServices = {
 
   serverRulesGet: (cid) => invoke<ServerRules>('server_rules_get', { communityId: cid }),
   serverRulesSet: (rules) => invoke<void>('server_rules_set', { rules }),
-  auditList: (cid, limit, beforeCreatedAt, beforeId) => invoke<AuditEntry[]>('audit_list', { communityId: cid, limit: limit ?? null, beforeCreatedAt: beforeCreatedAt ?? null, beforeId: beforeId ?? null }),
+  auditList: (cid, limit, beforeCreatedAt, beforeId, query, fromMs, toMs, action) => invoke<AuditEntry[]>('audit_list', { communityId: cid, limit: limit ?? null, beforeCreatedAt: beforeCreatedAt ?? null, beforeId: beforeId ?? null, query: query ?? null, fromMs: fromMs ?? null, toMs: toMs ?? null, action: action ?? null }),
   reputationGet: (fp) => invoke<[string, number, number]>('reputation_get', { fp })
     .then(([trust, score, reports]) => ({ trust: trust as ReputationView['trust'], score, reports })),
   safetyNumber: (peerFp) => invoke<string>('safety_number', { peerFp }),

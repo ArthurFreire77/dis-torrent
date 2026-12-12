@@ -469,14 +469,22 @@ pub(crate) fn audit_list(
     limit: Option<i64>,
     before_created_at: Option<i64>,
     before_id: Option<String>,
+    query: Option<String>,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    action: Option<String>,
     state: State<AppState>,
 ) -> Result<Vec<distorrent_core::moderation::AuditEntry>, String> {
     engine(&state)?
-        .audit_list(
+        .audit_list_filtered(
             community_id.trim(),
             limit.unwrap_or(100),
             before_created_at,
             before_id.as_deref(),
+            query.as_deref().unwrap_or(""),
+            from_ms.unwrap_or(0).max(0),
+            to_ms.unwrap_or(0).max(0),
+            action.as_deref().unwrap_or(""),
         )
         .map_err(err)
 }

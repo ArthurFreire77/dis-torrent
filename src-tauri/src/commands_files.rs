@@ -430,6 +430,44 @@ fn hash_stream_file(path: &std::path::Path) -> Result<String, String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+/// Ponte do fluxo de download com o Guardian/Replica Intelligence. Só age
+/// quando o chamador informa o conteúdo e a origem; nunca inventa uma réplica.
+fn guardian_after_stream(
+    store: &Store,
+    content_id: Option<&str>,
+    peer_fp: Option<&str>,
+    result: &Result<String, String>,
+    flush: bool,
+) {
+    let (Some(content_id), Some(peer_fp)) = (content_id.map(str::trim), peer_fp.map(str::trim))
+    else {
+        return;
+    };
+    if content_id.is_empty() || peer_fp.is_empty() {
+        return;
+    }
+    match result {
+        Ok(_) if flush => {
+            let _ = store.replica_record(
+                content_id,
+                peer_fp,
+                distorrent_core::identity::now_ms(),
+                true,
+            );
+        }
+        Err(e) if e.contains("arquivo corrompido") => {
+            let _ = store.integrity_record_failure(
+                content_id,
+                peer_fp,
+                "blob_hash",
+                "hash do arquivo não confere após o download",
+            );
+            let _ = store.replica_mark_corrupted(content_id, peer_fp);
+        }
+        _ => {}
+    }
+}
+
 fn strip_stream_exif(path: &std::path::Path) {
     use std::io::Read;
 
@@ -556,6 +594,8 @@ pub(crate) fn save_file_stream(
     flush: bool,
     total_bytes: u64,
     expect_blake3: Option<String>,
+    file_id: Option<String>,
+    source_fp: Option<String>,
     state: State<AppState>,
 ) -> Result<String, String> {
     if job_id.is_empty()
@@ -615,7 +655,7 @@ pub(crate) fn save_file_stream(
             }
         }
     };
-    save_stream_to_dir(
+    let resultado = save_stream_to_dir(
         &downloads,
         &safe,
         &job_id,
@@ -635,7 +675,27 @@ pub(crate) fn save_file_stream(
                     })
             }
         },
-    )
+    );
+
+    let fallback_store = if engine.is_none() {
+        open_store(&state).ok()
+    } else {
+        None
+    };
+    let guardian_store: Option<&Store> = match engine.as_ref() {
+        Some(e) => Some(e.store_ref()),
+        None => fallback_store.as_ref(),
+    };
+    if let Some(store) = guardian_store {
+        guardian_after_stream(
+            store,
+            file_id.as_deref(),
+            source_fp.as_deref(),
+            &resultado,
+            flush,
+        );
+    }
+    resultado
 }
 
 #[tauri::command]
@@ -1213,5 +1273,57 @@ mod save_stream_tests {
             .read_exact(&mut prefix)
             .unwrap();
         assert_eq!(prefix, original);
+    }
+
+    #[test]
+    fn guardian_registra_replica_verificada_e_isola_origem_corrompida() {
+        use distorrent_core::storage::Store;
+
+        let dir = TempDir::new("guardian");
+        let store = Store::open(&dir.0.join("guardian.db")).unwrap();
+
+        let ok: Result<String, String> = Ok("arquivo.bin".into());
+        super::guardian_after_stream(&store, Some("f-guardian"), Some("peer-a"), &ok, true);
+        assert_eq!(store.replica_verified_count("f-guardian").unwrap(), 1);
+
+        let falha: Result<String, String> =
+            Err("arquivo corrompido: o hash não bate (esperado aa, recebido bb)".into());
+        super::guardian_after_stream(&store, Some("f-guardian"), Some("peer-a"), &falha, true);
+        assert_eq!(store.replica_verified_count("f-guardian").unwrap(), 0);
+        let falhas = store.integrity_failures(Some("f-guardian"), 10).unwrap();
+        assert_eq!(falhas.len(), 1);
+        assert_eq!(falhas[0].peer_fp, "peer-a");
+        assert_eq!(falhas[0].kind, "blob_hash");
+
+        let substituta: Result<String, String> = Ok("arquivo.bin".into());
+        super::guardian_after_stream(
+            &store,
+            Some("f-guardian"),
+            Some("peer-b"),
+            &substituta,
+            true,
+        );
+        assert_eq!(store.replica_verified_count("f-guardian").unwrap(), 1);
+        assert_eq!(
+            store
+                .integrity_select_replica("f-guardian", "peer-a")
+                .unwrap()
+                .as_deref(),
+            Some("peer-b")
+        );
+    }
+
+    #[test]
+    fn guardian_sem_contexto_nao_grava_nada() {
+        use distorrent_core::storage::Store;
+
+        let dir = TempDir::new("guardian-vazio");
+        let store = Store::open(&dir.0.join("guardian.db")).unwrap();
+        let ok: Result<String, String> = Ok("arquivo.bin".into());
+        super::guardian_after_stream(&store, None, Some("peer-a"), &ok, true);
+        super::guardian_after_stream(&store, Some("  "), Some("peer-a"), &ok, true);
+        super::guardian_after_stream(&store, Some("f"), None, &ok, true);
+        assert_eq!(store.replica_verified_count("f").unwrap(), 0);
+        assert!(store.integrity_failures(None, 10).unwrap().is_empty());
     }
 }

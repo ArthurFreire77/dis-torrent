@@ -378,6 +378,7 @@ pub(crate) fn spool_finish(
     name: String,
     size: u64,
     expect_blake3: Option<String>,
+    source_fp: Option<String>,
     state: State<AppState>,
 ) -> Result<String, String> {
     check_id(&file_id)?;
@@ -419,7 +420,20 @@ pub(crate) fn spool_finish(
         // O hash anunciado pode vir truncado (32 hex): compara só o prefixo.
         let n = esperado.len().min(real.len());
         if !real[..n].eq_ignore_ascii_case(&esperado[..n]) {
-            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&path) {
+            if let Some(peer) = source_fp
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                let _ = store.integrity_record_failure(
+                    &file_id,
+                    peer,
+                    "blob_hash",
+                    "hash do arquivo não confere no spool",
+                );
+                let _ = store.replica_mark_corrupted(&file_id, peer);
+            }
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
                 let _ = f.set_len(0);
             }
             let _ = std::fs::remove_file(&path);
@@ -480,6 +494,14 @@ pub(crate) fn spool_finish(
     std::fs::rename(&path, &dest).map_err(|e| format!("spool: renomear: {e}"))?;
     let _ = std::fs::remove_file(bits_path(&root, &file_id));
     let _ = std::fs::remove_file(meta_path(&root, &file_id));
+
+    if let Some(peer) = source_fp
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let _ = store.replica_record(&file_id, peer, distorrent_core::identity::now_ms(), true);
+    }
 
     #[cfg(target_os = "android")]
     {

@@ -616,3 +616,63 @@ fn flood_de_anuncios_nao_passa_do_teto_por_dono() {
         "flood remoto não apaga arquivo próprio"
     );
 }
+
+#[test]
+fn audit_filters_cover_text_dates_and_categories_with_cursor() {
+    let store = Store::open_in_memory().unwrap();
+    let mk = |id: &str, actor: &str, action: &str, reason: &str, ts: i64| {
+        crate::moderation::AuditEntry {
+            id: id.into(),
+            community_id: "c1".into(),
+            actor_fp: actor.into(),
+            action: action.into(),
+            target_fp: "alvo".into(),
+            reason: reason.into(),
+            created_at: ts,
+        }
+    };
+    for e in [
+        mk("a1", "alice", "ban", "spam", 1_000),
+        mk("a2", "bob", "rules", "regras novas", 2_000),
+        mk("a3", "carol", "mute", "flood", 3_000),
+        mk("a4", "dave", "pin", "fixado", 4_000),
+    ] {
+        store.append_audit(&e).unwrap();
+    }
+
+    let todos = store
+        .list_audit_filtered("c1", 50, None, None, "", 0, 0, "")
+        .unwrap();
+    assert_eq!(todos.len(), 4);
+    assert_eq!(todos[0].id, "a4");
+
+    let busca = store
+        .list_audit_filtered("c1", 50, None, None, "FLOOD", 0, 0, "")
+        .unwrap();
+    assert_eq!(busca.len(), 1);
+    assert_eq!(busca[0].id, "a3");
+
+    let moderacao = store
+        .list_audit_filtered("c1", 50, None, None, "", 0, 0, "ban,mute")
+        .unwrap();
+    assert_eq!(moderacao.len(), 2);
+
+    let periodo = store
+        .list_audit_filtered("c1", 50, None, None, "", 1_500, 2_500, "")
+        .unwrap();
+    assert_eq!(periodo.len(), 1);
+    assert_eq!(periodo[0].id, "a2");
+
+    let pagina = store
+        .list_audit_filtered("c1", 1, Some(4_000), Some("a4"), "", 0, 0, "")
+        .unwrap();
+    assert_eq!(pagina.len(), 1);
+    assert_eq!(pagina[0].id, "a3");
+
+    assert!(store
+        .list_audit_filtered("c1", 50, None, None, "", 3_000, 1_000, "")
+        .is_err());
+    assert!(store
+        .list_audit_filtered("c1", 50, None, None, "", 0, 0, "ação")
+        .is_err());
+}

@@ -497,6 +497,7 @@ export class FileSwarm {
     if (sf.chunkHashes?.[index]) {
       const got = toHexBlake3(bytes).slice(0, 32)
       if (got !== sf.chunkHashes[index]) {
+        this.reportCorruptChunk(sf, index, from_fp, `chunk ${index} não confere com o hash anunciado`)
         this.failChunk(sf, index, from_fp, `chunk ${index} corrompido — pedindo a outro peer`)
         return
       }
@@ -753,6 +754,15 @@ export class FileSwarm {
     this.bumpAttempt(k)
     this.lastError = msg
     this.scheduleRetry(sf)
+  }
+
+  /** Guardian: só o hash divergente prova corrupção; timeout/disco não acusam o peer. */
+  private reportCorruptChunk(sf: SwarmFile, index: number, peer: string, detail: string) {
+    const report = services.storageIntegrityReport
+    if (!report || !peer) return
+    void report
+      .call(services, sf.file_id, peer, 'chunk_hash', detail)
+      .catch(() => {  })
   }
 
   private markBad(k: string, peer: string) {
@@ -1080,7 +1090,7 @@ export class FileSwarm {
       // Arquivo grande RECEBIDO: o spool já está no disco; só falta verificar
       // e mover. (Quem está SEMEANDO grande não tem spool: o arquivo já é dele.)
       if (sf.onDisk && isTauri() && !this.sourceFiles.has(sf.file_id)) {
-        const saved = await services.spoolFinish(sf.file_id, safeName, sf.size, sf.hash)
+        const saved = await services.spoolFinish(sf.file_id, safeName, sf.size, sf.hash, sf.owner_fp)
         sf.savedPath = saved
         return saved
       }
@@ -1097,6 +1107,7 @@ export class FileSwarm {
             savedPath = await tauriInvoke<string>('save_file_stream', {
               jobId, name: safeName, dataB64: b64(c), flush: ultimo, totalBytes: sf.size,
               expectBlake3: ultimo ? sf.hash : null,
+              fileId: sf.file_id, sourceFp: sf.owner_fp,
             })
           }
           if (typeof savedPath !== 'string' || !savedPath.trim()) savedPath = safeName

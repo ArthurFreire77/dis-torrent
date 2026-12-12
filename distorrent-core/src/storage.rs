@@ -34,6 +34,9 @@ pub mod replica;
 #[path = "integrity.rs"]
 pub mod integrity;
 
+#[path = "replica_crypto.rs"]
+pub mod replica_crypto;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::identity::Identity;

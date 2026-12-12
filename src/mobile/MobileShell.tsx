@@ -83,6 +83,7 @@ import {
 } from '../services/notifications'
 import { VoiceDeviceSettings } from '../components/prefs/VoiceDeviceSettings'
 import { MessageRetentionSettings } from '../components/prefs/MessageRetentionSettings'
+import { StorageDeviceSettings } from '../components/prefs/StorageDeviceSettings'
 import { CallPrivacySettings } from '../components/prefs/CallPrivacySettings'
 import type { BotView, PresenceStatus, SearchHit, ProfileView } from '../services/models'
 import type { Conversation, Identity, NetworkState, CommunityView, StoredMessage, MemberPairing, ChannelMeta } from '../services/models'
@@ -3218,6 +3219,10 @@ export default function MobileShell() {
             <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
               <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>MENSAGENS</div>
               <MessageRetentionSettings inputBg={t.input} borderColor={t.border} text={t.text} muted={t.muted} accent={t.accent} />
+            </div>
+            <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>ARMAZENAMENTO E DISPOSITIVOS</div>
+              <StorageDeviceSettings inputBg={t.input} borderColor={t.border} text={t.text} muted={t.muted} accent={t.accent} />
             </div>
             <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
               <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>ATUALIZAÇÕES</div>

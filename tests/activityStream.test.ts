@@ -4,11 +4,17 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { AuditEntry } from '../src/services/models.ts'
 import {
+  ACTIVITY_CATEGORY_ACTIONS,
   ACTIVITY_PAGE_LIMIT,
+  EMPTY_ACTIVITY_FILTERS,
+  activityCategory,
+  activityFilterParams,
   applyActivityPage,
   beginActivityRequest,
   describeAuditEntry,
   failActivityLoad,
+  filterActivityEntries,
+  hasActivityFilters,
   initialActivityState,
   isActivityPermissionError,
   nextActivityRequest,
@@ -203,4 +209,61 @@ test('descrição legível e fingerprint nunca aparece completo', () => {
   assert.equal(describeAuditEntry(entry({ actor_fp: '', target_fp: '' })), 'alguém baniu')
   assert.equal(shortFingerprint('curto'), 'curto')
   assert.equal(shortFingerprint(''), '')
+})
+
+test('categorias do filtro cobrem ações conhecidas sem inventar evento', () => {
+  assert.equal(activityCategory('ban'), 'moderacao')
+  assert.equal(activityCategory(' UNMUTE '), 'moderacao')
+  assert.equal(activityCategory('rules'), 'servidor')
+  assert.equal(activityCategory('channel_create'), 'canais')
+  assert.equal(activityCategory('role'), 'membros')
+  assert.equal(activityCategory('evento_novo'), 'outros')
+  assert.ok(ACTIVITY_CATEGORY_ACTIONS.canais.includes('pin'))
+})
+
+test('filtro local combina busca, período e categoria', () => {
+  const itens = [
+    entry({ actor_fp: 'alice', action: 'ban', reason: 'spam', created_at: 1_000 }),
+    entry({ actor_fp: 'bob', action: 'rules', reason: 'regras novas', created_at: 2_000 }),
+    entry({ actor_fp: 'carol', action: 'mute', reason: 'flood', created_at: 3_000 }),
+  ]
+  assert.equal(filterActivityEntries(itens, EMPTY_ACTIVITY_FILTERS).length, 3)
+  assert.deepEqual(
+    filterActivityEntries(itens, { ...EMPTY_ACTIVITY_FILTERS, query: 'FLOOD' }).map((e) => e.actor_fp),
+    ['carol'],
+  )
+  assert.deepEqual(
+    filterActivityEntries(itens, { ...EMPTY_ACTIVITY_FILTERS, category: 'moderacao' }).map((e) => e.action),
+    ['ban', 'mute'],
+  )
+  assert.deepEqual(
+    filterActivityEntries(itens, { ...EMPTY_ACTIVITY_FILTERS, fromMs: 1_500, toMs: 2_500 }).map((e) => e.action),
+    ['rules'],
+  )
+  assert.equal(
+    filterActivityEntries(itens, { ...EMPTY_ACTIVITY_FILTERS, query: 'spam', category: 'canais' }).length,
+    0,
+  )
+})
+
+test('parâmetros do backend: categoria vira lista de ações e vazios viram null', () => {
+  assert.deepEqual(activityFilterParams(EMPTY_ACTIVITY_FILTERS), {
+    query: null,
+    fromMs: null,
+    toMs: null,
+    action: null,
+  })
+  assert.equal(hasActivityFilters(EMPTY_ACTIVITY_FILTERS), false)
+  assert.equal(hasActivityFilters({ ...EMPTY_ACTIVITY_FILTERS, query: 'x' }), true)
+
+  const p = activityFilterParams({
+    query: '  alice  ',
+    fromMs: 10,
+    toMs: 20,
+    category: 'moderacao',
+  })
+  assert.equal(p.query, 'alice')
+  assert.equal(p.fromMs, 10)
+  assert.equal(p.toMs, 20)
+  assert.equal(p.action, 'ban,unban,kick,mute,unmute,warn')
 })

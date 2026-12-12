@@ -1,15 +1,5 @@
 // Comandos Tauri: Storage Guard (contribuição, quotas, réplicas, integridade).
 // Irmão de lib.rs; o `mod` e o generate_handler! continuam lá.
-//
-// REGISTRO PENDENTE em src-tauri/src/lib.rs (feito pelo dono/agente do shell):
-//   1. junto aos outros `pub mod commands_*` (linha ~25):
-//        pub mod commands_storage;
-//   2. dentro do `tauri::generate_handler![...]` (linha ~1322):
-//        commands_storage::storage_contribution_get,
-//        commands_storage::storage_contribution_set,
-//        commands_storage::storage_guard_status,
-//        commands_storage::storage_replica_report,
-//        commands_storage::storage_integrity_failures,
 
 use super::*;
 
@@ -96,4 +86,69 @@ pub(crate) fn storage_integrity_failures(
         .integrity_failures(None, 200)
         .map_err(err)?;
     serde_json::to_value(falhas).map_err(|e| err(e))
+}
+
+/// Guardian no fluxo real de download: um bloco recusado pelo hash é isolado,
+/// o evento fica registrado e a UI recebe uma réplica substituta, se houver.
+#[tauri::command]
+pub(crate) fn storage_integrity_report(
+    content_id: String,
+    peer_fp: String,
+    kind: String,
+    detail: String,
+    state: State<AppState>,
+) -> Result<serde_json::Value, String> {
+    let content_id = content_id.trim();
+    let peer_fp = peer_fp.trim();
+    if content_id.is_empty() || content_id.len() > 128 {
+        return Err(err("content_id inválido para o Guardian"));
+    }
+    if peer_fp.is_empty() || peer_fp.len() > 128 {
+        return Err(err("peer_fp inválido para o Guardian"));
+    }
+    let kind = match kind.trim() {
+        "blob_hash" | "chunk_hash" | "transfer" | "restore" => kind.trim(),
+        _ => "chunk_hash",
+    };
+    let store = open_store(&state)?;
+    store
+        .integrity_record_failure(content_id, peer_fp, kind, &detail)
+        .map_err(err)?;
+    store
+        .replica_mark_corrupted(content_id, peer_fp)
+        .map_err(err)?;
+    let replacement = store
+        .integrity_select_replica(content_id, peer_fp)
+        .map_err(err)?;
+    Ok(serde_json::json!({
+        "content_id": content_id,
+        "peer_fp": peer_fp,
+        "replacement_peer": replacement,
+    }))
+}
+
+/// Registro de réplica verificada após o hash do arquivo inteiro conferir.
+/// Alimenta o IMR e a Replica Intelligence com observação real, não nominal.
+#[tauri::command]
+pub(crate) fn storage_replica_verified(
+    content_id: String,
+    peer_fp: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let content_id = content_id.trim();
+    let peer_fp = peer_fp.trim();
+    if content_id.is_empty() || content_id.len() > 128 {
+        return Err(err("content_id inválido para réplica"));
+    }
+    if peer_fp.is_empty() || peer_fp.len() > 128 {
+        return Err(err("peer_fp inválido para réplica"));
+    }
+    open_store(&state)?
+        .replica_record(
+            content_id,
+            peer_fp,
+            distorrent_core::identity::now_ms(),
+            true,
+        )
+        .map_err(err)
 }

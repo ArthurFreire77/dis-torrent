@@ -261,6 +261,32 @@ impl Store {
         before_created_at: Option<i64>,
         before_id: Option<&str>,
     ) -> Result<Vec<crate::moderation::AuditEntry>> {
+        self.list_audit_filtered(
+            community_id,
+            limit,
+            before_created_at,
+            before_id,
+            "",
+            0,
+            0,
+            "",
+        )
+    }
+
+    /// Filtros do Activity Stream (Parte 14): busca textual, intervalo de
+    /// datas e categoria (prefixo da ação). O cursor continua exclusivo.
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_audit_filtered(
+        &self,
+        community_id: &str,
+        limit: i64,
+        before_created_at: Option<i64>,
+        before_id: Option<&str>,
+        query: &str,
+        from_ms: i64,
+        to_ms: i64,
+        action_prefix: &str,
+    ) -> Result<Vec<crate::moderation::AuditEntry>> {
         if before_created_at.is_some() != before_id.is_some() {
             return Err(DistorrentError::Protocol(
                 "cursor de paginação incompleto".into(),
@@ -271,34 +297,67 @@ impl Store {
                 return Err(DistorrentError::Protocol("cursor inválido".into()));
             }
         }
+        let query = query.trim().to_lowercase();
+        if query.len() > 80 {
+            return Err(DistorrentError::Protocol(
+                "busca da auditoria longa demais".into(),
+            ));
+        }
+        let prefix = action_prefix.trim().to_lowercase();
+        if prefix.len() > 256
+            || !prefix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ',')
+            || prefix.split(',').any(|a| a.len() > 32)
+        {
+            return Err(DistorrentError::Protocol(
+                "categoria de auditoria inválida".into(),
+            ));
+        }
+        if from_ms < 0 || to_ms < 0 || (from_ms > 0 && to_ms > 0 && from_ms > to_ms) {
+            return Err(DistorrentError::Protocol(
+                "intervalo de datas inválido".into(),
+            ));
+        }
         let conn = self.locked();
-        let sql = match before_created_at {
-            Some(_) => "SELECT id,community_id,actor_fp,action,target_fp,reason,created_at FROM audit_log \
-                        WHERE community_id=?1 AND (created_at < ?2 OR (created_at = ?2 AND id < ?3)) \
-                        ORDER BY created_at DESC, id DESC LIMIT ?4",
-            None => "SELECT id,community_id,actor_fp,action,target_fp,reason,created_at FROM audit_log \
-                     WHERE community_id=?1 ORDER BY created_at DESC, id DESC LIMIT ?2",
-        };
+        let sql =
+            "SELECT id,community_id,actor_fp,action,target_fp,reason,created_at FROM audit_log \
+                   WHERE community_id=?1 \
+                     AND (?2=0 OR (created_at < ?2 OR (created_at = ?2 AND id < ?3))) \
+                     AND (?4=0 OR created_at >= ?4) \
+                     AND (?5=0 OR created_at <= ?5) \
+                     AND (?6='' OR instr(',' || ?6 || ',', ',' || lower(action) || ',') > 0) \
+                     AND (?7='' OR instr(lower(actor_fp), ?7) > 0 \
+                          OR instr(lower(target_fp), ?7) > 0 \
+                          OR instr(lower(reason), ?7) > 0 \
+                          OR instr(lower(action), ?7) > 0) \
+                   ORDER BY created_at DESC, id DESC LIMIT ?8";
         let mut st = conn.prepare(sql)?;
-        let map_row = |r: &rusqlite::Row| {
-            Ok(crate::moderation::AuditEntry {
-                id: r.get(0)?,
-                community_id: r.get(1)?,
-                actor_fp: r.get(2)?,
-                action: r.get(3)?,
-                target_fp: r.get(4)?,
-                reason: r.get(5)?,
-                created_at: r.get(6)?,
-            })
-        };
-        let rows = match (before_created_at, before_id) {
-            (Some(ts), Some(id)) => st
-                .query_map(params![community_id, ts, id, limit.clamp(1, 500)], map_row)?
-                .collect::<std::result::Result<Vec<_>, _>>()?,
-            _ => st
-                .query_map(params![community_id, limit.clamp(1, 500)], map_row)?
-                .collect::<std::result::Result<Vec<_>, _>>()?,
-        };
+        let rows = st
+            .query_map(
+                params![
+                    community_id,
+                    before_created_at.unwrap_or(0),
+                    before_id.unwrap_or(""),
+                    from_ms,
+                    to_ms,
+                    prefix,
+                    query,
+                    limit.clamp(1, 500)
+                ],
+                |r| {
+                    Ok(crate::moderation::AuditEntry {
+                        id: r.get(0)?,
+                        community_id: r.get(1)?,
+                        actor_fp: r.get(2)?,
+                        action: r.get(3)?,
+                        target_fp: r.get(4)?,
+                        reason: r.get(5)?,
+                        created_at: r.get(6)?,
+                    })
+                },
+            )?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
