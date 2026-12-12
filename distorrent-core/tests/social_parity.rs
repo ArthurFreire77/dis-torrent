@@ -199,6 +199,42 @@ fn presenca_extendida_e_perfil() {
 }
 
 #[test]
+fn presenca_preserva_since_ate_mudar_o_status() {
+    let s = Store::open_in_memory().unwrap();
+    let fp = fx("alice").fingerprint();
+
+    s.presence_set(&fp, "dnd", "programando", "🦀").unwrap();
+    let first = s.presence_get_live(&fp).unwrap();
+    assert!(first.since > 0);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    // Heartbeat repete os mesmos valores: `since` não pode reiniciar.
+    s.presence_set(&fp, "dnd", "programando", "🦀").unwrap();
+    let heartbeat = s.presence_get_live(&fp).unwrap();
+    assert_eq!(heartbeat.since, first.since);
+    assert!(heartbeat.updated_at > first.updated_at);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    s.presence_set(&fp, "online", "programando", "🦀").unwrap();
+    let changed = s.presence_get_live(&fp).unwrap();
+    assert!(changed.since > first.since);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    s.presence_offline(&fp).unwrap();
+    let offline = s.presence_get_live(&fp).unwrap();
+    assert_eq!(offline.status, "offline");
+    assert!(offline.since > changed.since);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    s.presence_offline(&fp).unwrap();
+    assert_eq!(s.presence_get_live(&fp).unwrap().since, offline.since);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    s.presence_set(&fp, "online", "", "").unwrap();
+    assert!(s.presence_get_live(&fp).unwrap().since > offline.since);
+}
+
+#[test]
 fn threads_criacao_e_mensagem() {
     let s = Store::open_in_memory().unwrap();
     let a = fx("alice");

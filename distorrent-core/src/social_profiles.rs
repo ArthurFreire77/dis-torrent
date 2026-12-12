@@ -15,8 +15,14 @@ impl crate::storage::Store {
         conn.execute(
             "INSERT INTO presence (fp, status, custom, custom_emoji, since, updated_at)
              VALUES (?1,?2,?3,?4,?5,?5)
-             ON CONFLICT(fp) DO UPDATE SET status=excluded.status, custom=excluded.custom,
-               custom_emoji=excluded.custom_emoji, since=excluded.since, updated_at=excluded.updated_at",
+             ON CONFLICT(fp) DO UPDATE SET
+               since=CASE
+                 WHEN presence.status=excluded.status
+                  AND presence.custom=excluded.custom
+                  AND presence.custom_emoji=excluded.custom_emoji
+                 THEN presence.since ELSE excluded.since END,
+               status=excluded.status, custom=excluded.custom,
+               custom_emoji=excluded.custom_emoji, updated_at=excluded.updated_at",
             params![fp, status, custom, custom_emoji, now],
         )
         .map_err(|e| e.to_string())?;
@@ -26,8 +32,10 @@ impl crate::storage::Store {
     pub fn presence_offline(&self, fp: &str) -> Result<(), String> {
         let conn = self.locked();
         conn.execute(
-            "INSERT INTO presence (fp, status, updated_at) VALUES (?1,'offline',?2)
-             ON CONFLICT(fp) DO UPDATE SET status='offline', updated_at=excluded.updated_at",
+            "INSERT INTO presence (fp, status, since, updated_at) VALUES (?1,'offline',?2,?2)
+             ON CONFLICT(fp) DO UPDATE SET
+               since=CASE WHEN presence.status='offline' THEN presence.since ELSE excluded.since END,
+               status='offline', updated_at=excluded.updated_at",
             params![fp, crate::identity::now_ms()],
         )
         .map_err(|e| e.to_string())?;
@@ -38,7 +46,7 @@ impl crate::storage::Store {
         let conn = self.locked();
         let r = conn
             .query_row(
-                "SELECT fp, status, custom, custom_emoji, updated_at FROM presence WHERE fp=?1",
+                "SELECT fp, status, custom, custom_emoji, since, updated_at FROM presence WHERE fp=?1",
                 params![fp],
                 |r| {
                     Ok(PresenceView {
@@ -46,7 +54,8 @@ impl crate::storage::Store {
                         status: r.get(1)?,
                         custom: r.get(2)?,
                         custom_emoji: r.get(3)?,
-                        updated_at: r.get(4)?,
+                        since: r.get(4)?,
+                        updated_at: r.get(5)?,
                     })
                 },
             )
@@ -57,6 +66,7 @@ impl crate::storage::Store {
             status: "offline".into(),
             custom: String::new(),
             custom_emoji: String::new(),
+            since: 0,
             updated_at: 0,
         });
         if presence.status != "offline"
@@ -73,7 +83,7 @@ impl crate::storage::Store {
         let conn = self.locked();
         let r = conn
             .query_row(
-                "SELECT fp, status, custom, custom_emoji, updated_at FROM presence WHERE fp=?1",
+                "SELECT fp, status, custom, custom_emoji, since, updated_at FROM presence WHERE fp=?1",
                 params![fp],
                 |r| {
                     Ok(PresenceView {
@@ -81,7 +91,8 @@ impl crate::storage::Store {
                         status: r.get(1)?,
                         custom: r.get(2)?,
                         custom_emoji: r.get(3)?,
-                        updated_at: r.get(4)?,
+                        since: r.get(4)?,
+                        updated_at: r.get(5)?,
                     })
                 },
             )
@@ -92,6 +103,7 @@ impl crate::storage::Store {
             status: "offline".into(),
             custom: String::new(),
             custom_emoji: String::new(),
+            since: 0,
             updated_at: 0,
         }))
     }
@@ -99,7 +111,7 @@ impl crate::storage::Store {
     pub fn presence_list(&self) -> Result<Vec<PresenceView>, String> {
         let conn = self.locked();
         let mut stmt = conn
-            .prepare("SELECT fp, status, custom, custom_emoji, updated_at FROM presence ORDER BY updated_at DESC")
+            .prepare("SELECT fp, status, custom, custom_emoji, since, updated_at FROM presence ORDER BY updated_at DESC")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
@@ -108,7 +120,8 @@ impl crate::storage::Store {
                     status: r.get(1)?,
                     custom: r.get(2)?,
                     custom_emoji: r.get(3)?,
-                    updated_at: r.get(4)?,
+                    since: r.get(4)?,
+                    updated_at: r.get(5)?,
                 })
             })
             .map_err(|e| e.to_string())?;

@@ -350,6 +350,9 @@ pub struct PresenceView {
     pub status: String,
     pub custom: String,
     pub custom_emoji: String,
+    /// Início do status atual; não muda no heartbeat.
+    #[serde(default)]
+    pub since: i64,
     pub updated_at: i64,
 }
 

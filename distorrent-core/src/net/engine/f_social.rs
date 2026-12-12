@@ -266,11 +266,17 @@ pub(super) async fn handle_social(
                 &cap_str(&custom, 128),
                 &cap_str(&custom_emoji, 16),
             );
+            let since = engine
+                .store
+                .presence_get_live(peer_fp)
+                .map(|p| p.since)
+                .unwrap_or_else(|_| crate::identity::now_ms());
             let _ = engine.events.send(EngineEvent::PresenceChanged {
                 fp: peer_fp.to_string(),
                 status: st.to_string(),
                 custom: cap_str(&custom, 128),
                 custom_emoji: cap_str(&custom_emoji, 16),
+                since,
             });
         }
 

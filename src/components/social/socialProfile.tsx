@@ -120,7 +120,7 @@ export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, community
       onSaved?.(p)
       try {
         await services.presenceSet(status, custom, customEmoji)
-        setPresence({ fp, status, custom, custom_emoji: customEmoji, updated_at: Date.now() })
+        setPresence({ fp, status, custom, custom_emoji: customEmoji, since: Date.now(), updated_at: Date.now() })
       } catch (pe: any) {
         setErr(`perfil salvo, mas o status não foi publicado: ${String(pe?.message ?? pe)}`)
         setEditing(false)

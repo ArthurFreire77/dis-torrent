@@ -165,7 +165,7 @@ export function usePresence() {
       if (ev.type === 'presence_changed') {
         setMap((prev) => {
           const next = new Map(prev)
-          next.set(ev.fp, { fp: ev.fp, status: ev.status as PresenceStatus, custom: ev.custom, custom_emoji: ev.custom_emoji, updated_at: Date.now() })
+          next.set(ev.fp, { fp: ev.fp, status: ev.status as PresenceStatus, custom: ev.custom, custom_emoji: ev.custom_emoji, since: ev.since || Date.now(), updated_at: Date.now() })
           return next
         })
       } else if (ev.type === 'peer_offline') {
@@ -175,8 +175,8 @@ export function usePresence() {
           // default "online" da UI continuava pintando verde.
           const cur = next.get(ev.fp)
           next.set(ev.fp, cur
-            ? { ...cur, status: 'offline' }
-            : { fp: ev.fp, status: 'offline', custom: '', custom_emoji: '', updated_at: Date.now() })
+            ? { ...cur, status: 'offline', since: Date.now() }
+            : { fp: ev.fp, status: 'offline', custom: '', custom_emoji: '', since: Date.now(), updated_at: Date.now() })
           return next
         })
       }

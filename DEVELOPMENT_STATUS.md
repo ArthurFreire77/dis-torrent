@@ -286,7 +286,7 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | P1 | Sem revogação de dispositivo; segredo Android guardado em SQLite | auditoria de segurança | Aberto |
 | P1 | Sem Adaptive Delivery; escolha de rota é só contagem de falhas | `engine/privacy.rs`, `engine/session.rs` | Aberto |
 | P1 | Fallback de relay de chamadas desativado; diagnóstico diz “sem áudio-via-relay” | `callRelayFallback.ts`, `callIce.ts` | Estado ambíguo; alinhar código e texto |
-| P1 | `PresenceEngine.since` reiniciado a cada heartbeat de 30 s | `social_profiles.rs`, `runtime.rs:590-605` | Aberto; “há X tempo” mente |
+| P1 | `PresenceEngine.since` reiniciado a cada heartbeat de 30 s | `social_profiles.rs`, `runtime.rs:590-605` | **Corrigido nesta etapa**: heartbeat preserva `since`; muda só com status/custom/emoji ou offline, com teste |
 | P2 | Inbox do relay ainda usa `distorrent_r_<fp>` cru | `engine/bitdht.rs`, `runtime.rs` | Aberto; migração compatível |
 | P2 | STUN público revela IP a terceiros mesmo em modo cifrado | `net/stun.rs` | Aberto; STUN configurável |
 | P2 | Sem presença multi-dispositivo (`fp` único) | `social.rs` | Aberto |
@@ -345,7 +345,8 @@ de código e estão marcados como não validados em runtime quando é o caso.
   paginação. Community Memory não existe (busca, pins, bookmarks e threads não
   substituem).
 - Presença: TTL de 90 s, refresh de 30 s e queda de link marca offline de
-  imediato. Defeitos: `since` reiniciado pelo heartbeat, status desconhecido vira
+  imediato. O `since` agora só reinicia quando status/custom/emoji mudam ou na
+  transição para offline (o heartbeat preserva). Restam: status desconhecido vira
   `online` (fail-open) e não há presença por dispositivo.
 - Aplicativos: o que existe é a ponte local de bots (`/v1`, loopback, segredo no
   caminho, limites de corpo e taxa), sem sandbox de SO e sem API de apps de
@@ -375,6 +376,8 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | 2026-12-12 | `npm run lint` | passou |
 | 2026-12-12 | `npm run test:unit` | 1013 passaram, 0 falharam |
 | 2026-12-12 | `npm run build` | passou |
+| 2026-12-12 | `cargo fmt --check` (`distorrent-core`) | passou |
+| 2026-12-12 | `cargo test --test social_parity --test stormvault_portable` | 27 passaram (15 + 12), 0 falharam |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
@@ -412,7 +415,7 @@ etapa.
 | Network Map | Ausente | diagnóstico local sem IP; anúncio hasheado em `bbca1cb` | criar mapa com IDs temporários e derivar inbox |
 | Universal Activity Stream | Ausente (API sem tela) | `audit_log`, `auditList` | criar timeline com cursor e gate de moderador |
 | Community Memory | Ausente | busca/pins/bookmarks existentes | projetar com consentimento explícito |
-| Presença distribuída | Parcial/defeituosa | TTL e link OK; `since` e multi-dispositivo | corrigir `since`; presença por dispositivo |
+| Presença distribuída | Parcial | TTL, link e `since` OK; sem presença por dispositivo | corrigir fail-open; presença por dispositivo |
 | Ecossistema de apps | Parcial (só bots) | ponte `/v1` com limites | sandbox, API versionada e assinatura |
 | Chamadas adaptativas | Parcial | `callQuality.ts`, auto-downgrade | cap de participantes e Adaptive Calls |
 | Objetos colaborativos | Ausente | — | projetar após P0/P1 de chamadas |
@@ -434,8 +437,9 @@ etapa.
    comunitário configurável; até lá, documentar o risco e não declarar a rede
    “sem pontos únicos”.
 5. Tornar `core-net` bloqueante no CI depois de estabilizar a suíte.
-6. Corrigir `PresenceEngine.since` e o fail-open de status desconhecido; depois
-   avaliar presença multi-dispositivo.
+6. Corrigir o fail-open de status desconhecido (hoje vira `online`); o `since`
+   do heartbeat já foi corrigido e testado. Depois avaliar presença
+   multi-dispositivo.
 7. Validar o cap de participantes de chamada e a autorização de `CallRoom` antes
    de expor salas maiores.
 8. Validar o soundboard com dois peers reais: voz, efeitos, mute por pessoa e

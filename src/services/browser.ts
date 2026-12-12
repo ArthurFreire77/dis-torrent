@@ -1766,25 +1766,35 @@ export const browserServices: DisTorrentServices = {
 
   presenceSet: async (status, custom, customEmoji) => {
     const all = loadAll<PresenceView>(PRESENCE_BASE)
-    all[meFp()] = { fp: meFp(), status, custom, custom_emoji: customEmoji, updated_at: Date.now() }
+    const me = meFp()
+    const prev = all[me]
+    const since = prev
+      && prev.status === status
+      && prev.custom === custom
+      && prev.custom_emoji === customEmoji
+      ? prev.since ?? prev.updated_at
+      : Date.now()
+    all[me] = { fp: me, status, custom, custom_emoji: customEmoji, since, updated_at: Date.now() }
     saveAll(PRESENCE_BASE, all)
-    emit({ type: 'presence_changed', fp: meFp(), status, custom, custom_emoji: customEmoji })
+    emit({ type: 'presence_changed', fp: me, status, custom, custom_emoji: customEmoji, since })
   },
   presenceList: async () => Object.values(loadAll<PresenceView>(PRESENCE_BASE)).map((presence) => {
+    const since = presence.since ?? presence.updated_at
     if (presence.status !== 'offline' && presence.updated_at < Date.now() - PRESENCE_TTL_MS) {
-      return { ...presence, status: 'offline' as PresenceStatus, custom: '', custom_emoji: '' }
+      return { ...presence, status: 'offline' as PresenceStatus, custom: '', custom_emoji: '', since }
     }
-    return presence
+    return { ...presence, since }
   }),
   presenceGet: async (fp) => {
     const presence = loadAll<PresenceView>(PRESENCE_BASE)[fp]
     if (!presence) return {
-      fp, status: 'offline' as PresenceStatus, custom: '', custom_emoji: '', updated_at: 0,
+      fp, status: 'offline' as PresenceStatus, custom: '', custom_emoji: '', since: 0, updated_at: 0,
     }
+    const since = presence.since ?? presence.updated_at
     if (presence.status !== 'offline' && presence.updated_at < Date.now() - PRESENCE_TTL_MS) {
-      return { ...presence, status: 'offline' as PresenceStatus, custom: '', custom_emoji: '' }
+      return { ...presence, status: 'offline' as PresenceStatus, custom: '', custom_emoji: '', since }
     }
-    return presence
+    return { ...presence, since }
   },
   profileSet: async (patch) => {
     const all = loadAll<ProfileView>(PROFILE_BASE)

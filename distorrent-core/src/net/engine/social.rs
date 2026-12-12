@@ -411,12 +411,18 @@ impl NetworkEngine {
         let st = normalize_presence(status);
         self.store
             .presence_set(&me, st, &cap_str(custom, 128), &cap_str(emoji, 16))?;
+        let since = self
+            .store
+            .presence_get_live(&me)
+            .map(|p| p.since)
+            .unwrap_or_else(|_| crate::identity::now_ms());
         self.events
             .send(EngineEvent::PresenceChanged {
                 fp: me,
                 status: st.into(),
                 custom: cap_str(custom, 128),
                 custom_emoji: cap_str(emoji, 16),
+                since,
             })
             .ok();
         self.announce_presence();

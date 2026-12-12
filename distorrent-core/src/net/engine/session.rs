@@ -377,11 +377,17 @@ pub(super) async fn register_and_run(
         // Presença persistida: sem isso o peer continuava "online" na UI por
         // até 90 s (TTL) depois de a conexão cair — o clássico verde mentiroso.
         let _ = engine.store.presence_offline(peer_fp);
+        let since = engine
+            .store
+            .presence_get_live(peer_fp)
+            .map(|p| p.since)
+            .unwrap_or_else(|_| crate::identity::now_ms());
         let _ = engine.events.send(EngineEvent::PresenceChanged {
             fp: peer_fp.to_string(),
             status: "offline".into(),
             custom: String::new(),
             custom_emoji: String::new(),
+            since,
         });
         engine.drop_voice_presence_of(peer_fp);
         engine.emit_state();

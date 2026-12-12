@@ -326,6 +326,7 @@ pub enum EngineEvent {
         status: String,
         custom: String,
         custom_emoji: String,
+        since: i64,
     },
     ProfileChanged {
         fp: String,

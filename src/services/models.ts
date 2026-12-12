@@ -241,7 +241,7 @@ export type EngineEvent =
   | { type: 'message_deleted'; msg_id: string; conv_id: string }
   | { type: 'message_pinned'; msg_id: string; conv_id: string; pinned: boolean }
   | { type: 'message_reply'; msg_id: string; reply_to: string }
-  | { type: 'presence_changed'; fp: string; status: string; custom: string; custom_emoji: string }
+  | { type: 'presence_changed'; fp: string; status: string; custom: string; custom_emoji: string; since: number }
   | { type: 'profile_changed'; fp: string; profile: ProfileView }
   | { type: 'thread_created'; community_id: string; thread: ThreadView }
   | { type: 'moderation_applied'; community_id: string; target_fp: string; kind: string; until_ms: number; reason: string }
@@ -505,6 +505,7 @@ export interface PresenceView {
   status: PresenceStatus
   custom: string
   custom_emoji: string
+  since: number
   updated_at: number
 }
 

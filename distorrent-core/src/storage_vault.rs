@@ -462,7 +462,7 @@ impl Store {
             .ok_or_else(|| crate::DistorrentError::Protocol("sem identidade".into()))?;
         self.with_conn(|conn| {
             let mut st = conn.prepare(
-                "SELECT fp,status,custom,custom_emoji,updated_at FROM presence WHERE fp=?1",
+                "SELECT fp,status,custom,custom_emoji,since,updated_at FROM presence WHERE fp=?1",
             )?;
             let rows = st
                 .query_map(params![me], |r| {
@@ -471,7 +471,8 @@ impl Store {
                         status: r.get(1)?,
                         custom: r.get(2)?,
                         custom_emoji: r.get(3)?,
-                        updated_at: r.get(4)?,
+                        since: r.get(4)?,
+                        updated_at: r.get(5)?,
                     })
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1188,13 +1189,21 @@ fn merge_social_rows(
         if pr.fp != data.identity.fingerprint {
             continue;
         }
-        // `since` não é exportado (é a hora de início da sessão local).
+        // `since` acompanha o status escolhido; o backup preserva o início original.
         tx.execute(
-            "INSERT INTO presence(fp,status,custom,custom_emoji,updated_at)
-             VALUES(?1,?2,?3,?4,?5)
+            "INSERT INTO presence(fp,status,custom,custom_emoji,since,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6)
              ON CONFLICT(fp) DO UPDATE SET status=excluded.status, custom=excluded.custom,
-               custom_emoji=excluded.custom_emoji, updated_at=excluded.updated_at",
-            params![pr.fp, pr.status, pr.custom, pr.custom_emoji, pr.updated_at],
+               custom_emoji=excluded.custom_emoji, since=excluded.since,
+               updated_at=excluded.updated_at",
+            params![
+                pr.fp,
+                pr.status,
+                pr.custom,
+                pr.custom_emoji,
+                pr.since,
+                pr.updated_at
+            ],
         )?;
         n += 1;
     }
