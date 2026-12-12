@@ -674,7 +674,10 @@ fn presenca_usa_allowlist() {
     assert_eq!(p.status, "online");
     assert_eq!(p.custom, "trabalhando");
 
-    e.social_presence_set("hacker-mestre", "", "").unwrap();
+    assert!(
+        e.social_presence_set("hacker-mestre", "", "").is_err(),
+        "status desconhecido é recusado"
+    );
     assert_eq!(e.store_ref().presence_get(&eu).unwrap().status, "online");
 
     e.social_presence_set("invisible", "", "").unwrap();

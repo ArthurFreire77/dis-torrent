@@ -259,7 +259,10 @@ pub(super) async fn handle_social(
                 // Presença de quem não é contato é ruído (ou sonda): ignorar.
                 return Ok(());
             }
-            let st = normalize_presence(&status);
+            let Some(st) = normalize_presence(&status) else {
+                // String arbitrária não pode promover ninguém a "online".
+                return Ok(());
+            };
             let _ = engine.store.presence_set(
                 peer_fp,
                 st,
@@ -790,4 +793,70 @@ pub(super) async fn handle_social(
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod presence_frame_tests {
+    use super::*;
+
+    const PEER: &str = "peer-presence";
+
+    fn engine() -> (Arc<NetworkEngine>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("distorrent.db")).unwrap());
+        let engine = NetworkEngine::new(
+            store,
+            Keypair::generate(),
+            "presence-test".into(),
+            dir.path().to_path_buf(),
+        );
+        engine.store.set_friend(PEER, "Peer", "accepted").unwrap();
+        (engine, dir)
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn send(engine: &Arc<NetworkEngine>, status: &str, custom: &str, emoji: &str) {
+        block_on(handle_social(
+            engine,
+            PEER,
+            "pk",
+            "Peer",
+            SecureFrame::PresenceSet {
+                status: status.into(),
+                custom: custom.into(),
+                custom_emoji: emoji.into(),
+            },
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn status_desconhecido_nao_promove_a_online() {
+        let (engine, _dir) = engine();
+        engine.store.presence_set(PEER, "offline", "", "").unwrap();
+
+        send(&engine, "hacker-mestre", "oops", "x");
+        let p = engine.store.presence_get_live(PEER).unwrap();
+        assert_eq!(p.status, "offline", "string arbitrária não vira online");
+        assert!(p.custom.is_empty(), "custom do frame inválido é descartado");
+
+        // "offline" é legítimo: é o que o modo invisível anuncia aos contatos.
+        send(&engine, "offline", "", "");
+        assert_eq!(
+            engine.store.presence_get_live(PEER).unwrap().status,
+            "offline"
+        );
+
+        send(&engine, "online", "oi", "👋");
+        let p = engine.store.presence_get_live(PEER).unwrap();
+        assert_eq!(p.status, "online");
+        assert_eq!(p.custom, "oi");
+    }
 }

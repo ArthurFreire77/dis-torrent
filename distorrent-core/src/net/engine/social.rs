@@ -408,7 +408,9 @@ impl NetworkEngine {
 
     pub fn social_presence_set(&self, status: &str, custom: &str, emoji: &str) -> Result<()> {
         let me = self.identity.fingerprint.clone();
-        let st = normalize_presence(status);
+        let st = normalize_presence(status).ok_or_else(|| {
+            DistorrentError::Protocol(format!("status de presença inválido: {status}"))
+        })?;
         self.store
             .presence_set(&me, st, &cap_str(custom, 128), &cap_str(emoji, 16))?;
         let since = self

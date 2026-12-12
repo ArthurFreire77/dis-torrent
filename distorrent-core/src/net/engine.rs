@@ -2145,13 +2145,30 @@ fn receive_reaction(
     Ok(())
 }
 
-fn normalize_presence(s: &str) -> &'static str {
+/// Status válidos; `None` = desconhecido (não pode virar "online").
+fn normalize_presence(s: &str) -> Option<&'static str> {
     match s {
-        "online" => "online",
-        "idle" => "idle",
-        "dnd" => "dnd",
-        "invisible" => "invisible",
-        _ => "online",
+        "online" => Some("online"),
+        "idle" => Some("idle"),
+        "dnd" => Some("dnd"),
+        "invisible" => Some("invisible"),
+        "offline" => Some("offline"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod presence_status_tests {
+    use super::normalize_presence;
+
+    #[test]
+    fn status_valido_passa_e_desconhecido_e_recusado() {
+        for ok in ["online", "idle", "dnd", "invisible", "offline"] {
+            assert_eq!(normalize_presence(ok), Some(ok));
+        }
+        for bad in ["", "Online", "away", "offline ", "busy", "\0"] {
+            assert_eq!(normalize_presence(bad), None, "{bad:?} não é status");
+        }
     }
 }
 
