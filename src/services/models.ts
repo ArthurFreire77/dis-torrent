@@ -169,6 +169,52 @@ export interface StorageContributionView {
   max_gb: number
 }
 
+/** Limites declarados no manifesto assinado do app (Parte 16). */
+export interface AppLimitsView {
+  storage_bytes: number
+  net_daily_bytes: number
+  cpu_ms_per_min: number
+  memory_bytes: number
+}
+
+export interface AppSemVerView {
+  major: number
+  minor: number
+  patch: number
+  pre?: string | null
+}
+
+/** Manifesto verificado, antes de instalar (nada foi executado). */
+export interface AppManifestView {
+  id: string
+  name: string
+  version: string
+  semver: AppSemVerView
+  entry: string
+  permissions: string[]
+  files: Record<string, string>
+  publisher_fp: string
+  limits: AppLimitsView
+}
+
+export interface InstalledAppView {
+  id: string
+  name: string
+  version: string
+  publisher_fp: string
+  declared: string[]
+  granted: string[]
+  entry: string
+  files: Record<string, string>
+  limits: AppLimitsView
+  installed_at: number
+}
+
+export interface AppPermissionView {
+  name: string
+  description: string
+}
+
 /** Fonte de recuperação: réplica com hash conferido ou dono do anúncio. */
 export interface RecoveryHolder {
   peer_fp: string
@@ -763,6 +809,16 @@ export interface DisTorrentServices {
   deviceSelfEnsure?(name: string): Promise<DeviceView>
   deviceRevoke?(deviceId: string, reason?: string | null): Promise<DeviceView>
   deviceRemove?(deviceId: string): Promise<void>
+  /** Apps P2P (Parte 16): pacote verificado, instalação e grants. */
+  appsPermissionCatalog?(): Promise<AppPermissionView[]>
+  appsList?(): Promise<InstalledAppView[]>
+  appsPackageVerifyBytes?(fileName: string, bytesB64: string): Promise<AppManifestView>
+  appsInstallPackageBytes?(fileName: string, bytesB64: string, grant: string[]): Promise<InstalledAppView>
+  appsTrustPublisher?(publisherFp: string): Promise<void>
+  appsUntrustPublisher?(publisherFp: string): Promise<boolean>
+  appsGrant?(appId: string, permission: string): Promise<void>
+  appsRevoke?(appId: string, permission: string): Promise<void>
+  appsUninstall?(appId: string): Promise<void>
   /** Guardian (Parte 11) no fluxo real: registra bloco recusado e isola a origem. */
   storageIntegrityReport?(
     contentId: string,

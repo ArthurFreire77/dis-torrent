@@ -429,12 +429,13 @@ de código e estão marcados como não validados em runtime quando é o caso.
   mais para `online`; cada aparelho publica sessão própria, visibilidade
   (`contacts`/`friends`/`nobody`) e agregado com frescor confirmado/estimado. O
   que falta é exercitar a sync de presença entre aparelhos reais da mesma conta.
-- Aplicativos: o que existe é a ponte local de bots (`/v1`, loopback, segredo no
-  caminho, limites de corpo e taxa), sem sandbox de SO e sem API de apps de
-  terceiros. Chamadas: mesh puro, um `RTCPeerConnection` por peer, com teto
-  configurável de 16 e aviso de sobrecarga; Adaptive Calls é auto-downgrade por
-  perda/jitter. Objetos colaborativos existem no código, restritos ao ciclo da
-  chamada e sem nascer de mensagem.
+- Aplicativos: o contrato de capacidades existe (manifesto assinado, hash por
+  arquivo, pacote `.zip` verificado, persistência atômica, grants e limites de
+  CPU/memória/rede/armazenamento), mas não há runtime isolado: nenhum código de
+  app é executado. Chamadas: mesh puro, um `RTCPeerConnection` por peer, com
+  teto configurável de 16 e aviso de sobrecarga; Adaptive Calls é auto-downgrade
+  por perda/jitter. Objetos colaborativos existem no código, restritos ao ciclo
+  da chamada e sem nascer de mensagem.
 - Release/auto-update: o cliente compara o núcleo `N.N.N`, exige manifesto
   assinado 2-de-3 e trust root embutida. O fluxo manual está correto; o workflow
   de release do CI ainda não exige o manifesto.
@@ -495,11 +496,21 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | 2026-12-12 | `npm run lint` | passou |
 | 2026-12-12 | `npm run test:unit` | 1110 passaram, 0 falharam |
 | 2026-12-12 | `npm run build` | passou |
+| 2026-12-12 | `cargo test --test apps_manifest` (`distorrent-core`) | 20 passaram, 0 falharam |
+| 2026-12-12 | `cargo test --lib appzip` (`src-tauri`) | 5 passaram, 0 falharam |
+| 2026-12-12 | `cargo test --lib` (`distorrent-core`) | 512 passaram, 0 falharam |
+| 2026-12-12 | `cargo test --lib` (`src-tauri`) | 114 passaram, 0 falharam |
+| 2026-12-12 | `cargo fmt --check` (`distorrent-core`) | passou |
+| 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou |
+| 2026-12-12 | `npm run typecheck` | passou após a UI de apps |
+| 2026-12-12 | `npm run lint` | passou |
+| 2026-12-12 | `npm run test:unit` | 1114 passaram, 0 falharam |
+| 2026-12-12 | `npm run build` | passou |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
-migração em dois aparelhos, objetos colaborativos em chamada real, build
-Linux/Android nem instalação de auto-update nesta etapa.
+migração em dois aparelhos, objetos colaborativos em chamada real, execução de app
+em runtime isolado, build Linux/Android nem instalação de auto-update nesta etapa.
 
 ## Matriz de funcionalidades (Partes 4–22 do DI)
 
@@ -534,22 +545,22 @@ Linux/Android nem instalação de auto-update nesta etapa.
 | 13 | Community Memory | Completa no código | core + UI + 12 testes Rust + 7 TS + sync distribuída | teste multi-dispositivo real |
 | 14 | Universal Activity Stream | Completa no código | auditoria autorizada, cursor, filtros/pesquisa, UI + 8 TS | — |
 | 15 | Presence Engine | Completa no código | TTL, `since`, sessão por aparelho com sync assinada, visibilidade e UI nos dois shells, 11 Rust + 3 TS | sync entre aparelhos reais da mesma conta não exercitada |
-| 16 | Apps P2P | Parcial | manifesto/assinatura/permissões/limites + 16 testes | sem sandbox de SO, runtime, distribuição, persistência e UI |
+| 16 | Apps P2P | Parcial (contrato completo; sem runtime) | manifesto assinado, pacote `.zip` verificado, persistência atômica, grants UI nos dois shells, cotas de CPU/memória/rede/armazenamento, 20 Rust + 5 appzip + 4 TS | sem runtime isolado/sandbox de SO; nenhum código de app é executado |
 | 17.1 | Chamadas adaptativas | Parcial | teto 16, topologia/aviso, 9 TS | teste real com peers e perda medida |
 | 17.2 | Objetos colaborativos | Completa no código; não validada em chamada real | `collabObjects.ts`, `callCollab.ts`, `CollabBoard.tsx` nos dois shells, transporte no `callManager`, 32 testes (14 + 11 + 7) | dois peers reais; autoria de quem já saiu não é reconstruída |
 | 18 | Updates Windows | Completa no código | manifesto 2-de-3, rollback, testes | auto-update real instalado |
 | 18 | Updates Linux/Android | Parcial | código de update/rollback, gate de manifesto, docs | build e instalação reais não executados |
 | 19 | Segurança contra abusos | Parcial | quotas, reputação, limites, integridade | TLS do relay e auditoria contínua |
-| 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença/quadro colaborativo | grants de apps e distribuição sem UI |
+| 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença/quadro colaborativo/apps | runtime de apps e validação em dispositivos reais |
 | 21 | Testes e validação | Parcial | 512 core + 107 Tauri + 1110 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
 | 22 | Implantação e distribuição | Parcial | workflows em `.local-ci/`, scripts de release | release 1.2.0 não gerada |
 | — | Release 1.2.0 + auto-update | Pendente | decisão do dono: `1.2.0-alpha` / `v1.2.0` | só depois de fechar as lacunas acima |
 
 ## Próximas tarefas
 
-1. Fechar Apps P2P: persistência de instalação, UI de grants e verificação de
-   distribuição, mantendo o contrato de capacidades e a recusa de executar
-   código de app no processo principal.
+1. Definir e implementar o runtime isolado de apps (sandbox de SO ou WebView
+   dedicado) antes de executar qualquer código; o contrato, a distribuição e as
+   cotas já estão prontos e testados.
 2. Ligar `replica_crypto` ao plano de dados de réplicas (gravar/abrir envelope
    no fluxo de réplica), sem quebrar a verificação por hash.
 3. Decidir com o dono o caminho do relay: TLS/autenticação no MQTT ou broker

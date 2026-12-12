@@ -39,11 +39,12 @@ use bots_url::url_ok;
 pub use bots_url::{host_allowed, is_private_host, url_allowed};
 // Apps: reexportado para o host e para os testes de integração.
 pub use apps::{
-    api_version_compatible, is_known_permission, permission_description, valid_rel_path,
-    verify_file, AppLimits, AppManifestBody, AppRegistry, InstalledApp, PublisherDirectory, SemVer,
-    SignedAppManifest, UsageLedger, VerifiedApp, APP_API_SUPPORTED, APP_FILE_BYTES_MAX, APP_FORMAT,
-    APP_MANIFEST_MAX, APP_NET_DAILY_MAX_BYTES, APP_NET_WINDOW_MS, APP_STORAGE_MAX_BYTES,
-    KNOWN_PERMISSIONS,
+    api_version_compatible, file_hash_hex, is_known_permission, permission_description,
+    valid_rel_path, verify_file, verify_package, AppLimits, AppManifestBody, AppRegistry,
+    InstalledApp, PublisherDirectory, SemVer, SignedAppManifest, UsageLedger, VerifiedApp,
+    APP_API_SUPPORTED, APP_CPU_EVENTS_MAX, APP_CPU_MS_PER_MIN_MAX, APP_CPU_WINDOW_MS,
+    APP_FILE_BYTES_MAX, APP_FORMAT, APP_MANIFEST_MAX, APP_MAX_FILES, APP_MEMORY_MAX_BYTES,
+    APP_NET_DAILY_MAX_BYTES, APP_NET_WINDOW_MS, APP_STORAGE_MAX_BYTES, KNOWN_PERMISSIONS,
 };
 
 use unicode_normalization::UnicodeNormalization;

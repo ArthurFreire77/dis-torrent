@@ -86,6 +86,23 @@ export const tauriServices: DisTorrentServices = {
       reason: reason ?? null,
     }),
   deviceRemove: (deviceId) => invoke<void>('device_remove', { deviceId }),
+  appsList: () => invoke<import('./models').InstalledAppView[]>('apps_list'),
+  appsPermissionCatalog: () =>
+    invoke<import('./models').AppPermissionView[]>('apps_permission_catalog'),
+  appsPackageVerifyBytes: (fileName, bytesB64) =>
+    invoke<import('./models').AppManifestView>('apps_package_verify_bytes', { fileName, bytesB64 }),
+  appsInstallPackageBytes: (fileName, bytesB64, grant) =>
+    invoke<import('./models').InstalledAppView>('apps_install_package_bytes', {
+      fileName,
+      bytesB64,
+      grant,
+    }),
+  appsTrustPublisher: (publisherFp) => invoke<void>('apps_trust_publisher', { publisherFp }),
+  appsUntrustPublisher: (publisherFp) =>
+    invoke<boolean>('apps_untrust_publisher', { publisherFp }),
+  appsGrant: (appId, permission) => invoke<void>('apps_grant', { appId, permission }),
+  appsRevoke: (appId, permission) => invoke<void>('apps_revoke', { appId, permission }),
+  appsUninstall: (appId) => invoke<void>('apps_uninstall', { appId }),
   storageIntegrityReport: (contentId, peerFp, kind, detail) =>
     invoke<{ content_id: string; peer_fp: string; replacement_peer: string | null }>(
       'storage_integrity_report',

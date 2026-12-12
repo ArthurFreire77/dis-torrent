@@ -25,6 +25,14 @@ pub const APP_DESCRIPTION_MAX: usize = 280;
 pub const APP_FILE_BYTES_MAX: u64 = 8 * 1024 * 1024;
 pub const APP_STORAGE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const APP_NET_DAILY_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Teto de CPU declarado: no máximo um núcleo inteiro por minuto.
+pub const APP_CPU_MS_PER_MIN_MAX: u64 = 60_000;
+/// Teto de memória residente declarada por app.
+pub const APP_MEMORY_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Janela deslizante do orçamento de CPU.
+pub const APP_CPU_WINDOW_MS: i64 = 60_000;
+/// Teto de eventos de CPU guardados por app antes de colapsar.
+pub const APP_CPU_EVENTS_MAX: usize = 512;
 
 /// API exposta aos apps hoje: 1.0. Apps pedem `api_version` compatível
 /// (mesma major, minor não maior que a suportada).
@@ -91,7 +99,7 @@ pub fn permission_description(p: &str) -> Option<&'static str> {
 
 /// Versão `MAJOR.MINOR.PATCH[-pre]` sem dependência nova. Semver proíbe
 /// zeros à esquerda; pré-release (`-pre`) ordena antes da versão final.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemVer {
     pub major: u64,
     pub minor: u64,
@@ -201,6 +209,20 @@ pub struct AppLimits {
     pub storage_bytes: u64,
     /// Orçamento de tráfego por janela de 24h em bytes.
     pub net_daily_bytes: u64,
+    /// Orçamento de CPU em milissegundos por minuto.
+    #[serde(default = "default_cpu_ms_per_min")]
+    pub cpu_ms_per_min: u64,
+    /// Memória residente máxima em bytes.
+    #[serde(default = "default_memory_bytes")]
+    pub memory_bytes: u64,
+}
+
+fn default_cpu_ms_per_min() -> u64 {
+    30_000
+}
+
+fn default_memory_bytes() -> u64 {
+    64 * 1024 * 1024
 }
 
 impl AppLimits {
@@ -213,6 +235,16 @@ impl AppLimits {
         if self.net_daily_bytes == 0 || self.net_daily_bytes > APP_NET_DAILY_MAX_BYTES {
             return Err(format!(
                 "net_daily_bytes fora da faixa (1..={APP_NET_DAILY_MAX_BYTES})"
+            ));
+        }
+        if self.cpu_ms_per_min == 0 || self.cpu_ms_per_min > APP_CPU_MS_PER_MIN_MAX {
+            return Err(format!(
+                "cpu_ms_per_min fora da faixa (1..={APP_CPU_MS_PER_MIN_MAX})"
+            ));
+        }
+        if self.memory_bytes == 0 || self.memory_bytes > APP_MEMORY_MAX_BYTES {
+            return Err(format!(
+                "memory_bytes fora da faixa (1..={APP_MEMORY_MAX_BYTES})"
             ));
         }
         Ok(())
@@ -318,6 +350,12 @@ fn valid_hash(h: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
+/// Hash canônico de um arquivo de app (blake3 em hex minúsculo). O mesmo
+/// algoritmo usado na verificação e na geração do manifesto.
+pub fn file_hash_hex(content: &[u8]) -> String {
+    blake3::hash(content).to_hex().to_string()
+}
+
 /// Confere o hash blake3 de um arquivo entregue contra o manifesto. A
 /// distribuição P2P chama isto antes de considerar o app utilizável; arquivo
 /// divergente = pacote adulterado.
@@ -331,7 +369,7 @@ pub fn verify_file(app: &VerifiedApp, path: &str, content: &[u8]) -> Result<(), 
         .files
         .get(path)
         .ok_or_else(|| format!("arquivo {path} não está no manifesto"))?;
-    let got = blake3::hash(content).to_hex().to_string();
+    let got = file_hash_hex(content);
     if constant_time_eq(got.as_bytes(), expected.as_bytes()) {
         Ok(())
     } else {
@@ -348,6 +386,24 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Confere um pacote inteiro antes de instalar: todo arquivo do manifesto
+/// precisa estar presente com o hash certo e nenhum extra é aceito. Sem isso
+/// um pacote poderia esconder payload fora do manifesto assinado.
+pub fn verify_package(app: &VerifiedApp, files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+    for path in files.keys() {
+        if !app.files.contains_key(path) {
+            return Err(format!("arquivo fora do manifesto assinado: {path}"));
+        }
+    }
+    for path in app.files.keys() {
+        let content = files
+            .get(path)
+            .ok_or_else(|| format!("arquivo do manifesto ausente no pacote: {path}"))?;
+        verify_file(app, path, content)?;
+    }
+    Ok(())
 }
 
 impl SignedAppManifest {
@@ -476,11 +532,14 @@ impl PublisherDirectory {
     pub fn is_trusted(&self, fp: &str) -> bool {
         self.trusted.contains(fp)
     }
+    pub fn list(&self) -> Vec<String> {
+        self.trusted.iter().cloned().collect()
+    }
 }
 
 // ---------------- registro e permissões ----------------
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstalledApp {
     pub id: String,
     pub name: String,
@@ -503,6 +562,23 @@ pub struct AppRegistry {
 }
 
 impl AppRegistry {
+    /// Restaura um registro persistido sem confiar no disco: cada entrada é
+    /// revalidada (id, versão, arquivos, permissões e limites) antes de entrar.
+    pub fn load(apps: BTreeMap<String, InstalledApp>) -> Result<Self, String> {
+        for (id, app) in &apps {
+            if id != &app.id {
+                return Err(format!("chave {id} não confere com o app {}", app.id));
+            }
+            validate_installed(app)?;
+        }
+        Ok(Self { apps })
+    }
+
+    /// Cópia pronta para serializar/persistir.
+    pub fn snapshot(&self) -> BTreeMap<String, InstalledApp> {
+        self.apps.clone()
+    }
+
     /// Instala um app já verificado. O publisher precisa estar na lista de
     /// confiança (assinatura válida de origem desconhecida NÃO instala) e o
     /// UPDATE tem que vir do MESMO publisher do app instalado — dois
@@ -619,6 +695,72 @@ impl AppRegistry {
     }
 }
 
+fn validate_installed(app: &InstalledApp) -> Result<(), String> {
+    if !valid_id(&app.id) {
+        return Err(format!("id persistido inválido: {}", app.id));
+    }
+    let name = app.name.trim();
+    if name.is_empty() || name.chars().count() > APP_NAME_MAX {
+        return Err(format!("nome persistido inválido para {}", app.id));
+    }
+    let semver = SemVer::parse(&app.version)?;
+    if semver != app.semver {
+        return Err(format!(
+            "versão persistida de {} não confere com o semver gravado",
+            app.id
+        ));
+    }
+    if !valid_rel_path(&app.entry) {
+        return Err(format!("entry persistida inválida em {}", app.id));
+    }
+    if app.files.is_empty() || app.files.len() > APP_MAX_FILES {
+        return Err(format!(
+            "número de arquivos persistidos fora da faixa em {}",
+            app.id
+        ));
+    }
+    if !app.files.contains_key(&app.entry) {
+        return Err(format!("entry ausente dos arquivos de {}", app.id));
+    }
+    for (path, hash) in &app.files {
+        if !valid_rel_path(path) || !valid_hash(hash) {
+            return Err(format!("arquivo persistido inválido em {}: {path}", app.id));
+        }
+    }
+    let mut declared = BTreeSet::new();
+    for p in &app.declared {
+        if !is_known_permission(p) {
+            return Err(format!(
+                "permissão persistida desconhecida em {}: {p}",
+                app.id
+            ));
+        }
+        if !declared.insert(p.as_str()) {
+            return Err(format!("permissão declarada duplicada em {}: {p}", app.id));
+        }
+    }
+    let mut granted = BTreeSet::new();
+    for p in &app.granted {
+        if !declared.contains(p.as_str()) {
+            return Err(format!(
+                "escalada persistida em {}: '{p}' não foi declarada",
+                app.id
+            ));
+        }
+        if !granted.insert(p.as_str()) {
+            return Err(format!("permissão concedida duplicada em {}: {p}", app.id));
+        }
+    }
+    if !valid_fp(&app.publisher_fp) {
+        return Err(format!("publisher persistido inválido em {}", app.id));
+    }
+    app.limits.validate()?;
+    if app.installed_at < 0 {
+        return Err(format!("installed_at negativo em {}", app.id));
+    }
+    Ok(())
+}
+
 // ---------------- orçamento de recursos ----------------
 
 /// Uso acumulado por app: rede em janela deslizante de 24h e armazenamento
@@ -629,7 +771,9 @@ impl AppRegistry {
 #[derive(Debug, Clone, Default)]
 pub struct UsageLedger {
     net: BTreeMap<String, Vec<(i64, u64)>>,
+    cpu: BTreeMap<String, Vec<(i64, u64)>>,
     storage_used: BTreeMap<String, u64>,
+    memory_used: BTreeMap<String, u64>,
     last_now: BTreeMap<String, i64>,
 }
 
@@ -692,5 +836,66 @@ impl UsageLedger {
 
     pub fn storage_used(&self, app_id: &str) -> u64 {
         self.storage_used.get(app_id).copied().unwrap_or(0)
+    }
+
+    /// Consome `ms` do orçamento de CPU por minuto. A janela deslizante usa o
+    /// mesmo relógio monotônico da rede: recuar o timestamp não devolve cota.
+    pub fn try_consume_cpu(
+        &mut self,
+        app_id: &str,
+        budget_per_min: u64,
+        ms: u64,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        if ms > budget_per_min {
+            return Err("pedido maior que o orçamento de CPU do app".into());
+        }
+        let last = self.last_now.get(app_id).copied();
+        let now = match last {
+            Some(t) if t > now_ms => t,
+            _ => now_ms,
+        };
+        self.last_now.insert(app_id.to_string(), now);
+        let window_start = now - APP_CPU_WINDOW_MS;
+        let events = self.cpu.entry(app_id.to_string()).or_default();
+        events.retain(|(ts, _)| *ts >= window_start);
+        let used: u64 = events.iter().map(|(_, b)| *b).sum();
+        if used.saturating_add(ms) > budget_per_min {
+            return Err(format!(
+                "orçamento de CPU do app excedido: {used} ms de {budget_per_min} no último minuto"
+            ));
+        }
+        events.push((now, ms));
+        if events.len() > APP_CPU_EVENTS_MAX {
+            let keep = events.split_off(events.len() - APP_CPU_EVENTS_MAX / 2);
+            let collapsed: u64 = events.iter().map(|(_, b)| *b).sum();
+            let mut merged = vec![(window_start, collapsed)];
+            merged.extend(keep);
+            *events = merged;
+        }
+        Ok(())
+    }
+
+    /// Reserva memória residente; nega acima do teto declarado no manifesto.
+    pub fn memory_reserve(&mut self, app_id: &str, cap: u64, bytes: u64) -> Result<u64, String> {
+        let used = self.memory_used.get(app_id).copied().unwrap_or(0);
+        let next = used.saturating_add(bytes);
+        if next > cap {
+            return Err(format!("memória do app excedida: {next} de {cap} bytes"));
+        }
+        self.memory_used.insert(app_id.to_string(), next);
+        Ok(next)
+    }
+
+    /// Libera memória; nunca deixa o saldo negativo.
+    pub fn memory_release(&mut self, app_id: &str, bytes: u64) -> u64 {
+        let used = self.memory_used.get(app_id).copied().unwrap_or(0);
+        let next = used.saturating_sub(bytes);
+        self.memory_used.insert(app_id.to_string(), next);
+        next
+    }
+
+    pub fn memory_used(&self, app_id: &str) -> u64 {
+        self.memory_used.get(app_id).copied().unwrap_or(0)
     }
 }

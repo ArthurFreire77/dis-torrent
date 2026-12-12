@@ -31,6 +31,7 @@ mod download_target;
 mod seed_files;
 pub mod sound_builtin;
 
+mod appzip;
 mod botbridge;
 mod botmusic;
 mod botplugin;
@@ -1539,6 +1540,11 @@ fn main() {
             commands_storage::storage_integrity_report,
             commands_storage::storage_replica_verified,
             commands_apps::apps_manifest_verify,
+            commands_apps::apps_permission_catalog,
+            commands_apps::apps_package_verify,
+            commands_apps::apps_package_verify_bytes,
+            commands_apps::apps_install_package,
+            commands_apps::apps_install_package_bytes,
             commands_apps::apps_install,
             commands_apps::apps_list,
             commands_apps::apps_trust_publisher,
@@ -1549,7 +1555,10 @@ fn main() {
             commands_apps::apps_authorize,
             commands_apps::apps_check_file,
             commands_apps::apps_consume_net,
+            commands_apps::apps_consume_cpu,
             commands_apps::apps_storage_delta,
+            commands_apps::apps_memory_reserve,
+            commands_apps::apps_memory_release,
             commands_migration::commands_devices::devices_list,
             commands_migration::commands_devices::device_self_ensure,
             commands_migration::commands_devices::device_self_get,

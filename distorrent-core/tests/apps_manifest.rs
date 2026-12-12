@@ -7,9 +7,10 @@
 use std::collections::BTreeMap;
 
 use distorrent_core::bots::{
-    api_version_compatible, is_known_permission, valid_rel_path, verify_file, AppLimits,
-    AppManifestBody, AppRegistry, PublisherDirectory, SemVer, SignedAppManifest, UsageLedger,
-    VerifiedApp, APP_FORMAT, APP_MANIFEST_MAX, APP_NET_WINDOW_MS,
+    api_version_compatible, is_known_permission, valid_rel_path, verify_file, verify_package,
+    AppLimits, AppManifestBody, AppRegistry, PublisherDirectory, SemVer, SignedAppManifest,
+    UsageLedger, VerifiedApp, APP_CPU_MS_PER_MIN_MAX, APP_FORMAT, APP_MANIFEST_MAX,
+    APP_MEMORY_MAX_BYTES, APP_NET_WINDOW_MS,
 };
 use distorrent_core::identity::Keypair;
 
@@ -19,6 +20,8 @@ fn limits() -> AppLimits {
     AppLimits {
         storage_bytes: 1024 * 1024,
         net_daily_bytes: 1024 * 1024,
+        cpu_ms_per_min: 30_000,
+        memory_bytes: 64 * 1024 * 1024,
     }
 }
 
@@ -453,4 +456,168 @@ fn novo_app_instalado_sem_grants_nao_tem_nada() {
     for (name, _) in distorrent_core::bots::KNOWN_PERMISSIONS {
         assert!(!reg.authorize("kanban", name), "{name} deve nascer negada");
     }
+}
+
+#[test]
+fn pacote_precisa_bater_todos_os_hashes_e_nao_aceita_extra() {
+    let (m, _p) = signed();
+    let v = m.verify().expect("manifesto íntegro");
+    let mut files = BTreeMap::new();
+    files.insert("app/main.json".to_string(), b"{}".to_vec());
+    verify_package(&v, &files).expect("pacote exato passa");
+
+    let mut adulterado = files.clone();
+    adulterado.insert("app/main.json".to_string(), b"{\"x\":1}".to_vec());
+    assert!(
+        verify_package(&v, &adulterado)
+            .unwrap_err()
+            .contains("hash divergente"),
+        "conteúdo trocado tem que falhar"
+    );
+
+    let mut faltando = files.clone();
+    faltando.remove("app/main.json");
+    assert!(
+        verify_package(&v, &faltando)
+            .unwrap_err()
+            .contains("ausente"),
+        "arquivo do manifesto não pode faltar"
+    );
+
+    let mut extra = files.clone();
+    extra.insert("app/backdoor.js".to_string(), b"x".to_vec());
+    assert!(
+        verify_package(&v, &extra)
+            .unwrap_err()
+            .contains("fora do manifesto"),
+        "arquivo não assinado não pode entrar"
+    );
+}
+
+#[test]
+fn orcamento_de_cpu_por_minuto_e_memoria_sao_aplicados() {
+    let t0 = 1_700_000_000_000i64;
+    let mut ledger = UsageLedger::default();
+    ledger
+        .try_consume_cpu("kanban", 50_000, 30_000, t0)
+        .expect("primeira metade");
+    ledger
+        .try_consume_cpu("kanban", 50_000, 20_000, t0)
+        .expect("fecha o minuto");
+    assert!(
+        ledger.try_consume_cpu("kanban", 50_000, 1, t0).is_err(),
+        "um milissegundo a mais estoura o orçamento"
+    );
+    assert!(
+        ledger
+            .try_consume_cpu("kanban", 50_000, 50_001, t0)
+            .is_err(),
+        "pedido acima do teto é recusado"
+    );
+    // Janela real: 60 s depois os gastos antigos saem.
+    let depois = t0 + 60_001;
+    ledger
+        .try_consume_cpu("kanban", 50_000, 30_000, depois)
+        .expect("janela renovada");
+    // Rebobinar o relógio não devolve cota.
+    assert!(
+        ledger
+            .try_consume_cpu("kanban", 50_000, 20_001, t0 - 5_000)
+            .is_err(),
+        "timestamp do passado não renova CPU"
+    );
+
+    let mut memoria = UsageLedger::default();
+    assert_eq!(memoria.memory_reserve("kanban", 1_000, 600).unwrap(), 600);
+    assert!(memoria.memory_reserve("kanban", 1_000, 500).is_err());
+    assert_eq!(memoria.memory_release("kanban", 200), 400);
+    assert_eq!(memoria.memory_reserve("kanban", 1_000, 600).unwrap(), 1_000);
+    assert!(memoria.memory_reserve("kanban", 1_000, 1).is_err());
+    assert_eq!(memoria.memory_release("kanban", 5_000), 0);
+}
+
+#[test]
+fn limites_de_cpu_e_memoria_sao_validados_no_manifesto() {
+    let p = Publisher::new();
+    let casos = [
+        (0u64, 64 * 1024 * 1024u64),
+        (APP_CPU_MS_PER_MIN_MAX + 1, 64 * 1024 * 1024),
+        (30_000, 0),
+        (30_000, APP_MEMORY_MAX_BYTES + 1),
+    ];
+    for (cpu, mem) in casos {
+        let mut b = body();
+        b.publisher_fp = p.fp();
+        b.limits.cpu_ms_per_min = cpu;
+        b.limits.memory_bytes = mem;
+        let err = p
+            .sign_manifest(&b)
+            .verify()
+            .expect_err("limite fora da faixa deve falhar");
+        assert!(
+            err.contains("fora da faixa"),
+            "esperava limite recusado, veio: {err}"
+        );
+    }
+
+    // Manifesto antigo sem os campos novos usa o padrão seguro.
+    let mut raw = serde_json::to_value(limits()).unwrap();
+    let obj = raw.as_object_mut().unwrap();
+    obj.remove("cpu_ms_per_min");
+    obj.remove("memory_bytes");
+    let antigo: AppLimits = serde_json::from_value(raw).unwrap();
+    assert_eq!(antigo.cpu_ms_per_min, 30_000);
+    assert_eq!(antigo.memory_bytes, 64 * 1024 * 1024);
+}
+
+#[test]
+fn registro_persistido_revalida_entradas_antes_de_carregar() {
+    let (m, p) = signed();
+    let mut publishers = PublisherDirectory::default();
+    publishers.trust(&p.fp());
+    assert_eq!(publishers.list(), vec![p.fp()]);
+    let v = m.verify().unwrap();
+    let mut reg = AppRegistry::default();
+    reg.install(&v, &publishers, &["channels.read".to_string()], 1_000)
+        .unwrap();
+
+    let snapshot = reg.snapshot();
+    let recarregado = AppRegistry::load(snapshot.clone()).expect("snapshot válido recarrega");
+    assert_eq!(recarregado.get("kanban").unwrap().granted.len(), 1);
+
+    let mut escalada = snapshot.clone();
+    escalada
+        .get_mut("kanban")
+        .unwrap()
+        .granted
+        .push("messages.send".to_string());
+    assert!(
+        AppRegistry::load(escalada)
+            .unwrap_err()
+            .contains("escalada"),
+        "grant não declarado no disco é recusado"
+    );
+
+    let mut versao = snapshot.clone();
+    versao.get_mut("kanban").unwrap().version = "9.9.9".to_string();
+    assert!(
+        AppRegistry::load(versao).unwrap_err().contains("semver"),
+        "versão inconsistente é recusada"
+    );
+
+    let mut origem = snapshot.clone();
+    origem.get_mut("kanban").unwrap().publisher_fp = "ABCDEF123456".to_string();
+    assert!(
+        AppRegistry::load(origem).unwrap_err().contains("publisher"),
+        "publisher inválido é recusado"
+    );
+
+    let mut limite = snapshot;
+    limite.get_mut("kanban").unwrap().limits.cpu_ms_per_min = 0;
+    assert!(
+        AppRegistry::load(limite)
+            .unwrap_err()
+            .contains("fora da faixa"),
+        "limite zerado no disco é recusado"
+    );
 }
