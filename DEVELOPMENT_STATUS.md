@@ -5,17 +5,21 @@
 
 ## Versão e linha de base
 
-- Última release publicada: `1.1.82-pre-alpha` (tag `v1.1.82`).
-- O código está em `1.2.0-alpha`; a tag alvo é `v1.2.0` e o bump já foi
-  commitado e enviado ao `origin/main` (`2bb5c17`). Assets, manifesto assinado
-  2-de-3, `verify-release.mjs = PASS` e publicação estão em execução nesta
-  etapa; a release só é declarada publicada depois desse pipeline.
+- Última release publicada: `1.2.0-alpha` (tag `v1.2.0`, release
+  `DisTorrent 1.2.0-alpha`, marcada como Latest).
+- O código está em `1.2.0-alpha`; o bump foi commitado em `2bb5c17`, o bloco DI
+  em `8b1eb8c` e a correção Linux em `019929a`, todos em `origin/main`. A
+  release tem os quatro assets, manifesto assinado 2-de-3 e
+  `verify-release.mjs = PASS`; o `.exe` publicado foi baixado de novo, conferido
+  por SHA256 e aprovado pelo Defender com Mark-of-the-Web.
+- A instalação real do auto-update (versão anterior atualizando sozinha) ainda
+  não foi executada; é a única etapa do pipeline de publicação sem validação.
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
 - Decisão do dono (2026-12-12): o marco DI é `1.2.0-alpha`, tag limpa
   `v1.2.0`, com atualização automática. O bump e a publicação foram autorizados
   depois de todos os blocos validados.
-- `origin/main` está em `2bb5c17`, igual ao `main` local antes deste bloco de
-  mudanças.
+- `origin/main` está em `019929a`; a release `v1.2.0` foi criada a partir desse
+  commit.
 - Commits locais relevantes:
   - `5e14b33` — privacidade de chamadas 1:1 no motor;
   - `3313def` — autorização de estado de comunidade e PEX;
@@ -42,8 +46,9 @@
 
 ## Programa DI (auditoria e execução, iniciado em 2026-12-12)
 
-- A especificação DI cita `1.1.83`, mas o código, as tags e a última release
-  continuam em `1.1.82-pre-alpha`. Nada foi bumpado nem publicado.
+- A especificação DI citava `1.1.83` na abertura do programa; ao final o código,
+  as tags e a release foram para `1.2.0-alpha` / `v1.2.0`, com autorização do
+  dono.
 - Especificação completa preservada em `docs/DI.md`; leia antes de executar
   qualquer parte do programa. O arquivo só será removido ao final, por pedido do
   dono.
@@ -65,7 +70,8 @@
   6. aplicativos e chamadas adaptativas;
   7. plataforma (updates Linux/Android, rollback, CI/CD).
 - Regra mantida: cada bloco só é declarado concluído com testes executados e
-  registro real; push, tag e release continuam dependentes de autorização.
+  registro real; push, tag e release foram autorizados pelo dono e executados
+  nesta etapa.
 
 ## Blocos DI implementados (2026-12-12)
 
@@ -595,12 +601,12 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 17.1 | Chamadas adaptativas | Parcial | teto 16, topologia/aviso, 9 TS | teste real com peers e perda medida |
 | 17.2 | Objetos colaborativos | Completa no código; não validada em chamada real | `collabObjects.ts`, `callCollab.ts`, `CollabBoard.tsx` nos dois shells, transporte no `callManager`, 32 testes (14 + 11 + 7) | dois peers reais; autoria de quem já saiu não é reconstruída |
 | 18 | Updates Windows | Completa no código | manifesto 2-de-3, rollback, testes | auto-update real instalado |
-| 18 | Updates Linux/Android | Parcial | código de update/rollback, gate de manifesto, docs | build e instalação reais não executados |
+| 18 | Updates Linux/Android | Completa no código; builds reais executados | código de update/rollback, gate de manifesto, docs, `.deb`/AppImage e APK gerados nesta etapa | instalação real de update nesses sistemas |
 | 19 | Segurança contra abusos | Completa no código | quotas, reputação, limites, integridade, TLS dos brokers e recusa de réplica por consentimento/quota | auditoria contínua e teste de abuso entre peers reais |
 | 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença/quadro colaborativo/apps | runtime de apps e validação em dispositivos reais |
 | 21 | Testes e validação | Parcial | 539 core + 115 Tauri + 1126 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
-| 22 | Implantação e distribuição | Completa no código; release em execução | workflows em `.local-ci/`, scripts de release, nota `1.2.0`, bump enviado | assets, manifesto, `PASS` e publicação em execução nesta etapa |
-| — | Release 1.2.0 + auto-update | Em execução | tag alvo `v1.2.0`; pipeline exige os quatro assets e `verify-release.mjs = PASS` | validação do auto-update instalado |
+| 22 | Implantação e distribuição | Completa no código; release publicada | workflows em `.local-ci/`, scripts de release, nota `1.2.0`, bump enviado, quatro assets e manifesto | validação do auto-update instalado |
+| — | Release 1.2.0 + auto-update | Publicada; auto-update instalado não validado | tag `v1.2.0`, quatro assets, manifesto 2-de-3, `PASS`, `.exe` público conferido e Latest | instalação de uma versão anterior atualizando sozinha |
 
 ## Próximas tarefas
 
@@ -613,10 +619,9 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
    reais; validar áudio/vídeo/tela e corrupção real.
 3. Validar o relay TLS contra falha de broker e NAT restritivo, medindo
    disponibilidade e tempo de upgrade para o caminho direto.
-4. Rodar builds Linux/Android e a instalação do auto-update publicado.
-5. Conferir os quatro assets, os hashes, o manifesto assinado, o resultado
-   `PASS` e a página da release `v1.2.0`.
-6. Manter este arquivo atualizado; não declarar teste não executado.
+4. Instalar uma versão anterior e confirmar que o auto-update detecta a
+   `1.2.0-alpha`, baixa, verifica o manifesto e reinstala sozinho.
+5. Manter este arquivo atualizado; não declarar teste não executado.
 
 ## Bloqueios
 
@@ -628,7 +633,7 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 - A réplica remota tem transporte e testes unitários, mas não foi exercitada
   entre dois peers reais.
 - Apps P2P não têm runtime isolado; nenhum código de app é executado.
-- Builds Linux/Android e instalação real de update devem ser confirmados nesta
-  etapa antes de declarar a release publicada.
+- Os builds Linux (`.deb`/AppImage), Android arm64 e Windows foram executados e
+  os assets publicados; a instalação real do update continua pendente.
 - Os brokers públicos em TLS reduzem exposição, mas a disponibilidade e a
   resistência a bloqueio de rede não foram medidas.
