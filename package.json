@@ -2,7 +2,7 @@
   "name": "distorent",
   "description": "DisTorrent — comunicacao P2P descentralizada, local-first e cifrada fim-a-fim",
   "private": true,
-  "version": "1.2.0-alpha",
+  "version": "1.2.1-alpha",
   "type": "module",
   "scripts": {
     "dev": "vite",
