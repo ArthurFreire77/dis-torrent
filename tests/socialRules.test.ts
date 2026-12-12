@@ -9,7 +9,9 @@ import {
   introState,
   isPresenceOnline,
   pendingRequestsCount,
+  presenceFreshness,
   relationOf,
+  resolvePresence,
 } from '../src/services/socialRules.ts'
 
 test('relação traduz cada status persistido', () => {
@@ -103,6 +105,54 @@ test('presença "online" para a UI não acende com invisível', () => {
     'invisível é conexão válida, mas não é o verde',
   )
   assert.equal(isPresenceOnline({ connected: false, chosen: 'online' }), false)
+  assert.equal(
+    isPresenceOnline({ connected: true, chosen: 'offline' }),
+    false,
+    'invisível chega como offline no fio e não pode acender verde',
+  )
+  assert.equal(isPresenceOnline({ connected: true, chosen: 'status-inventado' }), false)
+  assert.equal(isPresenceOnline({ connected: true, chosen: 'online' }), true)
+})
+
+test('frescor de presença separa confirmada, estimada e obsoleta', () => {
+  const now = 1_000_000
+  assert.equal(presenceFreshness({ updatedAt: now - 5_000, now }), 'confirmed')
+  assert.equal(presenceFreshness({ updatedAt: now - 60_000, now }), 'confirmed', 'no limite de dois heartbeats ainda vale')
+  assert.equal(presenceFreshness({ updatedAt: now - 60_001, now }), 'estimated')
+  assert.equal(presenceFreshness({ updatedAt: now - 90_000, now }), 'estimated', 'no limite do TTL ainda é estimada')
+  assert.equal(presenceFreshness({ updatedAt: now - 90_001, now }), 'stale')
+  assert.equal(presenceFreshness({ updatedAt: 0, now }), 'stale', 'nunca recebida não é confirmada')
+  assert.equal(presenceFreshness({ now }), 'stale')
+  assert.equal(presenceFreshness({ updatedAt: now + 1_000, now }), 'confirmed', 'evento recém-recebido não pode virar estimado')
+})
+
+test('presença combinada não promove offline intencional nem esconde estimativa', () => {
+  const now = 1_000_000
+  const recente = now - 5_000
+  const velho = now - 70_000
+  const expirado = now - 120_000
+
+  assert.deepEqual(resolvePresence({ connected: false, chosen: 'online', updatedAt: recente, now }), { status: 'offline', estimated: false })
+  assert.deepEqual(resolvePresence({ connected: true, chosen: 'online', updatedAt: recente, now }), { status: 'online', estimated: false })
+  assert.deepEqual(resolvePresence({ connected: true, chosen: 'online', updatedAt: velho, now }), { status: 'online', estimated: true })
+  assert.deepEqual(resolvePresence({ connected: true, chosen: 'idle', updatedAt: velho, now }), { status: 'idle', estimated: true })
+
+  assert.deepEqual(
+    resolvePresence({ connected: true, chosen: 'offline', updatedAt: recente, now }),
+    { status: 'offline', estimated: false },
+    'invisível anuncia offline e não pode virar online por causa do link',
+  )
+  assert.deepEqual(
+    resolvePresence({ connected: true, chosen: 'offline', updatedAt: expirado, now }),
+    { status: 'online', estimated: true },
+    'offline antigo é TTL vencido, não anúncio intencional',
+  )
+  assert.deepEqual(resolvePresence({ connected: true }), { status: 'online', estimated: true })
+  assert.deepEqual(
+    resolvePresence({ connected: true, chosen: 'status-inventado', updatedAt: recente, now }),
+    { status: 'offline', estimated: false },
+    'status desconhecido não acende verde',
+  )
 })
 
 test('filtros de conversa separam amigos, contatos, grupos e todos', () => {

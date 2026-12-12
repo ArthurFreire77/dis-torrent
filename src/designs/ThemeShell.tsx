@@ -61,10 +61,10 @@ import {
   canOpenConversation,
   contactBadge,
   conversationMatchesFilter,
-  effectivePresence,
   introState,
   isPresenceOnline,
   relationOf,
+  resolvePresence,
   type ConversationFilter,
 } from '../services/socialRules'
 import { resolveContactName } from '../services/contactNames'
@@ -291,6 +291,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [socialProfiles, setSocialProfiles] = useState<Record<string, any>>({})
   const [socialPresence, setSocialPresence] = useState<Record<string, string>>({})
+  const [presenceSeenAt, setPresenceSeenAt] = useState<Record<string, number>>({})
   const [replyTo, setReplyTo] = useState<StoredMessage | null>(null)
   const [profileFp, setProfileFp] = useState<string | null>(null)
   const [forwardMsg, setForwardMsg] = useState<StoredMessage | null>(null)
@@ -1191,27 +1192,43 @@ export default function ThemeShell({ designId }: {designId:string}){
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const messagesScrollRef = useRef<HTMLDivElement | null>(null)
 
-  const socialPresenceWithLink = useMemo<Record<string, string>>(() => {
-    // O status persistido sozinho mente: pode estar "online" com o link caído
-    // (TTL de 90s) ou "offline" com o peer conectado. Quem manda é o link;
-    // invisível continua invisível, e o status escolhido só colore quando há
-    // conexão de verdade a partir da lista.
-    const out: Record<string, string> = { ...socialPresence }
+  const presenceView = useMemo(() => {
+    // Link vivo só prova alcance; o status escolhido é confirmado pelo
+    // heartbeat. Quem traduz isso para a tela é o helper compartilhado.
+    const out: Record<string, { status: string; estimated: boolean }> = {}
+    for (const [fp, status] of Object.entries(socialPresence)) out[fp] = { status, estimated: false }
     const conhecidos = new Set<string>([
       ...Object.keys(socialPresence),
       ...peers.map((p) => p.fp),
     ])
     for (const fp of conhecidos) {
       if (fp === identity?.fingerprint) continue
-      const conectado = onlineFps.has(fp)
-      const escolhido = socialPresence[fp]
-      if (!conectado) out[fp] = 'offline'
-      else if (escolhido === 'invisible') out[fp] = 'invisible'
-      else if (escolhido === 'idle' || escolhido === 'dnd') out[fp] = escolhido
-      else out[fp] = 'online'
+      out[fp] = resolvePresence({
+        connected: onlineFps.has(fp),
+        chosen: socialPresence[fp],
+        updatedAt: presenceSeenAt[fp],
+        now: nowMs,
+      })
     }
     return out
-  }, [socialPresence, peers, onlineFps, identity?.fingerprint])
+  }, [socialPresence, presenceSeenAt, peers, onlineFps, identity?.fingerprint, nowMs])
+
+  const socialPresenceWithLink = useMemo<Record<string, string>>(() => {
+    const out: Record<string, string> = {}
+    for (const [fp, view] of Object.entries(presenceView)) out[fp] = view.status
+    return out
+  }, [presenceView])
+
+  const presenceEstimated = useMemo(() => {
+    const out = new Set<string>()
+    for (const [fp, view] of Object.entries(presenceView)) if (view.estimated) out.add(fp)
+    return out
+  }, [presenceView])
+
+  const presenceOnlineOf = (fp: string): boolean => {
+    const view = presenceView[fp]
+    return !!view && view.status !== 'offline' && view.status !== 'invisible'
+  }
 
   useEffect(() => {
     const el = messagesScrollRef.current
@@ -1809,7 +1826,11 @@ export default function ThemeShell({ designId }: {designId:string}){
     let alive = true
     const load = () => {
       services.profileList().then(p => { if (alive) setSocialProfiles(Object.fromEntries((p as any[]).map(x => [x.fp, x]))) }).catch(() => {})
-      services.presenceList().then(p => { if (alive) setSocialPresence(Object.fromEntries((p as any[]).map(x => [x.fp, x.status]))) }).catch(() => {})
+      services.presenceList().then(p => {
+        if (!alive) return
+        setSocialPresence(Object.fromEntries((p as any[]).map(x => [x.fp, x.status])))
+        setPresenceSeenAt(Object.fromEntries((p as any[]).map(x => [x.fp, x.updated_at])))
+      }).catch(() => {})
     }
     load()
     const h = window.setInterval(load, 15000)
@@ -1874,7 +1895,10 @@ export default function ThemeShell({ designId }: {designId:string}){
   useEffect(() => {
     return services.subscribe((ev: any) => {
       if (ev.type === 'profile_changed') setSocialProfiles(p => ({ ...p, [ev.fp]: ev.profile }))
-      else if (ev.type === 'presence_changed') setSocialPresence(p => ({ ...p, [ev.fp]: ev.status }))
+      else if (ev.type === 'presence_changed') {
+        setSocialPresence(p => ({ ...p, [ev.fp]: ev.status }))
+        setPresenceSeenAt(p => ({ ...p, [ev.fp]: Date.now() }))
+      }
       else if (ev.type === 'muted') setNotice(ev.reason)
       else if (ev.type === 'moderation_applied') setNotice(`Moderação: ${ev.kind} aplicado a ${String(ev.target_fp).slice(0, 8)}${ev.reason ? ` — ${ev.reason}` : ''}`)
     })
@@ -2467,7 +2491,10 @@ export default function ThemeShell({ designId }: {designId:string}){
                             >
                               <span style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
                                 <Avatar name={p.nickname || p.fp} fp={p.fp} size={28} avatarB64={socialProfiles[p.fp]?.avatar_b64} />
-                                <PeerDot s={isPresenceOnline({ connected: p.state === 'CONNECTED', chosen: socialPresence[p.fp] }) ? 'CONNECTED' : 'DISCONNECTED'} />
+                                <PeerDot
+                                  s={presenceOnlineOf(p.fp) ? 'CONNECTED' : 'DISCONNECTED'}
+                                  estimated={presenceEstimated.has(p.fp)}
+                                />
                               </span>
                               <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{p.nickname || p.fp}</span>
                               {!ehAmigo && <span style={{ fontSize: 10, color: muted, flexShrink: 0 }}>{badge}</span>}
@@ -2631,14 +2658,17 @@ export default function ThemeShell({ designId }: {designId:string}){
                 <span style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
                   <span style={{ fontWeight: 700, color: t.heading, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{peerTitle}</span>
                   {selPeerFp && (() => {
-                    const pres = effectivePresence({ connected: onlineFps.has(selPeerFp), chosen: socialPresence[selPeerFp] })
+                    const pres = presenceView[selPeerFp]?.status ?? 'offline'
                     const rotulo = pres === 'online' ? 'online' : pres === 'idle' ? 'ausente' : pres === 'dnd' ? 'não perturbe' : pres === 'invisible' ? 'invisível' : 'offline'
                     const cor = pres === 'online' ? t.green : pres === 'idle' ? t.yellow : pres === 'dnd' ? t.red : muted
+                    const estimada = presenceView[selPeerFp]?.estimated ?? false
+                    const disponivel = pres !== 'offline' && pres !== 'invisible'
                     return (
-                      <span title={`presença: ${rotulo}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: cor, flexShrink: 0 }}>
+                      <span title={`presença: ${rotulo}${estimada ? ' (estimada — sem atualização recente)' : ''}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: cor, flexShrink: 0 }}>
                         <span style={{ width: 7, height: 7, borderRadius: '50%', background: cor, boxShadow: pres === 'online' ? `0 0 6px ${cor}` : undefined }} />
                         {rotulo}
-                        {!isPresenceOnline({ connected: onlineFps.has(selPeerFp), chosen: socialPresence[selPeerFp] }) && selRelation === 'friend' ? ' — entrega ao voltar' : ''}
+                        {estimada ? ' · estimada' : ''}
+                        {!disponivel && selRelation === 'friend' ? ' — entrega ao voltar' : ''}
                       </span>
                     )
                   })()}
@@ -2917,7 +2947,10 @@ export default function ThemeShell({ designId }: {designId:string}){
                 <div key={f.fp} className={'friend-row' + (f.fp === selPeerFp ? ' active' : '')} onClick={() => openDm(f)}>
                   <span style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
                     <Avatar name={f.nickname || f.fp} fp={f.fp} size={32} avatarB64={socialProfiles[f.fp]?.avatar_b64} />
-                    <PeerDot s={isPresenceOnline({ connected: onlineFps.has(f.fp), chosen: socialPresence[f.fp] }) ? 'CONNECTED' : 'DISCONNECTED'} />
+                    <PeerDot
+                      s={presenceOnlineOf(f.fp) ? 'CONNECTED' : 'DISCONNECTED'}
+                      estimated={presenceEstimated.has(f.fp)}
+                    />
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 14, fontWeight: 700, color: f.fp === selPeerFp ? t.heading : text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.nickname || f.fp}</div>
@@ -3118,7 +3151,7 @@ export default function ThemeShell({ designId }: {designId:string}){
                 bots={bots}
                 profiles={socialProfiles}
                 presence={socialPresenceWithLink}
-                peerOnline={!ehGrupo && !!selPeerFp && isPresenceOnline({ connected: onlineFps.has(selPeerFp), chosen: socialPresence[selPeerFp] })}
+                peerOnline={!ehGrupo && !!selPeerFp && presenceOnlineOf(selPeerFp)}
                 emptyBlock={emptyBlock('Nenhuma mensagem ainda', 'Envie a primeira. Se o peer estiver offline, fica pendente e sai ao reconectar.')}
                 onReply={(m) => { setReplyTo(m); setInput('') }}
                 onProfile={(fp) => setProfileFp(fp)}
@@ -3393,7 +3426,7 @@ export default function ThemeShell({ designId }: {designId:string}){
                 <span>
                   {selPeer
                     ? (() => {
-                        const pres = effectivePresence({ connected: selPeer.state === 'CONNECTED', chosen: socialPresence[selPeer.fp] })
+                        const pres = presenceView[selPeer.fp]?.status ?? 'offline'
                         if (pres === 'offline') return 'offline — mensagens ficarão na fila e entregam ao voltar'
                         if (pres === 'invisible') return 'contato invisível — pode receber mensagens mesmo sem aparecer online'
                         return '↵ Enter para enviar • Shift+Enter quebra linha'

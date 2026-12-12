@@ -142,10 +142,15 @@ export function effectivePresence(input: {
 }): 'online' | 'idle' | 'dnd' | 'invisible' | 'offline' {
   if (!input.connected) return 'offline'
   const c = input.chosen
+  if (!c) return 'online'
   if (c === 'invisible') return 'invisible'
+  if (c === 'offline') return 'offline'
   if (c === 'idle') return 'idle'
   if (c === 'dnd') return 'dnd'
-  return 'online'
+  // Status desconhecido não acende verde: só "online" explícito ou link sem
+  // status (estimado pelo frescor) pode.
+  if (c === 'online') return 'online'
+  return 'offline'
 }
 
 /**
@@ -161,6 +166,67 @@ export function isPresenceOnline(input: {
 }): boolean {
   const p = effectivePresence(input)
   return p !== 'offline' && p !== 'invisible'
+}
+
+/** Heartbeat de presença no core: cada peer anuncia o próprio status a cada 30s. */
+export const PRESENCE_HEARTBEAT_MS = 30_000
+/** Acima disso o core já entrega o status como offline. */
+export const PRESENCE_TTL_MS = 90_000
+
+export type PresenceFreshness = 'confirmed' | 'estimated' | 'stale'
+
+/**
+ * Quão atual é o retrato de presença recebido?
+ *
+ * `updated_at` é gravado no recebimento local, sem depender do relógio do
+ * peer. Dois heartbeats sem notícia ainda valem; entre isso e o TTL a
+ * presença é estimada; depois do TTL não há como afirmar o status.
+ */
+export function presenceFreshness(input: {
+  updatedAt?: number
+  now?: number
+  confirmedMs?: number
+  ttlMs?: number
+}): PresenceFreshness {
+  const updatedAt = input.updatedAt ?? 0
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0) return 'stale'
+  const age = (input.now ?? Date.now()) - updatedAt
+  if (age <= (input.confirmedMs ?? PRESENCE_HEARTBEAT_MS * 2)) return 'confirmed'
+  if (age <= (input.ttlMs ?? PRESENCE_TTL_MS)) return 'estimated'
+  return 'stale'
+}
+
+export interface PresenceSnapshot {
+  status: 'online' | 'idle' | 'dnd' | 'invisible' | 'offline'
+  estimated: boolean
+}
+
+/**
+ * Presença que a tela pode afirmar, juntando link e último anúncio.
+ *
+ * Link vivo confirma alcance, não o status escolhido. Offline recente é
+ * intencional (invisível) e vence o link; offline antigo é só TTL vencido e
+ * vira online estimado.
+ */
+export function resolvePresence(input: {
+  connected: boolean
+  chosen?: string
+  updatedAt?: number
+  now?: number
+}): PresenceSnapshot {
+  if (!input.connected) return { status: 'offline', estimated: false }
+  const fresh = presenceFreshness({ updatedAt: input.updatedAt, now: input.now })
+  const c = input.chosen
+  if (c === 'invisible') return { status: 'invisible', estimated: false }
+  if (c === 'offline') {
+    return fresh === 'stale'
+      ? { status: 'online', estimated: true }
+      : { status: 'offline', estimated: false }
+  }
+  if (c === 'idle' || c === 'dnd') return { status: c, estimated: fresh !== 'confirmed' }
+  if (c === 'online') return { status: 'online', estimated: fresh !== 'confirmed' }
+  if (!c) return { status: 'online', estimated: true }
+  return { status: 'offline', estimated: false }
 }
 
 export type ConversationFilter = 'todos' | 'amigos' | 'contatos' | 'grupos'

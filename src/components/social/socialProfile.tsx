@@ -9,6 +9,7 @@ import {
   btnGhost, btnPrimary, inputStyle, secHead,
 } from './socialPrimitives'
 import { services } from '../../services'
+import { presenceFreshness } from '../../services/socialRules'
 import { clearIdentityVerification, identityVerificationState, markIdentityVerified, type IdentityVerificationState } from '../../services/identityVerification'
 
 export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, communityId, communityName, onRenamed, onSaved }: {
@@ -153,9 +154,12 @@ export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, community
 
   const previewing = editing && isMe
   const name = previewing ? (displayName || nickname || fp) : (profile?.display_name || nickname || fp)
-  const shownStatus = previewing ? status : (presence?.status ?? 'offline')
-  const shownCustom = previewing ? custom : (presence?.custom ?? '')
-  const shownEmoji = previewing ? customEmoji : ((presence as { custom_emoji?: string } | null)?.custom_emoji ?? '')
+  const presenceFrescor = !isMe && !previewing ? presenceFreshness({ updatedAt: presence?.updated_at }) : 'confirmed'
+  const presenceEstimada = presenceFrescor === 'estimated' && !!presence
+    && presence.status !== 'offline' && presence.status !== 'invisible'
+  const shownStatus = previewing ? status : (presenceFrescor === 'stale' ? 'offline' : (presence?.status ?? 'offline'))
+  const shownCustom = previewing ? custom : (presenceFrescor === 'stale' ? '' : (presence?.custom ?? ''))
+  const shownEmoji = previewing ? customEmoji : (presenceFrescor === 'stale' ? '' : ((presence as { custom_emoji?: string } | null)?.custom_emoji ?? ''))
   const shownAbout = previewing ? about : (profile?.about ?? '')
   const shownAccent = previewing ? accent : (profile?.accent || T.accent)
   const shownAvatar = previewing ? (avatar || profile?.avatar_b64) : profile?.avatar_b64
@@ -187,7 +191,7 @@ export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, community
             )}
           </label>
           <span style={{ position: 'absolute', bottom: 8, right: 8 }}>
-            <PresenceDot status={shownStatus} size={22} ring="#313338" />
+            <PresenceDot status={shownStatus} size={22} ring="#313338" estimated={presenceEstimada} />
           </span>
         </div>
         <div style={{ flex: 1, minWidth: 0, paddingBottom: 4 }}>
@@ -198,7 +202,7 @@ export function ProfileModal({ fp, nickname, myFp, onClose, onMessage, community
           <div style={{ fontSize: 22, fontWeight: 900, color: T.heading, lineHeight: 1.15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {name}{shownDecoration ? <span aria-hidden="true" style={{ marginLeft: 6, fontSize: 18 }}>{shownDecoration}</span> : null}
           </div>
-          <div style={{ fontSize: 12, color: T.muted }}>@{fp.slice(0, 8)} · {PRESENCE_LABEL[shownStatus]}</div>
+          <div style={{ fontSize: 12, color: T.muted }}>@{fp.slice(0, 8)} · {PRESENCE_LABEL[shownStatus]}{presenceEstimada ? ' · estimada' : ''}</div>
         </div>
         {editing && isMe && (
           <input type="color" value={accent} aria-label="Cor de destaque" title="Cor de destaque" onChange={e => setAccent(e.target.value)} style={{ width: 38, height: 30, background: T.input, border: `1px solid ${T.border}`, borderRadius: 8, cursor: 'pointer', flexShrink: 0 }} />

@@ -207,12 +207,12 @@ export function LinkUnfurl({ body }: { body: string }) {
   )
 }
 
-export function PresenceDot({ status, size = 10, ring }: { status: PresenceStatus; size?: number; ring?: string }) {
+export function PresenceDot({ status, size = 10, ring, estimated }: { status: PresenceStatus; size?: number; ring?: string; estimated?: boolean }) {
   return (
-    <span style={{
+    <span title={estimated ? 'presença estimada — sem atualização recente' : undefined} style={{
       position: 'absolute', right: -2, bottom: -2, width: size, height: size,
       background: PRESENCE_COLOR[status] ?? T.muted,
-      border: `2px solid ${ring ?? T.sidebar}`, borderRadius: '50%', display: 'inline-block',
+      border: `2px solid ${estimated ? '#f0b232' : (ring ?? T.sidebar)}`, borderRadius: '50%', display: 'inline-block',
     }} />
   )
 }

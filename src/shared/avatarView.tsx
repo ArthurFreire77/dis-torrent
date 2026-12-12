@@ -54,11 +54,12 @@ export const stateColor: Record<NetworkState, string> = {
   DISCONNECTED: '#80848e',
 }
 
-export function PeerDot({ s, ring }: { s: NetworkState; ring?: string }) {
+export function PeerDot({ s, ring, estimated }: { s: NetworkState; ring?: string; estimated?: boolean }) {
   return (
-    <span style={{
+    <span title={estimated ? 'presença estimada — sem atualização recente' : undefined} style={{
       position: 'absolute', right: -2, bottom: -2, width: 12, height: 12,
-      background: stateColor[s], border: `3px solid ${ring ?? 'var(--sidebar)'}`, borderRadius: '50%',
+      background: stateColor[s],
+      border: `3px solid ${estimated ? '#f0b232' : (ring ?? 'var(--sidebar)')}`, borderRadius: '50%',
     }} />
   )
 }

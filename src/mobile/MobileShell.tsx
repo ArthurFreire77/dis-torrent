@@ -63,7 +63,7 @@ import { activeToken } from '../shared/markdown'
 import { RichText, type InlineCtx } from '../shared/richText'
 import { useSocialWindow, useMessageActions, usePresence, useReadState } from '../app/useSocial'
 import { BookmarksPanel } from '../components/social/Social'
-import { introState, relationOf, canCallPeer, canOpenConversation, conversationMatchesFilter, isPresenceOnline, type ConversationFilter } from '../services/socialRules'
+import { introState, relationOf, canCallPeer, canOpenConversation, conversationMatchesFilter, resolvePresence, type ConversationFilter } from '../services/socialRules'
 import { resolveContactName } from '../services/contactNames'
 import { ProfileModal } from '../components/social/socialProfile'
 import { GroupPanel } from '../components/social/GroupPanel'
@@ -128,13 +128,14 @@ type Tab = 'home' | 'servers' | 'chats' | 'friends' | 'profile'
 
 const Avatar = memo(ViewAvatar)
 
-const PeerDot = memo(function PeerDot({ on, ring }: { on: boolean; ring?: string }) {
-  return <ViewPeerDot s={on ? 'CONNECTED' : 'DISCONNECTED'} ring={ring} />
+const PeerDot = memo(function PeerDot({ on, ring, estimated }: { on: boolean; ring?: string; estimated?: boolean }) {
+  return <ViewPeerDot s={on ? 'CONNECTED' : 'DISCONNECTED'} ring={ring} estimated={estimated} />
 })
 
-const ConvRow = memo(function ConvRow({ c, online, selected, avatarB64, myFp, onOpen, onDelete, room, onJoinRoom }: {
+const ConvRow = memo(function ConvRow({ c, online, estimated, selected, avatarB64, myFp, onOpen, onDelete, room, onJoinRoom }: {
   c: Conversation
   online: boolean
+  estimated?: boolean
   selected: boolean
   avatarB64?: string
   myFp?: string
@@ -148,7 +149,7 @@ const ConvRow = memo(function ConvRow({ c, online, selected, avatarB64, myFp, on
     <div className="m-row" onClick={() => onOpen(c)}>
       <span style={{ position: 'relative', display: 'inline-flex', flexShrink: 0, borderRadius: '50%', boxShadow: room ? `0 0 0 2px ${t.green}, 0 0 8px ${t.green}66` : undefined }}>
         <Avatar name={c.title} fp={c.peer_fp} size={40} avatarB64={avatarB64} />
-        <PeerDot on={online} />
+        <PeerDot on={online} estimated={estimated} />
       </span>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
@@ -189,9 +190,10 @@ const ServerRow = memo(function ServerRow({ c, active, onSelect }: {
   )
 })
 
-const FriendRow = memo(function FriendRow({ f, online, avatarB64, onOpen, onRemove, onBlock }: {
+const FriendRow = memo(function FriendRow({ f, online, estimated, avatarB64, onOpen, onRemove, onBlock }: {
   f: { fp: string, nickname: string }
   online: boolean
+  estimated?: boolean
   avatarB64?: string
   onOpen: (fp: string, nick?: string) => void
   onRemove: (fp: string, nickname: string) => void
@@ -202,7 +204,7 @@ const FriendRow = memo(function FriendRow({ f, online, avatarB64, onOpen, onRemo
     <div className="friend-row" onClick={() => onOpen(f.fp, f.nickname)}>
       <span style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
         <Avatar name={f.nickname || f.fp} fp={f.fp} size={32} avatarB64={avatarB64} />
-        <PeerDot on={online} />
+        <PeerDot on={online} estimated={estimated} />
       </span>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 14, fontWeight: 700, color: t.heading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.nickname || f.fp}</div>
@@ -899,6 +901,15 @@ export default function MobileShell() {
   const activeComm = useMemo(() => selCommunity ? communities.find(c => c.id === selCommunity) ?? null : null, [communities, selCommunity])
   const onlineFps = useMemo(() => new Set(peers.filter(p => p.state === 'CONNECTED').map(p => p.fp)), [peers])
   const { presence } = usePresence()
+  // Status exibido junta link e heartbeat: sem anúncio recente vira "estimada".
+  const presenceOf = useCallback((fp?: string | null) => {
+    const p = fp ? presence.get(fp) : undefined
+    return resolvePresence({
+      connected: !!fp && onlineFps.has(fp),
+      chosen: p?.status,
+      updatedAt: p?.updated_at,
+    })
+  }, [presence, onlineFps])
   const [convFilter, setConvFilter] = useState<ConversationFilter>('todos')
   const friendFpSet = useMemo(() => new Set(friendsAccepted.map((f) => f.fp)), [friendsAccepted])
   const filteredConvs = useMemo(() => {
@@ -910,9 +921,10 @@ export default function MobileShell() {
     })
   }, [conversations, convFilter, searchQ, friendFpSet])
   const filteredComms = useMemo(() => communities.filter(c => !searchQ || c.name.toLowerCase().includes(searchQ.toLowerCase())), [communities, searchQ])
-  const onlineFriends = useMemo(() => friendsAccepted.filter(f =>
-    isPresenceOnline({ connected: onlineFps.has(f.fp), chosen: presence.get(f.fp)?.status })
-  ), [friendsAccepted, onlineFps, presence])
+  const onlineFriends = useMemo(() => friendsAccepted.filter(f => {
+    const v = presenceOf(f.fp)
+    return v.status !== 'offline' && v.status !== 'invisible'
+  }), [friendsAccepted, presenceOf])
   const [groupMemberFps, setGroupMemberFps] = useState<[string, string][]>([])
   useEffect(() => {
     const grupos = conversations.filter((c) => c.kind === 'group')
@@ -2186,7 +2198,11 @@ export default function MobileShell() {
                 ? `${activeComm?.members?.length ?? 0} membros`
                 : isGroupConv
                   ? `${groupMemberCount} ${groupMemberCount === 1 ? 'membro' : 'membros'}`
-                  : isPresenceOnline({ connected: onlineFps.has(selPeerFp ?? ''), chosen: presence.get(selPeerFp ?? '')?.status }) ? 'online' : 'offline'}
+                  : (() => {
+                      const v = presenceOf(selPeerFp)
+                      const rotulo = v.status === 'online' ? 'online' : v.status === 'idle' ? 'ausente' : v.status === 'dnd' ? 'não perturbe' : v.status === 'invisible' ? 'invisível' : 'offline'
+                      return v.estimated ? `${rotulo} · estimada` : rotulo
+                    })()}
             </div>
           </div>
           {!isChannel && (
@@ -2788,7 +2804,10 @@ export default function MobileShell() {
           <Section variant="mobile" title="CONVERSAS RECENTES" maxVisible={5}>
             {filteredConvs.length === 0
               ? <EmptyBlock msg="Nenhuma conversa" sub="Adicione amigos e comece a conversar." />
-              : <div style={{ display: 'flex', flexDirection: 'column' }}>{filteredConvs.map(c => <ConvRow key={c.id} c={c} online={isPresenceOnline({ connected: onlineFps.has(c.peer_fp), chosen: presence.get(c.peer_fp)?.status })} selected={selConv === c.id} avatarB64={profilesByFp[c.peer_fp]?.avatar_b64} myFp={identity?.fingerprint} onOpen={openConv} onDelete={deleteConv} room={callRoomsMap.get(c.id) ?? null} onJoinRoom={joinRoom} />)}</div>}
+              : <div style={{ display: 'flex', flexDirection: 'column' }}>{filteredConvs.map(c => {
+                const v = presenceOf(c.peer_fp)
+                return <ConvRow key={c.id} c={c} online={v.status !== 'offline' && v.status !== 'invisible'} estimated={v.estimated} selected={selConv === c.id} avatarB64={profilesByFp[c.peer_fp]?.avatar_b64} myFp={identity?.fingerprint} onOpen={openConv} onDelete={deleteConv} room={callRoomsMap.get(c.id) ?? null} onJoinRoom={joinRoom} />
+              })}</div>}
           </Section>
 
           <Section variant="mobile" title={`SEUS SERVIDORES — ${filteredComms.length}`} maxVisible={6}>
@@ -2936,7 +2955,10 @@ export default function MobileShell() {
           </div>
           {filteredConvs.length === 0
             ? <EmptyBlock msg="Nenhuma conversa" sub={<span>Adicione amigos em <button className="link-btn" onClick={() => setTab('friends')}>Amigos</button> e comece a conversar.</span>} />
-            : <div style={{ display: 'flex', flexDirection: 'column' }}>{filteredConvs.map(c => <ConvRow key={c.id} c={c} online={isPresenceOnline({ connected: onlineFps.has(c.peer_fp), chosen: presence.get(c.peer_fp)?.status })} selected={selConv === c.id} avatarB64={profilesByFp[c.peer_fp]?.avatar_b64} onOpen={openConv} onDelete={deleteConv} room={callRoomsMap.get(c.id) ?? null} onJoinRoom={joinRoom} />)}</div>}
+            : <div style={{ display: 'flex', flexDirection: 'column' }}>{filteredConvs.map(c => {
+              const v = presenceOf(c.peer_fp)
+              return <ConvRow key={c.id} c={c} online={v.status !== 'offline' && v.status !== 'invisible'} estimated={v.estimated} selected={selConv === c.id} avatarB64={profilesByFp[c.peer_fp]?.avatar_b64} onOpen={openConv} onDelete={deleteConv} room={callRoomsMap.get(c.id) ?? null} onJoinRoom={joinRoom} />
+            })}</div>}
         </>}
 
         {tab === 'friends' && <>
@@ -3062,7 +3084,10 @@ export default function MobileShell() {
           ) : shownFriends.length === 0 ? (
             <EmptyBlock msg={friendsTab === 'online' ? 'Ninguém online agora — é silencioso demais aqui.' : 'Que silêncio por aqui...'} sub={<span>Um amigo que trabalha em equipe é uma coisa boa — <button className="link-btn" onClick={() => setFriendsTab('adicionar')}>adicione alguém!</button></span>} />
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column' }}>{shownFriends.map(f => <FriendRow key={f.fp} f={f} online={isPresenceOnline({ connected: onlineFps.has(f.fp), chosen: presence.get(f.fp)?.status })} avatarB64={profilesByFp[f.fp]?.avatar_b64} onOpen={openDm} onRemove={removeFriend} onBlock={blockFriend} />)}</div>
+            <div style={{ display: 'flex', flexDirection: 'column' }}>{shownFriends.map(f => {
+              const v = presenceOf(f.fp)
+              return <FriendRow key={f.fp} f={f} online={v.status !== 'offline' && v.status !== 'invisible'} estimated={v.estimated} avatarB64={profilesByFp[f.fp]?.avatar_b64} onOpen={openDm} onRemove={removeFriend} onBlock={blockFriend} />
+            })}</div>
           )}
         </>}
 
