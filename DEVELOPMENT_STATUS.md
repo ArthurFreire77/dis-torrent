@@ -425,8 +425,10 @@ de código e estão marcados como não validados em runtime quando é o caso.
   substituem).
 - Presença: TTL de 90 s, refresh de 30 s e queda de link marca offline de
   imediato. O `since` agora só reinicia quando status/custom/emoji mudam ou na
-  transição para offline (o heartbeat preserva). Restam: status desconhecido vira
-  `online` (fail-open) e não há presença por dispositivo.
+  transição para offline (o heartbeat preserva). Status desconhecido não promove
+  mais para `online`; cada aparelho publica sessão própria, visibilidade
+  (`contacts`/`friends`/`nobody`) e agregado com frescor confirmado/estimado. O
+  que falta é exercitar a sync de presença entre aparelhos reais da mesma conta.
 - Aplicativos: o que existe é a ponte local de bots (`/v1`, loopback, segredo no
   caminho, limites de corpo e taxa), sem sandbox de SO e sem API de apps de
   terceiros. Chamadas: mesh puro, um `RTCPeerConnection` por peer, sem teto de
@@ -479,6 +481,14 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | 2026-12-12 | `npm run build` | passou |
 | 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou |
 | 2026-12-12 | `cargo clippy --lib` (`distorrent-core`) | sem avisos nos arquivos de recuperação |
+| 2026-12-12 | `cargo test --test multi_device_presence` | 11 passaram, 0 falharam |
+| 2026-12-12 | `cargo test --test device_registry` | 23 passaram, 0 falharam |
+| 2026-12-12 | `cargo fmt --check` (`distorrent-core`) | passou |
+| 2026-12-12 | `npm run typecheck` | passou |
+| 2026-12-12 | `npm run lint` | passou |
+| 2026-12-12 | `npm run test:unit` | 1090 passaram, 0 falharam |
+| 2026-12-12 | `npm run build` | passou |
+| 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
@@ -494,7 +504,7 @@ etapa.
 | Parte | Área | Estado | Evidência | Lacuna honesta |
 |---|---|---|---|---|
 | 4 | Identidade e migração | Completa no código; não validada em 2 aparelhos | `4d4a686`, `2d944b0`, `73a536d` + testes | pareamento real e senha do cofre |
-| 4 | Registro/revogação de dispositivos | Completa no código | `device_registry.rs`, 23 + 7 testes, 12 comandos Tauri | UI, chave por instalação, revogação no handshake LAN |
+| 4 | Registro/revogação de dispositivos | Completa no código | `device_registry.rs`, 23 + 11 testes, 14 comandos Tauri, UI de aparelhos | revogação no handshake LAN e teste real |
 | 4 | Fan-out entre dispositivos da conta | Completa no código (teste de 3 dispositivos) | 1 upstream/conteúdo, failover, fila offline/cursor | wiring de rede/UI e teste real |
 | 5 | Transferência de propriedade | Completa no código; sem teste em 2 peers | `e9ed97a`, `8ce65a7` + 7 testes Rust e 11 TS | teste real de oferta/aceite/offline |
 | 6 | StormVault | Completa no código | hash na listagem/abertura, digest incremental, testes | restauração real e compatibilidade de versões |
@@ -517,15 +527,15 @@ etapa.
 | 12 | Adaptive Resource Manager | Parcial | `resource_manager.rs`, política e limites, 8 testes | sensores reais e UI |
 | 13 | Community Memory | Completa no código | core + UI + 12 testes Rust + 7 TS + sync distribuída | teste multi-dispositivo real |
 | 14 | Universal Activity Stream | Completa no código | auditoria autorizada, cursor, filtros/pesquisa, UI + 8 TS | — |
-| 15 | Presence Engine | Parcial | TTL, `since`, multi-dispositivo, 7 testes | UI/runtime multi-dispositivo e visibilidade |
+| 15 | Presence Engine | Completa no código | TTL, `since`, sessão por aparelho com sync assinada, visibilidade e UI nos dois shells, 11 Rust + 3 TS | sync entre aparelhos reais da mesma conta não exercitada |
 | 16 | Apps P2P | Parcial | manifesto/assinatura/permissões/limites + 16 testes | sem sandbox de SO, runtime, distribuição, persistência e UI |
 | 17.1 | Chamadas adaptativas | Parcial | teto 16, topologia/aviso, 9 TS | teste real com peers e perda medida |
 | 17.2 | Objetos colaborativos | Parcial | `collabObjects.ts` + 24 testes | não integrado a chamadas ao vivo |
 | 18 | Updates Windows | Completa no código | manifesto 2-de-3, rollback, testes | auto-update real instalado |
 | 18 | Updates Linux/Android | Parcial | código de update/rollback, gate de manifesto, docs | build e instalação reais não executados |
 | 19 | Segurança contra abusos | Parcial | quotas, reputação, limites, integridade | TLS do relay e auditoria contínua |
-| 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos | grants de apps e distribuição sem UI |
-| 21 | Testes e validação | Parcial | 512 core + 107 Tauri + 1086 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
+| 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença | grants de apps e distribuição sem UI |
+| 21 | Testes e validação | Parcial | 512 core + 107 Tauri + 1090 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
 | 22 | Implantação e distribuição | Parcial | workflows em `.local-ci/`, scripts de release | release 1.2.0 não gerada |
 | — | Release 1.2.0 + auto-update | Pendente | decisão do dono: `1.2.0-alpha` / `v1.2.0` | só depois de fechar as lacunas acima |
 
@@ -536,20 +546,18 @@ etapa.
    código de app no processo principal.
 2. Integrar `collabObjects` ao estado de chamadas ao vivo (objeto, autoria,
    permissões e reconciliação) e validar com dois peers.
-3. Expor presença multi-dispositivo e visibilidade na UI dos dois shells, com
-   distinção entre presença confirmada e estimada.
-4. Ligar `replica_crypto` ao plano de dados de réplicas (gravar/abrir envelope
+3. Ligar `replica_crypto` ao plano de dados de réplicas (gravar/abrir envelope
    no fluxo de réplica), sem quebrar a verificação por hash.
-5. Decidir com o dono o caminho do relay: TLS/autenticação no MQTT ou broker
+4. Decidir com o dono o caminho do relay: TLS/autenticação no MQTT ou broker
    comunitário configurável; até lá, não declarar a rede “sem pontos únicos”.
-6. Validar nos dois shells Network Map, painel de armazenamento e Activity;
+5. Validar nos dois shells Network Map, painel de armazenamento e Activity;
    testar migração, transferência de propriedade, fan-out e Local Community
    entre dispositivos reais; validar áudio/vídeo/tela e corrupção real.
-7. Rodar builds Linux/Android e a instalação do auto-update publicado.
-8. Só depois de fechar as lacunas acima: bump para `1.2.0-alpha`, notas
+6. Rodar builds Linux/Android e a instalação do auto-update publicado.
+7. Só depois de fechar as lacunas acima: bump para `1.2.0-alpha`, notas
    verificáveis, build local, manifesto assinado 2-de-3, `verify-release.mjs`
    = `PASS` e publicação autorizada.
-9. Manter este arquivo atualizado; não declarar teste não executado.
+8. Manter este arquivo atualizado; não declarar teste não executado.
 
 ## Bloqueios
 

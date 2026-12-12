@@ -588,6 +588,24 @@ export interface PresenceView {
   updated_at: number
 }
 
+/** Quem pode ver o status escolhido. */
+export type PresenceVisibility = 'contacts' | 'friends' | 'nobody'
+
+/** Sessão viva de um aparelho da conta, agregada pelo core. */
+export interface DevicePresenceView {
+  fp: string
+  device_id: string
+  session_id: string
+  status: Exclude<PresenceStatus, 'invisible'>
+  updated_at: number
+}
+
+export interface AggregatedPresenceView {
+  fp: string
+  status: Exclude<PresenceStatus, 'invisible'>
+  devices: DevicePresenceView[]
+}
+
 export interface ProfileView {
   fp: string
   display_name: string
@@ -1070,6 +1088,12 @@ export interface DisTorrentServices {
   unreadMentions(): Promise<number>
 
   presenceSet(status: PresenceStatus, custom: string, customEmoji: string): Promise<void>
+  presenceVisibilityGet?(): Promise<PresenceVisibility>
+  presenceVisibilitySet?(visibility: PresenceVisibility): Promise<PresenceVisibility>
+  /** Sessão deste aparelho (Parte 15); atualiza e replica entre aparelhos. */
+  deviceSelfPresenceUpdate?(deviceId: string, sessionId: string, status: PresenceStatus): Promise<void>
+  /** Presença agregada da conta, com uma sessão por aparelho. */
+  presenceAggregated?(fp: string): Promise<AggregatedPresenceView>
   presenceList(): Promise<PresenceView[]>
 
   backgroundPrefs(): Promise<BackgroundPrefsView>

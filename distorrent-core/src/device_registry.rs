@@ -15,6 +15,9 @@ use crate::{DistorrentError, Result};
 
 /// Sessão de dispositivo vale o mesmo prazo da presença por identidade.
 pub const DEVICE_SESSION_TTL_MS: i64 = 90_000;
+/// Presença entre aparelhos: precisa renovar antes do TTL de 90 s para uma
+/// sessão viva não sumir, mas sem gravar um evento a cada heartbeat de 30 s.
+pub const DEVICE_PRESENCE_SYNC_MIN_INTERVAL_MS: i64 = 60_000;
 pub const PAIRING_GRANT_TTL_MS: i64 = 10 * 60 * 1000;
 pub const MAX_DEVICES: usize = 16;
 pub const PRESENCE_STATUSES: [&str; 4] = ["online", "idle", "dnd", "offline"];
@@ -23,6 +26,9 @@ pub const REGISTRY_SIGN_DOMAIN: &[u8] = b"distorrent/device-registry/v1";
 const KV_REGISTRY: &str = "devices.registry";
 const KV_GRANT_PREFIX: &str = "devices.grant.";
 const KV_PRESENCE_PREFIX: &str = "devices.presence.";
+const KV_PRESENCE_SYNC: &str = "devices.presence.sync.";
+const KV_PRESENCE_APPLIED: &str = "devices.presence.applied.";
+const KV_PRESENCE_LOG: &str = "devices.presence.log.";
 const GRANT_ID_BYTES: usize = 8;
 const CODE_SECRET_BYTES: usize = 24;
 const NAME_MAX: usize = 64;
@@ -73,6 +79,24 @@ pub struct DevicePresence {
     pub session_id: String,
     pub status: String,
     pub updated_at: i64,
+}
+
+/// Último anúncio que virou evento de sincronização, para não gravar um
+/// evento a cada heartbeat de 30 s.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PresenceSyncStamp {
+    session_id: String,
+    status: String,
+    updated_at: i64,
+}
+
+/// Timestamp da origem do último evento aplicado. O carimbo exibido é o
+/// recebimento local, então relógios diferentes não matam a sessão.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PresenceAppliedStamp {
+    session_id: String,
+    status: String,
+    source_updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -392,6 +416,53 @@ impl Store {
         self.device_presence_update_at(fp, device_id, session_id, status, now_ms())
     }
 
+    /// Atualiza a presença local e replica a mudança entre os aparelhos da
+    /// conta pelo mesmo log assinado do registro. O heartbeat de 30 s não
+    /// gera evento: só mudança de status/sessão ou o intervalo mínimo.
+    pub fn device_presence_update_and_sync(
+        &self,
+        kp: &Keypair,
+        fp: &str,
+        device_id: &str,
+        session_id: &str,
+        status: &str,
+    ) -> Result<()> {
+        let now = now_ms();
+        self.device_presence_update_at(fp, device_id, session_id, status, now)?;
+        let stamp_key = format!("{KV_PRESENCE_SYNC}{device_id}");
+        let previous = self
+            .kv_get(&stamp_key)
+            .and_then(|raw| serde_json::from_str::<PresenceSyncStamp>(&raw).ok());
+        let should_sync = previous
+            .as_ref()
+            .map(|p| {
+                p.status != status
+                    || p.session_id != session_id
+                    || now - p.updated_at >= DEVICE_PRESENCE_SYNC_MIN_INTERVAL_MS
+            })
+            .unwrap_or(true);
+        if !should_sync {
+            return Ok(());
+        }
+        // Presença é estado atual; `sync_event_put` substitui o evento anterior.
+        let record = DevicePresence {
+            fp: fp.to_string(),
+            device_id: device_id.to_string(),
+            session_id: session_id.to_string(),
+            status: status.to_string(),
+            updated_at: now,
+        };
+        self.sync_event_record(kp, SYNC_KIND_PRESENCE, device_id, now, device_id, &record)?;
+        let stamp = PresenceSyncStamp {
+            session_id: session_id.to_string(),
+            status: status.to_string(),
+            updated_at: now,
+        };
+        let json =
+            serde_json::to_string(&stamp).map_err(|e| err(&format!("serializar presença: {e}")))?;
+        self.kv_set(&stamp_key, &json)
+    }
+
     pub fn device_presence_drop_by_device(&self, device_id: &str) -> Result<()> {
         let Ok(rows) = self.kv_list_prefix(KV_PRESENCE_PREFIX) else {
             return Ok(());
@@ -399,6 +470,22 @@ impl Store {
         for (key, raw) in rows {
             if let Ok(p) = serde_json::from_str::<DevicePresence>(&raw) {
                 if p.device_id == device_id {
+                    let _ = self.kv_delete(&key);
+                }
+            }
+        }
+        // Revogar/reparear apaga o carimbo de throttle e a ordenação antiga:
+        // um aparelho re-adicionado não pode herdar o relógio do anterior.
+        let log_map = format!("{KV_PRESENCE_LOG}{device_id}");
+        if let Some(previous) = self.kv_get(&log_map) {
+            let _ = self.kv_delete(&previous);
+        }
+        let _ = self.kv_delete(&log_map);
+        let _ = self.kv_delete(&format!("{KV_PRESENCE_SYNC}{device_id}"));
+        if let Ok(applied) = self.kv_list_prefix(KV_PRESENCE_APPLIED) {
+            let suffix = format!(".{device_id}");
+            for (key, _) in applied {
+                if key.ends_with(&suffix) {
                     let _ = self.kv_delete(&key);
                 }
             }
@@ -505,13 +592,16 @@ impl Store {
 // O transporte usa o canal da migração (SessionCipher + frames); a descoberta
 // de rede e os comandos Tauri ficam na casca.
 
-pub const SYNC_PROTOCOL_VERSION: u32 = 1;
+/// Versão 2 adiciona eventos de presença; o cliente antigo recusa o manifesto
+/// inteiro em vez de travar o cursor num kind desconhecido.
+pub const SYNC_PROTOCOL_VERSION: u32 = 2;
 pub const SYNC_SIGN_DOMAIN: &[u8] = b"distorrent/device-sync/v1";
 pub const SYNC_KIND_MESSAGE: &str = "message";
 pub const SYNC_KIND_CONVERSATION: &str = "conversation";
 pub const SYNC_KIND_COMMUNITY: &str = "community";
 pub const SYNC_KIND_CALL_STATE: &str = "call_state";
 pub const SYNC_KIND_UPSTREAM: &str = "upstream";
+pub const SYNC_KIND_PRESENCE: &str = "presence";
 pub const SYNC_MANIFEST_MAX_EVENTS: usize = 200;
 pub const SYNC_JOURNAL_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const SYNC_STATUS_PENDING: &str = "pending";
@@ -732,7 +822,24 @@ impl Store {
     }
 
     fn sync_event_put(&self, event: &SyncEvent) -> Result<()> {
-        self.kv_set(&event.log_key(), &Self::sync_log_key_value(event)?)
+        self.kv_set(&event.log_key(), &Self::sync_log_key_value(event)?)?;
+        if event.kind == SYNC_KIND_PRESENCE {
+            self.sync_presence_log_replace(event)?;
+        }
+        Ok(())
+    }
+
+    /// O log guarda só o último evento de presença por aparelho, inclusive
+    /// quando ele chega por relay. Presença é estado, não histórico.
+    fn sync_presence_log_replace(&self, event: &SyncEvent) -> Result<()> {
+        let map_key = format!("{KV_PRESENCE_LOG}{}", event.origin_device_id);
+        let current = event.log_key();
+        if let Some(previous) = self.kv_get(&map_key) {
+            if previous != current {
+                let _ = self.kv_delete(&previous);
+            }
+        }
+        self.kv_set(&map_key, &current)
     }
 
     fn event_from_log(raw: &str) -> Option<SyncEvent> {
@@ -894,6 +1001,7 @@ impl Store {
                 self.sync_apply_entity(event)
             }
             SYNC_KIND_UPSTREAM => self.sync_apply_upstream(event),
+            SYNC_KIND_PRESENCE => self.sync_apply_presence(account_fp, event),
             _ => Err(err("kind de sincronização desconhecido")),
         }
     }
@@ -960,6 +1068,69 @@ impl Store {
             "updated_at": now_ms(),
         });
         self.kv_set(&key, &stored.to_string())?;
+        Ok(true)
+    }
+
+    /// Presença replicada só vale para o próprio dispositivo de origem:
+    /// um aparelho não pode declarar o status de outro. O carimbo local é o
+    /// recebimento; a origem só serve para ordenar e recusar atraso excessivo.
+    fn sync_apply_presence(
+        &self,
+        account_fp: &str,
+        event: &SyncEvent,
+    ) -> std::result::Result<bool, DistorrentError> {
+        let presence: DevicePresence = serde_json::from_str(&event.payload_json)
+            .map_err(|_| err("presença no evento está ilegível"))?;
+        if presence.fp != account_fp {
+            return Err(err("presença de outra conta foi recusada"));
+        }
+        if presence.device_id != event.origin_device_id {
+            return Err(err("presença não corresponde ao dispositivo de origem"));
+        }
+        if !valid_id_part(&presence.device_id) || !valid_id_part(&presence.session_id) {
+            return Err(err("identificador de sessão/dispositivo inválido"));
+        }
+        if !PRESENCE_STATUSES.contains(&presence.status.as_str()) {
+            return Err(err("status de presença desconhecido"));
+        }
+        let now = now_ms();
+        let max_skew = DEVICE_PRESENCE_SYNC_MIN_INTERVAL_MS * 2;
+        if presence.updated_at <= 0
+            || presence.updated_at > now + max_skew
+            || presence.updated_at < now - max_skew
+        {
+            return Ok(false);
+        }
+        let applied_key = format!("{KV_PRESENCE_APPLIED}{account_fp}.{}", presence.device_id);
+        if let Some(raw) = self.kv_get(&applied_key) {
+            if let Ok(prev) = serde_json::from_str::<PresenceAppliedStamp>(&raw) {
+                if prev.source_updated_at > presence.updated_at {
+                    return Ok(false);
+                }
+                if prev.source_updated_at == presence.updated_at
+                    && prev.session_id == presence.session_id
+                    && prev.status == presence.status
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        let key = Self::device_presence_key(account_fp, &presence.device_id);
+        let stored = DevicePresence {
+            updated_at: now,
+            ..presence.clone()
+        };
+        let json = serde_json::to_string(&stored)
+            .map_err(|e| err(&format!("serializar presença recebida: {e}")))?;
+        self.kv_set(&key, &json)?;
+        let stamp = PresenceAppliedStamp {
+            session_id: presence.session_id,
+            status: presence.status,
+            source_updated_at: presence.updated_at,
+        };
+        let stamp_json = serde_json::to_string(&stamp)
+            .map_err(|e| err(&format!("serializar presença aplicada: {e}")))?;
+        self.kv_set(&applied_key, &stamp_json)?;
         Ok(true)
     }
 

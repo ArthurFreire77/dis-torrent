@@ -28,6 +28,8 @@ import type {
   ReactionSummary,
   MsgMetaView,
   PresenceView,
+  PresenceVisibility,
+  AggregatedPresenceView,
   ProfileView,
   ThreadView,
   BanView,
@@ -565,6 +567,14 @@ export const tauriServices: DisTorrentServices = {
 
   presenceSet: (status, custom, customEmoji) =>
     invoke<void>('presence_set', { status, custom, customEmoji }),
+  presenceVisibilityGet: () =>
+    invoke<PresenceVisibility>('presence_visibility_get'),
+  presenceVisibilitySet: (visibility) =>
+    invoke<PresenceVisibility>('presence_visibility_set', { visibility }),
+  deviceSelfPresenceUpdate: (deviceId, sessionId, status) =>
+    invoke<void>('device_self_presence_update', { deviceId, sessionId, status }),
+  presenceAggregated: (fp) =>
+    invoke<AggregatedPresenceView>('presence_aggregated', { fp }),
 
   backgroundPrefs: () => invoke<import('./models').BackgroundPrefsView>('background_prefs_get'),
   backgroundPrefsSet: (patch) => invoke<void>('background_prefs_set', {

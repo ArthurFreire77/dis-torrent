@@ -2,7 +2,20 @@
 // Só mostra o que o backend responde; nada é prometido sem estado real.
 import { useCallback, useEffect, useState } from 'react'
 import { services } from '../../services'
-import type { DeviceView, StorageContributionView, StorageGuardView } from '../../services/models'
+import type {
+  AggregatedPresenceView,
+  DeviceView,
+  PresenceVisibility,
+  StorageContributionView,
+  StorageGuardView,
+} from '../../services/models'
+import {
+  devicePresenceState,
+  devicePresenceStatusLabel,
+  presenceAgeLabel,
+  presenceVisibilityLabel,
+  PRESENCE_VISIBILITY_OPTIONS,
+} from '../../services/devicePresence'
 import {
   CONTRIBUTION_MAX_GB,
   CONTRIBUTION_MIN_GB,
@@ -39,6 +52,9 @@ export function StorageDeviceSettings({
   const [guard, setGuard] = useState<StorageGuardView | null>(null)
   const [devices, setDevices] = useState<DeviceView[]>([])
   const [self, setSelf] = useState<DeviceView | null>(null)
+  const [aggregated, setAggregated] = useState<AggregatedPresenceView | null>(null)
+  const [visibility, setVisibility] = useState<PresenceVisibility>('contacts')
+  const [visibilityBusy, setVisibilityBusy] = useState(false)
   const [selfName, setSelfName] = useState('')
   const [erro, setErro] = useState<string | null>(null)
   const [aviso, setAviso] = useState<string | null>(null)
@@ -63,6 +79,15 @@ export function StorageDeviceSettings({
       setGuard(g)
       setDevices(d)
       setSelf(s)
+      const ownerFp = s?.owner_fp ?? d[0]?.owner_fp
+      const [agg, vis] = await Promise.all([
+        ownerFp && services.presenceAggregated
+          ? services.presenceAggregated(ownerFp).catch(() => null)
+          : Promise.resolve(null),
+        services.presenceVisibilityGet?.().catch(() => null) ?? Promise.resolve(null),
+      ])
+      setAggregated(agg)
+      if (vis) setVisibility(vis)
     } catch (e) {
       setErro(messageOf(e))
     } finally {
@@ -73,6 +98,34 @@ export function StorageDeviceSettings({
   useEffect(() => {
     void carregar()
   }, [carregar])
+
+  // Presença de outro aparelho muda sozinha; a lista só acompanha o agregado.
+  useEffect(() => {
+    const fp = self?.owner_fp ?? devices[0]?.owner_fp
+    if (!fp || !services.presenceAggregated) return
+    const t = setInterval(() => {
+      void services.presenceAggregated?.(fp)
+        .then((a) => { if (a) setAggregated(a) })
+        .catch(() => {  })
+    }, 20000)
+    return () => clearInterval(t)
+  }, [self?.owner_fp, devices])
+
+  const salvarVisibilidade = async (next: PresenceVisibility) => {
+    if (!services.presenceVisibilitySet || next === visibility) return
+    setErro(null)
+    setAviso(null)
+    setVisibilityBusy(true)
+    try {
+      const aplicado = await services.presenceVisibilitySet(next)
+      setVisibility(aplicado)
+      setAviso(`Visibilidade: ${presenceVisibilityLabel(aplicado)}.`)
+    } catch (e) {
+      setErro(messageOf(e))
+    } finally {
+      setVisibilityBusy(false)
+    }
+  }
 
   const salvarContribuicao = async (gb: number) => {
     if (!services.storageContributionSet) return
@@ -164,6 +217,8 @@ export function StorageDeviceSettings({
   const pressao = guardPressure(guard)
   const corPressao = pressao === 'cheio' ? '#ff9c9c' : pressao === 'atencao' ? '#f0b232' : accent
   const ordenados = sortDevices(devices, self?.device_id)
+  const nomePorId = new Map(devices.map((d) => [d.device_id, d.name]))
+  const dispositivosVivos = aggregated?.devices ?? []
 
   return (
     <div data-testid="storage-device-settings">
@@ -289,6 +344,80 @@ export function StorageDeviceSettings({
         <div style={{ fontSize: 11, color: muted, marginTop: 10, lineHeight: 1.55 }}>
           Revogar remove a autorização do aparelho; ele não volta sozinho. A chave privada da conta
           nunca é enviada por este painel.
+        </div>
+      </div>
+
+      <div style={head}>PRESENÇA E VISIBILIDADE</div>
+      <div style={card}>
+        <div style={{ fontSize: 11, color: muted, lineHeight: 1.55, marginBottom: 10 }}>
+          Quem pode ver seu status. O padrão continua sendo contatos sociais; “ninguém” publica
+          offline para não deixar uma presença antiga na tela dos amigos.
+        </div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+          {PRESENCE_VISIBILITY_OPTIONS.map((o) => (
+            <button
+              key={o.value}
+              type="button"
+              aria-pressed={visibility === o.value}
+              title={o.hint}
+              disabled={visibilityBusy || !services.presenceVisibilitySet}
+              onClick={() => void salvarVisibilidade(o.value)}
+              style={botao(visibility === o.value)}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+        <div style={{ fontSize: 11, color: muted, lineHeight: 1.55, marginBottom: 10 }}>
+          {PRESENCE_VISIBILITY_OPTIONS.find((o) => o.value === visibility)?.hint}
+        </div>
+        <div style={{ fontSize: 11, color: text, fontWeight: 800, marginBottom: 6 }}>
+          AGORA NA CONTA
+        </div>
+        {!services.presenceAggregated ? (
+          <div style={{ fontSize: 11, color: muted }}>
+            Presença por aparelho só existe no app nativo.
+          </div>
+        ) : dispositivosVivos.length === 0 ? (
+          <div style={{ fontSize: 11, color: muted }}>
+            Nenhuma sessão viva neste aparelho. Outros aparelhos aparecem quando o canal de
+            dispositivos estiver ativo.
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {dispositivosVivos.map((p) => {
+              const frescor = devicePresenceState(p.updated_at)
+              const nome = nomePorId.get(p.device_id) ?? shortDeviceId(p.device_id)
+              return (
+                <div key={p.device_id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      flexShrink: 0,
+                      background:
+                        p.status === 'online' ? '#23a559'
+                          : p.status === 'idle' ? '#f0b232'
+                            : p.status === 'dnd' ? '#f23f42'
+                              : muted,
+                    }}
+                  />
+                  <span style={{ color: text, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {nome}
+                  </span>
+                  <span style={{ color: muted }}>
+                    {devicePresenceStatusLabel(p.status)} · {presenceAgeLabel(p.updated_at)}
+                    {frescor === 'estimated' ? ' · estimada' : ''}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        <div style={{ fontSize: 11, color: muted, marginTop: 8, lineHeight: 1.55 }}>
+          Sessão sem heartbeat expira em 90 s e some da lista; o app nunca mostra como atual o que
+          o core considera antigo.
         </div>
       </div>
 

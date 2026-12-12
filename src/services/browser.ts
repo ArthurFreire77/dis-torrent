@@ -1811,6 +1811,19 @@ export const browserServices: DisTorrentServices = {
     saveAll(PRESENCE_BASE, all)
     emit({ type: 'presence_changed', fp: me, status, custom, custom_emoji: customEmoji, since })
   },
+  presenceVisibilityGet: async () => {
+    try {
+      const raw = localStorage.getItem('distorrent:presence:visibility')
+      return raw === 'friends' || raw === 'nobody' ? raw : 'contacts'
+    } catch { return 'contacts' }
+  },
+  presenceVisibilitySet: async (visibility) => {
+    if (visibility !== 'contacts' && visibility !== 'friends' && visibility !== 'nobody') {
+      throw new Error(`visibilidade de presença inválida: ${visibility}`)
+    }
+    try { localStorage.setItem('distorrent:presence:visibility', visibility) } catch {  }
+    return visibility
+  },
   presenceList: async () => Object.values(loadAll<PresenceView>(PRESENCE_BASE)).map((presence) => {
     const since = presence.since ?? presence.updated_at
     if (presence.status !== 'offline' && presence.updated_at < Date.now() - PRESENCE_TTL_MS) {

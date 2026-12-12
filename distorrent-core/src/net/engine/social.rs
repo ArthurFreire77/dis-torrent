@@ -431,6 +431,18 @@ impl NetworkEngine {
         Ok(())
     }
 
+    pub fn social_presence_visibility(&self) -> String {
+        self.store.presence_visibility()
+    }
+
+    /// Muda quem pode ver o status e reanuncia imediatamente; o modo
+    /// "ninguém" publica offline para não deixar contatos com estado velho.
+    pub fn social_presence_visibility_set(&self, visibility: &str) -> Result<()> {
+        self.store.presence_visibility_set(visibility)?;
+        self.announce_presence();
+        Ok(())
+    }
+
     pub fn social_profile_set(
         &self,
         display_name: &str,

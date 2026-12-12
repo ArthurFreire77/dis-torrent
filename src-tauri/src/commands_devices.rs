@@ -133,9 +133,27 @@ pub(crate) fn device_self_presence_update(
 ) -> Result<(), String> {
     let store = open_store(&state)?;
     let owner = owner_fp(&store)?;
-    store
-        .device_presence_update(&owner, &device_id, &session_id, &status)
-        .map_err(err)
+    // A UI não escolhe por qual aparelho fala: a chave de instalação manda.
+    let secret_hex = store
+        .kv_get("device.self.secret_hex")
+        .ok_or_else(|| "aparelho não registrado".to_string())?;
+    let device_kp =
+        distorrent_core::identity::Keypair::from_secret_hex(&secret_hex).map_err(err)?;
+    let expected = distorrent_core::device_registry::device_id_for(&owner, &device_kp.public_hex());
+    if expected != device_id {
+        return Err("presença só pode ser publicada por este aparelho".into());
+    }
+    match crate::export_secret(&state, &store)
+        .and_then(|hex| distorrent_core::identity::Keypair::from_secret_hex(&hex).map_err(err))
+    {
+        Ok(kp) => store
+            .device_presence_update_and_sync(&kp, &owner, &device_id, &session_id, &status)
+            .map_err(err),
+        // Sem a chave da conta o heartbeat local continua; só a réplica falha.
+        Err(_) => store
+            .device_presence_update(&owner, &device_id, &session_id, &status)
+            .map_err(err),
+    }
 }
 
 #[tauri::command]

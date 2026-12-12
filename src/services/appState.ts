@@ -35,6 +35,49 @@ let lastAnnounced: PresenceStatus | null = null
 let lastTrayLabel = ''
 let lastTrayUnread = -1
 let prefsUnsub: (() => void) | null = null
+let deviceId: string | null = null
+let devicePromise: Promise<string | null> | null = null
+let deviceTimer: ReturnType<typeof setInterval> | null = null
+let myFingerprint = ''
+
+function makeSessionId(): string {
+  try {
+    const id = crypto.randomUUID().replace(/[^A-Za-z0-9_-]/g, '')
+    if (id) return id.slice(0, 64)
+  } catch {  }
+  return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
+const deviceSessionId = makeSessionId()
+
+async function ensureDeviceId(): Promise<string | null> {
+  if (deviceId) return deviceId
+  if (!services.deviceSelfEnsure) return null
+  // Duas chamadas no boot não podem registrar duas chaves de instalação.
+  if (!devicePromise) {
+    devicePromise = services.deviceSelfEnsure('este aparelho')
+      .then((device) => {
+        deviceId = device.device_id
+        return deviceId
+      })
+      .catch(() => null)
+      .finally(() => { devicePromise = null })
+  }
+  return devicePromise
+}
+
+/// Publica a sessão deste aparelho. O core replica o evento para os outros
+/// aparelhos da conta e expira a sessão sozinho quando o heartbeat para.
+function publishDevicePresence(status: PresenceStatus) {
+  const update = services.deviceSelfPresenceUpdate
+  if (!update) return
+  const deviceStatus: PresenceStatus = status === 'invisible' ? 'offline' : status
+  void (async () => {
+    const id = await ensureDeviceId()
+    if (!id) return
+    try { await update(id, deviceSessionId, deviceStatus) } catch {  }
+  })()
+}
 
 export function appStateSnapshot(): AppStateSnapshot {
   return { connection, onlinePeers, activity, desiredPresence, presence, backgroundSupported }
@@ -64,6 +107,7 @@ function syncPresence() {
   if (lastAnnounced === next) return
   lastAnnounced = next
   void services.presenceSet(next, '', '').catch(() => {})
+  publishDevicePresence(next)
 }
 
 export function setDesiredPresence(status: PresenceStatus) {
@@ -145,9 +189,16 @@ export function initAppState() {
 
   unsubEngine = services.subscribe((ev) => {
     if (ev.type === 'state_changed') syncConnection(ev.state, ev.online_peers)
+    else if (ev.type === 'presence_changed' && myFingerprint && ev.fp === myFingerprint) {
+      publishDevicePresence(ev.status as PresenceStatus)
+    }
   })
+  void services.identityGet()
+    .then((id) => { myFingerprint = id?.fingerprint ?? '' })
+    .catch(() => {  })
   void refreshNetwork()
   netTimer = setInterval(() => { void refreshNetwork() }, 20000)
+  deviceTimer = setInterval(() => publishDevicePresence(presence), 30000)
 
   if (services.kind === 'native' && !isAndroid()) {    void services.backgroundPrefs()
       .then((p) => {
@@ -195,6 +246,9 @@ export function shutdownAppState() {
   prefsUnsub?.()
   prefsUnsub = null
   if (netTimer) { clearInterval(netTimer); netTimer = null }
+  if (deviceTimer) { clearInterval(deviceTimer); deviceTimer = null }
+  deviceId = null
+  myFingerprint = ''
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
   snapshotEmitter.clear()
   started = false

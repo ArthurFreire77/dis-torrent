@@ -1632,6 +1632,8 @@ fn main() {
             commands_net::unread_mentions,
             commands_net::dm_intro_state,
             commands_social::presence_set,
+            commands_social::presence_visibility_get,
+            commands_social::presence_visibility_set,
             commands_social::presence_list,
             commands_social::presence_get,
             commands_social::profile_set,

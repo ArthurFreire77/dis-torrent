@@ -139,6 +139,22 @@ impl crate::storage::Store {
         Ok(rows)
     }
 
+    /// Visibilidade configurada neste aparelho. Valor desconhecido no KV
+    /// volta ao padrão seguro (contatos), nunca a um "todos".
+    pub fn presence_visibility(&self) -> String {
+        self.kv_get("presence.visibility")
+            .filter(|v| PRESENCE_VISIBILITIES.contains(&v.as_str()))
+            .unwrap_or_else(|| PRESENCE_VISIBILITY_CONTACTS.to_string())
+    }
+
+    pub fn presence_visibility_set(&self, visibility: &str) -> Result<(), String> {
+        if !PRESENCE_VISIBILITIES.contains(&visibility) {
+            return Err(format!("visibilidade de presença inválida: {visibility}"));
+        }
+        self.kv_set("presence.visibility", visibility)
+            .map_err(|e| e.to_string())
+    }
+
     pub fn profile_set_local(
         &self,
         fp: &str,

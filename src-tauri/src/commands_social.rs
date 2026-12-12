@@ -254,6 +254,23 @@ pub(crate) fn presence_set(
 }
 
 #[tauri::command]
+pub(crate) fn presence_visibility_get(state: State<AppState>) -> Result<String, String> {
+    Ok(engine(&state)?.social_presence_visibility())
+}
+
+#[tauri::command]
+pub(crate) fn presence_visibility_set(
+    visibility: String,
+    state: State<AppState>,
+) -> Result<String, String> {
+    let engine = engine(&state)?;
+    engine
+        .social_presence_visibility_set(&visibility)
+        .map_err(err)?;
+    Ok(engine.social_presence_visibility())
+}
+
+#[tauri::command]
 pub(crate) fn presence_list(
     state: State<AppState>,
 ) -> Result<Vec<distorrent_core::social::PresenceView>, String> {

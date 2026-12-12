@@ -20,6 +20,26 @@ mod social_misc;
 
 pub const PRESENCE_TTL_MS: i64 = 90_000;
 
+/// Quem pode ver o status escolhido. O padrão é o comportamento anterior:
+/// amigos aceitos, grupos e servidores em comum (contatos sociais).
+pub const PRESENCE_VISIBILITY_CONTACTS: &str = "contacts";
+pub const PRESENCE_VISIBILITY_FRIENDS: &str = "friends";
+pub const PRESENCE_VISIBILITY_NOBODY: &str = "nobody";
+pub const PRESENCE_VISIBILITIES: [&str; 3] = [
+    PRESENCE_VISIBILITY_CONTACTS,
+    PRESENCE_VISIBILITY_FRIENDS,
+    PRESENCE_VISIBILITY_NOBODY,
+];
+
+/// Política pura de visibilidade: desconhecido falha fechado.
+pub fn presence_visibility_allows(visibility: &str, is_friend: bool, is_contact: bool) -> bool {
+    match visibility {
+        PRESENCE_VISIBILITY_CONTACTS => is_contact,
+        PRESENCE_VISIBILITY_FRIENDS => is_friend,
+        _ => false,
+    }
+}
+
 /// Mensagens iniciais permitidas por direção antes de existir amizade aceita.
 /// O contador é persistido e conferido nos dois lados: um cliente alterado
 /// não consegue passar de três porque o receptor também conta.

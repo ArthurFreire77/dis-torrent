@@ -288,22 +288,13 @@ pub(super) async fn handle_social(
                 .store
                 .presence_get_live(&engine.identity.fingerprint)
                 .unwrap_or_default();
-            let st = if p.status == "offline" {
-                "online".to_string()
-            } else {
-                p.status.clone()
-            };
-            engine
-                .cmd_tx
-                .send(EngineCmd::SendToPeer(
-                    peer_fp.into(),
-                    SecureFrame::PresenceSet {
-                        status: st,
-                        custom: p.custom,
-                        custom_emoji: p.custom_emoji,
-                    },
-                ))
-                .ok();
+            // O ping não pode furar a visibilidade nem responder a bloqueado.
+            if let Some(frame) = engine.presence_frame_for(peer_fp, &p) {
+                engine
+                    .cmd_tx
+                    .send(EngineCmd::SendToPeer(peer_fp.into(), frame))
+                    .ok();
+            }
         }
 
         SecureFrame::Typing { conv_id, until_ms } => {

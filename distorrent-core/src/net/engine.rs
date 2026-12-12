@@ -2380,30 +2380,50 @@ impl NetworkEngine {
             .unwrap_or(false)
     }
 
+    /// Quadro de presença que este peer pode ver. Sem contato ou bloqueado
+    /// não há resposta; sem permissão de visibilidade a resposta é offline,
+    /// para nunca confirmar o status real.
+    pub fn presence_frame_for(
+        &self,
+        fp: &str,
+        p: &crate::social::PresenceView,
+    ) -> Option<SecureFrame> {
+        if self.is_blocked(fp) || !self.is_social_contact(fp) {
+            return None;
+        }
+        let visibility = self.store.presence_visibility();
+        let may_see = crate::social::presence_visibility_allows(
+            &visibility,
+            self.is_accepted_friend(fp),
+            true,
+        );
+        let offline = p.status == "invisible"
+            || visibility == crate::social::PRESENCE_VISIBILITY_NOBODY
+            || !may_see;
+        if offline {
+            Some(SecureFrame::PresenceSet {
+                status: "offline".into(),
+                custom: String::new(),
+                custom_emoji: String::new(),
+            })
+        } else {
+            Some(SecureFrame::PresenceSet {
+                status: p.status.clone(),
+                custom: p.custom.clone(),
+                custom_emoji: p.custom_emoji.clone(),
+            })
+        }
+    }
+
     pub fn announce_presence(&self) {
         let Ok(p) = self.store.presence_get_live(&self.identity.fingerprint) else {
             return;
         };
-        let frame = if p.status == "invisible" {
-            SecureFrame::PresenceSet {
-                status: "offline".into(),
-                custom: String::new(),
-                custom_emoji: String::new(),
-            }
-        } else {
-            SecureFrame::PresenceSet {
-                status: p.status,
-                custom: p.custom,
-                custom_emoji: p.custom_emoji,
-            }
-        };
         for fp in self.online_peer_fps() {
-            if !self.is_social_contact(&fp) {
+            let Some(frame) = self.presence_frame_for(&fp, &p) else {
                 continue;
-            }
-            self.cmd_tx
-                .send(EngineCmd::SendToPeer(fp, frame.clone()))
-                .ok();
+            };
+            self.cmd_tx.send(EngineCmd::SendToPeer(fp, frame)).ok();
         }
     }
 }
