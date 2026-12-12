@@ -10,7 +10,8 @@
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
 - Decisão do dono: tentar `1.2.0-pre-alpha` com atualização automática; se o
   pipeline não fechar, permanecer na linha `1.1.83`.
-- `origin/main` está em `857cd95`; os commits desta etapa ainda não foram enviados.
+- `origin/main` está em `43d5fb9`; o `main` local está à frente com os
+  commits desta etapa, ainda sem push.
 - Commits locais relevantes:
   - `5e14b33` — privacidade de chamadas 1:1 no motor;
   - `3313def` — autorização de estado de comunidade e PEX;
@@ -22,7 +23,12 @@
   - `e57e502` — teto do catálogo de anúncios na WebView;
   - `0ab3d22` — log e documentação do DHT;
   - `40e7160` — anúncios em lotes e orçamentos por identidade;
-  - `1ce37d1` — mapa de identidades cheio não devolve burst.
+  - `1ce37d1` — mapa de identidades cheio não devolve burst;
+  - `43d5fb9` — registro do limite do mapa de identidades;
+  - `abe591c` — quota por bytes e retenção de 30 dias no catálogo;
+  - `bbca1cb` — anúncio público em tópico hasheado com fallback legado;
+  - `ba68d05` — botão de sair do grupo no desktop e no celular;
+  - `915bfdb` — soundboard entregue aos peers e mute de efeitos por pessoa.
 
 ## Arquitetura identificada
 
@@ -65,14 +71,15 @@
 - Cinco testes novos em `engine_tests/part2.rs` cobrem membro, dono, entrada
   pública e PEX.
 
-### Storage Guard mínimo (`017eda4`)
+### Storage Guard de anúncios (`017eda4`, `84a9b80`, `abe591c`)
 
 - `FileAnnounce` passou a ter orçamento por peer e teto global no `NetLimiter`
   (`DISTORRENT_LIMIT_FILE_ANNOUNCE_*`), antes de qualquer escrita.
 - O mesmo `file_id` só renova `created_at` para o mesmo dono; outro peer não
   sobrescreve nome, tamanho, hash nem a linha.
-- Teto de 2.000 anúncios remotos por dono, 20.000 no total e expiração de 7 dias
-  sem renovação; `my_seed_files` do próprio usuário nunca é podado.
+- Teto de 2.000 anúncios remotos e 8 GiB declarados por dono, 20.000 anúncios e
+  64 GiB no total, e expiração de 30 dias sem renovação; `my_seed_files` do
+  próprio usuário nunca é podado.
 - `touch_file_seeded` agora exige o dono, evitando marcar linha alheia.
 - A escrita SQLite de `file:chunk_hashes:*` foi removida: ninguém no Rust lia
   esses valores; o evento já entrega os hashes ao frontend. Resíduos órfãos são
@@ -90,6 +97,59 @@
 - Testes cobrem renovação por dono, tentativa de sequestro, evento suprimido,
   flood acima do teto, zero-size, poda por dono/global, expiração, preservação do
   arquivo próprio e o teto do catálogo JS.
+- `abe591c` fechou a quota por bytes declarados e a retenção de 30 dias; os testes
+  de poda por dono e global rodam com o limite reduzido, sem depender do teto
+  gigante de produção.
+
+### Anúncio público em tópico hasheado (`bbca1cb`)
+
+- O anúncio de descoberta saiu de `distorrent_a_<fp>` para
+  `distorrent_a2_<blake3-16 bytes em hex>`; o fingerprint cru não vai mais no
+  tópico público.
+- O payload do anúncio não carrega `fp`: `announce_endpoints` extrai só `lan` e
+  `addr`, e a autenticidade continua vindo do handshake depois da conexão.
+- Clientes novos consultam primeiro o tópico hasheado e depois o antigo, em
+  modo somente leitura, para não perder peers que ainda publicam no formato
+  legado. O cliente novo não publica nada no tópico cru.
+- Limite honesto: quem já conhece o fingerprint pode calcular o mesmo hash; o
+  hash tira o fingerprint da vista casual, não torna o usuário invisível. O
+  inbox do relay (`distorrent_r_<fp>`) continua cru por ser o endereço de
+  entrega, e clientes antigos não descobrem clientes novos por este canal.
+
+### Soundboard nas chamadas (`915bfdb`)
+
+- WebRTC: os efeitos viajam em uma m-line de áudio própria, com
+  `fxStreamId`/`fxTrackId` na sinalização. `ensureSoundboardSink()` roda antes de
+  criar/responder PCs, então a m-line entra na oferta/answer inicial; `fxSignaled`
+  evita renegociar a cada som e a renegociação só acontece para PC antigo que
+  ainda não anunciou a trilha.
+- Relay: voz e efeitos usam `MediaRecorder` e filas separados. O chunk de efeitos
+  leva `track: 'fx'` e é validado no codec; o receptor aplica ganho/mute com a
+  chave `fx:<fp>`, independente da voz (`p:<fp>`) e da tela (`s:<fp>`).
+- O botão de efeitos aparece quando a trilha existe, mesmo antes do primeiro som
+  (a track fica `muted` até os dados chegarem), e também no modo relay, onde não
+  há track no DOM.
+- Limite: em PC legado a m-line pode exigir uma renegociação; um som tocado
+  exatamente nessa janela pode não chegar. Não houve teste de áudio com dois
+  peers reais nesta etapa.
+
+### Sair do grupo (`ba68d05`)
+
+- Desktop: botão no cabeçalho da conversa de grupo e no menu do painel; mobile:
+  botão no topo e item “Sair do grupo” no menu “⋯”.
+- O dono é consultado em `services.groupOwner` antes de abrir o diálogo; o fluxo
+  existente decide entre sair e apagar o grupo. Nada é removido do servidor sem
+  confirmação.
+
+### Migração de identidade (em andamento, não mesclada)
+
+- Branch `feat/identity-migration` no worktree
+  `C:\Users\lucas\.local\share\opencode\worktree\4a6ffb\identity-migration`,
+  commit `4d4a686`: protocolo por LAN com código de uso único, X25519 efêmero,
+  HKDF-SHA256 e ChaCha20-Poly1305; comandos Tauri, UI no cofre e testes.
+- Revisão pendente: derivar chaves direcionais distintas (hoje os dois sentidos
+  usam a mesma chave/nonce 0) e expor a entrada de “dispositivo novo” antes do
+  login. O branch ainda não foi mesclado nem testado com dois aparelhos.
 
 ### Reanúncio em lotes e orçamentos por identidade (`40e7160`)
 
@@ -114,10 +174,11 @@
 - Não existe tela nem payload de mapa público no repositório; o
   `ConnectionDiagnostics` é local e mostra somente fingerprint próprio,
   fingerprints abreviados e estado dos peers, sem IP.
-- Exposição restante: os tópicos MQTT públicos de relé e anúncio ainda usam o
-  fingerprint cru (`distorrent_r_<fp>` e `distorrent_a_<fp>`), legível por
-  qualquer assinante do broker. A correção exige um identificador derivado e
-  deve ser feita junto da migração de tópicos, sem quebrar clientes antigos.
+- Exposição restante: o anúncio de descoberta já usa tópico derivado
+  (`bbca1cb`), mas o inbox do relay (`distorrent_r_<fp>`) continua com o
+  fingerprint cru, legível por qualquer assinante do broker. Derivar esse
+  endereço exige migração compatível, porque é por ele que os peers entregam
+  frames ao destinatário.
 
 ## Auditorias concluídas
 
@@ -126,12 +187,14 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
 1. **Armazenamento distribuído.** Não existe motor de replicação, quotas por
    servidor, IMR ou proteção automática da última cópia. O catálogo de arquivos
    crescia sem teto e o KV de chunk hashes era peso morto. O Storage Guard desta
-   etapa fecha o crescimento básico; contribuição de 1–10 GB, retenção de 30 dias
-   e evicção inteligente continuam ausentes.
-2. **Identidade e experiência.** Não há fluxo implementado de migração entre
-   dispositivos nem de transferência de propriedade de servidor; o texto de UI
-   que prometia transferência foi corrigido. Presença e mapa de rede exigem
-   validação de privacidade e de estado real antes de evoluir.
+   etapa fechou o crescimento básico com teto por dono/global e retenção de 30
+   dias; contribuição de 1–10 GB, quota por servidor, IMR e evicção inteligente
+   continuam ausentes.
+2. **Identidade e experiência.** A migração entre dispositivos está implementada
+   em branch, ainda não mesclada nem validada com dois aparelhos; a transferência
+   de propriedade de servidor continua ausente. O texto de UI que prometia
+   transferência foi corrigido. Presença e mapa de rede exigem validação de
+   privacidade e de estado real antes de evoluir.
 3. **Release/auto-update.** O cliente compara o núcleo `N.N.N`, exige manifesto
    assinado 2-de-3 e trust root embutida. Publicar `1.2.0` exige tag `v1.2.0`,
    manifesto `1.2.0-pre-alpha`, quatro assets e `verify-release.mjs` com `PASS`.
@@ -148,15 +211,15 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
 |---|---|---|
 | 2026-12-11 | `npm run typecheck` | passou |
 | 2026-12-11 | `npm run lint` | passou |
-| 2026-12-11 | `npm run test:unit` | 997 passaram, 0 falharam |
-| 2026-12-11 | `npm run build` | passou ao fim do bloco A6/A7 |
+| 2026-12-11 | `npm run test:unit` | 1001 passaram, 0 falharam |
+| 2026-12-11 | `npm run build` | passou |
 | 2026-12-11 | `cargo fmt --all -- --check` | passou |
-| 2026-12-11 | `cargo test --lib` | 412 passaram, 0 falharam |
+| 2026-12-11 | `cargo test --lib` | 416 passaram, 0 falharam |
 | 2026-12-11 | `cargo clippy --lib --tests` | sem erros; avisos preexistentes |
-| 2026-12-11 | testes novos STUN/punch/storage/catálogo/lotes/conexão/mapa | 14 novos + 1 ampliado, todos passaram |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
-build Linux/Android nem instalação de auto-update nesta etapa.
+áudio do soundboard, pareamento da migração em dois aparelhos, build Linux/Android
+nem instalação de auto-update nesta etapa.
 
 ## Matriz de funcionalidades
 
@@ -168,32 +231,38 @@ build Linux/Android nem instalação de auto-update nesta etapa.
 | Chamadas 1:1 com privacidade | Completa no código | `5e14b33` + testes | teste manual com dois peers |
 | Autorização de estado de comunidade | Completa no código | `3313def` + testes | teste com dono e membro reais |
 | PEX com vínculo social | Completa no código | `3313def` + teste | validar em rede |
-| Storage Guard de anúncios | Parcial | `017eda4`, `84a9b80`, `e57e502`, `40e7160` + testes | quotas por servidor, retenção e IMR |
+| Storage Guard de anúncios | Parcial | `017eda4`, `84a9b80`, `e57e502`, `40e7160`, `abe591c` + testes | quota por servidor, IMR e contribuição |
 | NAT/STUN/punch TCP | Corrigido no código | `9832120` + testes | validar em NAT real com dois peers |
+| Soundboard nas chamadas | Corrigido no código | `915bfdb` + 1001 testes | validar áudio com dois peers reais |
+| Sair do grupo | Completo no código | `ba68d05` | validar dono e membro em dois clientes |
 | Replicação/última cópia | Ausente | auditoria de armazenamento | projetar antes de implementar |
 | StormVault | Parcial | backup local e testes existentes | validar restauração completa |
-| Migração entre dispositivos | Ausente | auditoria de identidade | pareamento e revogação |
+| Migração entre dispositivos | Em branch, não mesclada | `4d4a686` + testes do protocolo | revisar cripto, expor pré-login, testar dois aparelhos |
 | Transferência de propriedade | Ausente | auditoria de identidade | fluxo com duas autorizações |
-| Network Map/Activity/Memory | Não validada | UI e stores existentes; diagnóstico local sem IP | proteger tópicos MQTT com identificador derivado |
+| Network Map/Activity/Memory | Não validada | diagnóstico local sem IP; anúncio hasheado em `bbca1cb` | derivar o inbox do relay |
 | Presença distribuída | Parcial | store/presença existentes | sincronização multi-dispositivo |
 | Release 1.2.0 + auto-update | Pendente | pipeline existente | executar só com autorização |
 
 ## Próximas tarefas
 
-1. Revisar o diff local e fazer push dos commits quando o dono autorizar.
-2. Derivar o identificador dos tópicos MQTT públicos: hoje o fingerprint cru
-   aparece em `distorrent_r_<fp>` e `distorrent_a_<fp>`. Planejar migração
-   compatível com clientes antigos antes de remover o formato atual.
-3. Projetar migração entre dispositivos com pareamento, expiração e revogação.
-4. Projetar transferência de servidor com autorização do dono atual e do novo.
-5. Evoluir o Storage Guard: quota por servidor, retenção configurável de 30 dias,
-   IMR com proteção da última cópia e registro honesto de indisponibilidade.
-6. Só então preparar `1.2.0-pre-alpha`: notas verificáveis, bump, builds Windows/
+1. Receber as correções do branch de migração (chaves direcionais e entrada
+   pré-login), revisar o diff e rodar os gates; mesclar na `main` sem push, tag
+   ou release.
+2. Validar o soundboard com dois peers reais: voz, efeitos, mute por pessoa e
+   modo relay. Depende de instalação e dispositivos disponíveis.
+3. Fazer push dos commits quando o dono autorizar.
+4. Derivar o inbox do relay (`distorrent_r_<fp>`), com migração compatível; o
+   anúncio público já usa tópico hasheado.
+5. Projetar transferência de servidor com autorização do dono atual e do novo.
+6. Evoluir o Storage Guard: quota por servidor, contribuição de 1–10 GB, IMR com
+   proteção da última cópia e registro honesto de indisponibilidade.
+7. Só então preparar `1.2.0-pre-alpha`: notas verificáveis, bump, builds Windows/
    Linux/Android, manifesto assinado, `PASS` e teste real de auto-update.
-7. Manter este arquivo atualizado a cada bloco; não declarar teste não executado.
+8. Manter este arquivo atualizado a cada bloco; não declarar teste não executado.
 
 ## Bloqueios
 
-- Teste manual com dois peers, câmera/microfone/tela e auto-update dependem de
-  instalação e dispositivos disponíveis.
+- Teste manual de áudio (soundboard), dois peers, câmera/microfone/tela e
+  auto-update dependem de instalação e dispositivos disponíveis.
+- O pareamento da migração em dois aparelhos ainda não foi executado.
 - A publicação da release não foi autorizada nesta etapa.
