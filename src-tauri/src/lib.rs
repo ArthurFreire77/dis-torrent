@@ -1379,6 +1379,8 @@ fn main() {
             commands_social::friend_unblock,
             commands_social::friend_requests_enabled,
             commands_social::friend_requests_set,
+            commands_social::calls_from_strangers_allowed,
+            commands_social::calls_from_strangers_set,
             commands_net::conversations_list,
             commands_net::conversations_overview,
             commands_net::dm_open,

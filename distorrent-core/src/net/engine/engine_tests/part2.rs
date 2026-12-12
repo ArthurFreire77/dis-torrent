@@ -412,6 +412,176 @@ fn call_ring_retry_nao_contorna_a_regra_de_amizade() {
 }
 
 #[test]
+fn call_invite_de_estranho_nao_toca_por_padrao() {
+    let (e, _d) = mk_engine("call-estranho-bloqueado");
+    let estranho = peer_hex(0xab);
+    assert!(
+        !e.calls_from_strangers_allowed(),
+        "o padrão precisa bloquear quem não é amigo"
+    );
+    let mut rx = e.subscribe();
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &estranho,
+        "pk",
+        "estranho",
+        SecureFrame::CallInvite {
+            call_id: "call-estranho".into(),
+            kind: "voice".into(),
+            target_fp: e.identity.fingerprint.clone(),
+            group: false,
+        },
+    ));
+    assert!(r.is_ok(), "recusar não pode derrubar o link: {r:?}");
+    let mut eventos = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        eventos.push(format!("{ev:?}"));
+    }
+    assert!(
+        !eventos.iter().any(|ev| ev.contains("CallIncoming")),
+        "estranho não pode tocar a campainha: {eventos:?}"
+    );
+    {
+        let pend = e.pending_calls.lock().unwrap();
+        let fila = pend.get(&estranho).expect("o chamador precisa ser avisado");
+        assert!(
+            fila.iter()
+                .any(|f| matches!(f, SecureFrame::CallReject { .. })),
+            "quem ligou recebe recusa explícita: {fila:?}"
+        );
+    }
+    assert!(
+        e.store.get_call_host("call-estranho").unwrap().is_none(),
+        "a chamada recusada nem pode ser criada"
+    );
+}
+
+#[test]
+fn call_invite_de_estranho_toca_quando_liberado() {
+    let (e, _d) = mk_engine("call-estranho-liberado");
+    e.set_calls_from_strangers_allowed(true).unwrap();
+    let estranho = peer_hex(0xac);
+    let mut rx = e.subscribe();
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &estranho,
+        "pk",
+        "estranho",
+        SecureFrame::CallInvite {
+            call_id: "call-liberado".into(),
+            kind: "voice".into(),
+            target_fp: e.identity.fingerprint.clone(),
+            group: false,
+        },
+    ));
+    assert!(r.is_ok(), "convite liberado recusado: {r:?}");
+    let mut eventos = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        eventos.push(format!("{ev:?}"));
+    }
+    assert!(
+        eventos.iter().any(|ev| ev.contains("CallIncoming")),
+        "a opção ligada precisa deixar tocar: {eventos:?}"
+    );
+    assert_eq!(
+        e.store.get_call_host("call-liberado").unwrap().as_deref(),
+        Some(estranho.as_str())
+    );
+}
+
+#[test]
+fn call_invite_de_bloqueado_nao_toca_mesmo_liberado() {
+    let (e, _d) = mk_engine("call-bloqueado-liberado");
+    e.set_calls_from_strangers_allowed(true).unwrap();
+    let bloqueado = peer_hex(0xae);
+    e.store.set_friend(&bloqueado, "B", "blocked").unwrap();
+    let mut rx = e.subscribe();
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &bloqueado,
+        "pk",
+        "bloqueado",
+        SecureFrame::CallInvite {
+            call_id: "call-bloqueado".into(),
+            kind: "voice".into(),
+            target_fp: e.identity.fingerprint.clone(),
+            group: false,
+        },
+    ));
+    assert!(r.is_ok(), "recusar não pode derrubar o link: {r:?}");
+    let mut eventos = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        eventos.push(format!("{ev:?}"));
+    }
+    assert!(
+        !eventos.iter().any(|ev| ev.contains("CallIncoming")),
+        "bloqueio vence a liberação de estranhos: {eventos:?}"
+    );
+    assert!(
+        e.store.get_call_host("call-bloqueado").unwrap().is_none(),
+        "a chamada do bloqueado nem pode ser criada"
+    );
+}
+
+#[test]
+fn call_offer_solto_de_estranho_continua_recusado() {
+    let (e, _d) = mk_engine("call-offer-estranho");
+    e.set_calls_from_strangers_allowed(true).unwrap();
+    let estranho = peer_hex(0xaf);
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &estranho,
+        "pk",
+        "estranho",
+        SecureFrame::CallOffer {
+            call_id: "call-sem-sessao".into(),
+            sdp: "v=0".into(),
+        },
+    ));
+    assert!(
+        r.is_err(),
+        "liberar o convite não libera sinalização de chamada inexistente"
+    );
+}
+
+#[test]
+fn convite_de_grupo_de_estranho_nao_toca() {
+    let (e, _d) = mk_engine("call-grupo-estranho");
+    let estranho = peer_hex(0xad);
+    let mut rx = e.subscribe();
+    let r = perfil_block_on(frames::handle_frame(
+        &e,
+        &estranho,
+        "pk",
+        "estranho",
+        SecureFrame::CallAddParticipant {
+            call_id: "call-grupo-falso".into(),
+            fp: e.identity.fingerprint.clone(),
+            kind: "voice".into(),
+        },
+    ));
+    assert!(r.is_err(), "convite de grupo forjado precisa ser recusado");
+    let mut eventos = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        eventos.push(format!("{ev:?}"));
+    }
+    assert!(
+        !eventos.iter().any(|ev| ev.contains("CallIncoming")),
+        "sem grupo/servidor em comum não existe toque: {eventos:?}"
+    );
+}
+
+#[test]
+fn call_privacidade_persiste_no_kv() {
+    let (e, _d) = mk_engine("call-privacidade-kv");
+    assert!(!e.calls_from_strangers_allowed(), "padrão é bloquear");
+    e.set_calls_from_strangers_allowed(true).unwrap();
+    assert!(e.calls_from_strangers_allowed());
+    e.set_calls_from_strangers_allowed(false).unwrap();
+    assert!(!e.calls_from_strangers_allowed());
+}
+
+#[test]
 fn remover_amizade_derruba_a_chamada_em_andamento() {
     let (e, _d) = mk_engine("amizade-cai-chamada");
     let alvo = peer_hex(0x99);

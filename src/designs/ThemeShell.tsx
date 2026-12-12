@@ -104,6 +104,7 @@ import {
 import { setDesiredPresence } from '../services/appState'
 import { VoiceDeviceSettings } from '../components/prefs/VoiceDeviceSettings'
 import { MessageRetentionSettings } from '../components/prefs/MessageRetentionSettings'
+import { CallPrivacySettings } from '../components/prefs/CallPrivacySettings'
 import { usePrivacySettings } from '../services/usePrivacySettings'
 import { Avatar, PeerDot } from '../shared/avatarView'
 import { bannerBackground } from '../shared/profileStyle'
@@ -928,29 +929,36 @@ export default function ThemeShell({ designId }: {designId:string}){
       const fp = ev.from_fp
       if (fp && identity?.fingerprint && fp === identity.fingerprint) return
       if (incomingCall?.call_id === ev.call_id) return
-      // Não-amigo não toca a campainha: rejeita ANTES de notificar. O motor já
-      // recusa o frame; isto cobre um cliente antigo/alterado que ainda toque.
+      // Não-amigo só toca com a opção explícita; o motor também barra o frame.
       const emGrupoComum = conversations.some((c) => {
         if (c.kind !== 'group') return false
         const mem = groupRosters[c.id]
         return !!mem && mem.some(([mfp]) => mfp === fp)
       })
+      const ring = () => {
+        const known = peers.find((p) => p.fp === fp)?.nickname
+          || friendsAccepted.find((f) => f.fp === fp)?.nickname
+          || peerNickCacheRef.current[fp]
+          || (ev as unknown as { nickname?: string }).nickname
+        if (known && known !== fp) {
+          peerNickCacheRef.current[fp] = known
+          setIncomingCall({ ...ev, nickname: known })
+        } else {
+          setIncomingCall(ev)
+        }
+        if (socialPresence[identity?.fingerprint ?? ''] !== 'dnd') sfxRingStart()
+        notifyIncomingCall({ callId: ev.call_id, title: known || fp.slice(0, 8) })
+      }
       if (services.kind !== 'native' && !friendsAccepted.some((f) => f.fp === fp) && !emGrupoComum) {
-        callManager.rejectIncoming(ev.call_id, fp, 'não é amigo')
+        void services.callsFromStrangersAllowed()
+          .then((allowed) => {
+            if (allowed) ring()
+            else callManager.rejectIncoming(ev.call_id, fp, 'não é amigo')
+          })
+          .catch(() => callManager.rejectIncoming(ev.call_id, fp, 'não é amigo'))
         return
       }
-      const known = peers.find((p) => p.fp === fp)?.nickname
-        || friendsAccepted.find((f) => f.fp === fp)?.nickname
-        || peerNickCacheRef.current[fp]
-        || (ev as unknown as { nickname?: string }).nickname
-      if (known && known !== fp) {
-        peerNickCacheRef.current[fp] = known
-        setIncomingCall({ ...ev, nickname: known })
-      } else {
-        setIncomingCall(ev)
-      }
-      if (socialPresence[identity?.fingerprint ?? ''] !== 'dnd') sfxRingStart()
-      notifyIncomingCall({ callId: ev.call_id, title: known || fp.slice(0, 8) })
+      ring()
     }
     if (ev.type === 'call_ended') {
       const mine = activeCall?.callId === ev.call_id || incomingCall?.call_id === ev.call_id
@@ -4271,6 +4279,11 @@ export default function ThemeShell({ designId }: {designId:string}){
             </div>
             {turnMsg && <div style={{ fontSize: 12, color: turnMsg.startsWith('formato') ? '#ff9c9c' : '#8cf5b8', marginBottom: 24 }}>{turnMsg}</div>}
             {!turnMsg && <div style={{ marginBottom: 24 }} />}
+
+            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: muted, marginBottom: 8 }}>CHAMADAS — QUEM PODE LIGAR</div>
+            <div style={{ marginBottom: 20 }}>
+              <CallPrivacySettings T={t} inputBg={inputBg} borderColor={borderColor} text={text} muted={muted} />
+            </div>
 
             <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: muted, marginBottom: 8 }}>APARÊNCIA</div>
             <div style={{ marginBottom: 8 }}>

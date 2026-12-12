@@ -81,23 +81,28 @@ pub(super) async fn handle_frame(
             .map(|cid| engine.voice_signal_allowed(cid, peer_fp))
             .unwrap_or(false);
         // 1:1 exige amizade aceita; grupo e canal valem pelo vínculo verificado.
-        let permitido = is_friend
-            || shares_chamada
-            || canal_voz
-            || grupo_conhecido
-            || (grupo_convite && shares_group);
+        // O convite 1:1 passa por aqui para o f_calls aplicar a opção de aceitar
+        // estranhos (e bloquear quem está na lista) sem derrubar o link.
+        let convite_1a1 = matches!(&frame, SecureFrame::CallInvite { group: false, .. });
+        let permitido = convite_1a1
+            || (!engine.is_blocked(peer_fp)
+                && (is_friend
+                    || shares_chamada
+                    || canal_voz
+                    || grupo_conhecido
+                    || (grupo_convite && shares_group)));
         if !permitido {
             if let SecureFrame::CallInvite { call_id, .. } = &frame {
                 let _ = engine.queue_or_send_call_frame(
                     peer_fp,
                     SecureFrame::CallReject {
                         call_id: call_id.clone(),
-                        reason: "não é amigo".into(),
+                        reason: "convite de chamada sem vínculo com um grupo em comum".into(),
                     },
                 );
             }
             return Err(DistorrentError::Protocol(
-                "sinalização de chamada de quem não é amigo".into(),
+                "sinalização de chamada sem vínculo autorizado".into(),
             ));
         }
     }

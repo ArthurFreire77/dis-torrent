@@ -610,6 +610,13 @@ export const browserServices: DisTorrentServices = {
     return Promise.resolve()
   },
 
+  callsFromStrangersAllowed: () => Promise.resolve(getNamespaced<boolean>('calls:strangers_allowed') === true),
+
+  callsFromStrangersSet: (allowed) => {
+    setNamespaced('calls:strangers_allowed', !!allowed)
+    return Promise.resolve()
+  },
+
   vaultChange: () =>
     Promise.reject(new Error('cofre disponível no app nativo')),
 

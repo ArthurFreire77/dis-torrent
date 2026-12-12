@@ -661,6 +661,9 @@ export interface DisTorrentServices {
   /** Solicitações de amizade aceitas pelo usuário (não bloqueia; só ignora pedidos). */
   friendRequestsEnabled(): Promise<boolean>
   friendRequestsSet(enabled: boolean): Promise<void>
+  /** Chamada 1:1 de quem não é amigo aceito (padrão: não toca). */
+  callsFromStrangersAllowed(): Promise<boolean>
+  callsFromStrangersSet(allowed: boolean): Promise<void>
   vaultChange(oldPass: string, newPass: string): Promise<void>
   communitiesList(): Promise<CommunityView[]>
   communityMembers(communityId: string): Promise<MemberPairing[]>

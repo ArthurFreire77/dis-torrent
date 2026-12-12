@@ -51,6 +51,18 @@ pub(crate) fn friend_requests_set(enabled: bool, state: State<AppState>) -> Resu
 }
 
 #[tauri::command]
+pub(crate) fn calls_from_strangers_allowed(state: State<AppState>) -> Result<bool, String> {
+    Ok(engine(&state)?.calls_from_strangers_allowed())
+}
+
+#[tauri::command]
+pub(crate) fn calls_from_strangers_set(allowed: bool, state: State<AppState>) -> Result<(), String> {
+    engine(&state)?
+        .set_calls_from_strangers_allowed(allowed)
+        .map_err(err)
+}
+
+#[tauri::command]
 pub(crate) fn messages_list(
     conv_id: String,
     state: State<AppState>,

@@ -55,6 +55,8 @@ async fn invite_repetido_reemite_incoming_ate_o_aceite() {
     let (e, _d) = mk("ring-event-retry");
     let me = e.identity.fingerprint.clone();
     let peer = "peer-a";
+    // A política de chamadas só toca para amizade aceita (padrão).
+    e.store.set_friend(peer, "A", "accepted").unwrap();
     let invite = SecureFrame::CallInvite {
         call_id: "call-lost-event".into(),
         kind: "voice".into(),

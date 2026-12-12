@@ -119,6 +119,10 @@ export const tauriServices: DisTorrentServices = {
 
   friendRequestsSet: (enabled) => invoke<void>('friend_requests_set', { enabled }),
 
+  callsFromStrangersAllowed: () => invoke<boolean>('calls_from_strangers_allowed'),
+
+  callsFromStrangersSet: (allowed) => invoke<void>('calls_from_strangers_set', { allowed }),
+
   vaultChange: (oldPass, newPass) => invoke<void>('vault_change', { old: oldPass, new: newPass }),
 
   communitiesList: () => invoke<import('./models').CommunityView[]>('communities_list'),

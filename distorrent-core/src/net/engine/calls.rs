@@ -99,6 +99,29 @@ impl NetworkEngine {
         )
     }
 
+    /// Chamada 1:1 de quem não é amigo aceito. Desligado por padrão: um cliente
+    /// modificado não pode tocar a campainha de quem nunca aceitou a amizade.
+    pub fn calls_from_strangers_allowed(&self) -> bool {
+        self.store.kv_get("calls.strangers_allowed").as_deref() == Some("1")
+    }
+
+    pub fn set_calls_from_strangers_allowed(&self, allowed: bool) -> Result<()> {
+        self.store
+            .kv_set("calls.strangers_allowed", if allowed { "1" } else { "0" })
+    }
+
+    /// Autorização de ENTRADA. Grupo/canal vale pela participação social;
+    /// 1:1 exige amizade aceita ou a liberação explícita nas configurações.
+    pub fn incoming_call_allowed(&self, peer_fp: &str, group: bool) -> bool {
+        if self.is_blocked(peer_fp) {
+            return false;
+        }
+        if group {
+            return self.is_social_contact(peer_fp);
+        }
+        self.is_accepted_friend(peer_fp) || self.calls_from_strangers_allowed()
+    }
+
     pub fn call_ring_retry(&self, call_id: &str, target_fp: &str, kind: &str) -> Result<()> {
         self.call_ring_retry_ctx(call_id, target_fp, kind, false)
     }

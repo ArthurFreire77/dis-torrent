@@ -80,6 +80,7 @@ import {
 } from '../services/notifications'
 import { VoiceDeviceSettings } from '../components/prefs/VoiceDeviceSettings'
 import { MessageRetentionSettings } from '../components/prefs/MessageRetentionSettings'
+import { CallPrivacySettings } from '../components/prefs/CallPrivacySettings'
 import type { BotView, PresenceStatus, SearchHit, ProfileView } from '../services/models'
 import type { Conversation, Identity, NetworkState, CommunityView, StoredMessage, MemberPairing, ChannelMeta } from '../services/models'
 import { PRIVACY_MODES } from '../services/models'
@@ -842,24 +843,31 @@ export default function MobileShell() {
       const fp = ev.from_fp
       if (fp && identity?.fingerprint && fp === identity.fingerprint) return
       if (incomingCall?.call_id === ev.call_id) return
-      // Não-amigo não toca a campainha: recusa ANTES de notificar. O motor já
-      // recusa o frame; isto cobre cliente antigo/alterado e o toque local.
+      // Não-amigo só toca com a opção explícita; o motor também barra o frame.
       const emGrupoComum = groupMemberFps.some(([mfp]) => mfp === fp)
+      const ring = () => {
+        const known = peers.find((p) => p.fp === fp)?.nickname
+          || peerNickCacheRef.current[fp]
+          || (ev as unknown as { nickname?: string }).nickname
+        if (known && known !== fp) {
+          peerNickCacheRef.current[fp] = known
+          setIncomingCall({ ...ev, nickname: known })
+        } else {
+          setIncomingCall(ev)
+        }
+        if (myPresence !== 'dnd') sfxRingStart()
+        notifyIncomingCall({ callId: ev.call_id, title: known || fp.slice(0, 8) })
+      }
       if (services.kind !== 'native' && !friendsAccepted.some((f) => f.fp === fp) && !emGrupoComum) {
-        callManager.rejectIncoming(ev.call_id, fp, 'não é amigo')
+        void services.callsFromStrangersAllowed()
+          .then((allowed) => {
+            if (allowed) ring()
+            else callManager.rejectIncoming(ev.call_id, fp, 'não é amigo')
+          })
+          .catch(() => callManager.rejectIncoming(ev.call_id, fp, 'não é amigo'))
         return
       }
-      const known = peers.find((p) => p.fp === fp)?.nickname
-        || peerNickCacheRef.current[fp]
-        || (ev as unknown as { nickname?: string }).nickname
-      if (known && known !== fp) {
-        peerNickCacheRef.current[fp] = known
-        setIncomingCall({ ...ev, nickname: known })
-      } else {
-        setIncomingCall(ev)
-      }
-      if (myPresence !== 'dnd') sfxRingStart()
-      notifyIncomingCall({ callId: ev.call_id, title: known || fp.slice(0, 8) })
+      ring()
     }
     if (ev.type === 'call_ended') {
       const mine = activeCall?.callId === ev.call_id || incomingCall?.call_id === ev.call_id
@@ -3111,6 +3119,10 @@ export default function MobileShell() {
               </div>
               {turnMsg && <div className={turnMsg.startsWith('formato') ? 'm-err' : 'm-ok'} style={{ marginTop: 8 }}>{turnMsg}</div>}
               <div style={{ fontSize: 11, color: t.muted, marginTop: 8, lineHeight: 1.5 }}>Formato <span className="m-fp">turn:host:porta</span> • salvo em <span className="m-fp">distorrent:turn_url</span>.</div>
+            </div>
+            <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>CHAMADAS — QUEM PODE LIGAR</div>
+              <CallPrivacySettings T={t} inputBg={t.input} borderColor={t.border} text={t.text} muted={t.muted} />
             </div>
             <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
               <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>MICROFONE</div>

@@ -14,7 +14,7 @@ pub(super) async fn handle_calls(
             call_id,
             kind,
             target_fp,
-            group: _,
+            group,
         } => {
             // `target_fp` vazio em versões antigas. Quando vem preenchido,
             // precisa ser eu: um convite endereçado a outra pessoa não pode
@@ -23,6 +23,19 @@ pub(super) async fn handle_calls(
                 return Err(DistorrentError::Protocol(
                     "CallInvite endereçado a outro peer".into(),
                 ));
+            }
+            // Barreira de verdade: a configuração de privacidade vale no motor,
+            // não só no botão. Quem foi bloqueado recebe recusa e nada é criado.
+            if !engine.incoming_call_allowed(peer_fp, group) {
+                engine.queue_or_send_call_frame(
+                    peer_fp,
+                    SecureFrame::CallReject {
+                        call_id,
+                        reason: "chamadas de quem não é amigo estão desativadas nas configurações"
+                            .into(),
+                    },
+                );
+                return Ok(());
             }
             engine
                 .store
@@ -236,6 +249,13 @@ pub(super) async fn handle_calls(
                 if kind.is_empty() {
                     return Err(DistorrentError::Protocol(
                         "CallAddParticipant numa chamada em que não estou".into(),
+                    ));
+                }
+                // Convite de grupo/canal só toca quem compartilha grupo ou
+                // servidor: sem isso um estranho forjava `kind` e virava toque.
+                if !engine.is_social_contact(peer_fp) {
+                    return Err(DistorrentError::Protocol(
+                        "convite de grupo de quem não compartilha grupo/servidor".into(),
                     ));
                 }
                 engine
