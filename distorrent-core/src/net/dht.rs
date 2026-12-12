@@ -63,7 +63,9 @@ pub fn bit_dht_enabled() -> bool {
 
 pub async fn spawn_bit_dht(engine: Arc<NetworkEngine>) {
     if !bit_dht_enabled() {
-        debug!("DHT BitTorrent: desligada via DISTORRENT_NO_DHT");
+        debug!(
+            "DHT BitTorrent: desligada (ative com DISTORRENT_DHT=1; DISTORRENT_NO_DHT=1 prevalece)"
+        );
         return;
     }
     let mut next_announce = 0i64;

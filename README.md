@@ -193,6 +193,7 @@ Todas opcionais. Veja [`.env.example`](.env.example) com comentários.
 | `DISTORRENT_TOR_ADDR` | `127.0.0.1:9050` | SOCKS5 do Tor para o modo "Tor" |
 | `DISTORRENT_PORT` | aleatória | Porta TCP de escuta |
 | `DISTORRENT_DISCOVERY_BROADCASTS` | — | Broadcasts extras de discovery (VPN/ZeroTier) |
+| `DISTORRENT_DHT` | `1` no app | Liga o DHT BitTorrent. O app define `1`; biblioteca/host puro só liga se a variável estiver definida |
 | `DISTORRENT_NO_RELAY` / `DISTORRENT_NO_TUNNEL` / `DISTORRENT_NO_ANNOUNCE` / `DISTORRENT_NO_DHT` | `0` | Kill-switches de feature |
 | `DISTORRENT_NO_NATIVE_VOICE` | `0` | Força o WebRTC do navegador no lugar da voz nativa |
 | `VITE_DISTORRENT_MAX_FILE_MB` | `512000` | Teto de tamanho por arquivo no swarm, em MB (500 GiB). Não remova o teto sem motivo: é a validação anti-DoS (ver abaixo) |
