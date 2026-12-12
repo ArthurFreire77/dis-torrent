@@ -10,6 +10,8 @@ pub mod updater_download;
 #[path = "updater_version.rs"]
 pub mod updater_version;
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use updater_apply::preservar_anterior;
 use updater_apply::verify_before_apply;
 use updater_download::pick_manifest_asset;
 
