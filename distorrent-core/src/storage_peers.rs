@@ -146,30 +146,48 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// Mantém no máximo `MAX_REMOTE_FILES_PER_PEER` linhas por dono remoto,
-    /// derrubando as mais antigas. Arquivos do próprio usuário nunca entram.
+    /// Mantém no máximo `MAX_REMOTE_FILES_PER_PEER` linhas e
+    /// `MAX_REMOTE_BYTES_PER_PEER` bytes por dono remoto, derrubando as mais
+    /// antigas. Arquivos do próprio usuário nunca entram.
     pub fn prune_owner_files(&self, owner_fp: &str, local_fp: &str) -> Result<usize> {
         if owner_fp == local_fp {
             return Ok(0);
         }
-        let removed = self.locked().execute(
+        let mut conn = self.locked();
+        let tx = conn.transaction()?;
+        let mut removed = tx.execute(
             "DELETE FROM files WHERE owner_fp=?1 AND file_id IN (
                SELECT file_id FROM files WHERE owner_fp=?1
                ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?2
              )",
             params![owner_fp, Self::MAX_REMOTE_FILES_PER_PEER],
         )?;
+        removed += tx.execute(
+            "DELETE FROM files WHERE owner_fp=?1 AND file_id IN (
+               SELECT file_id FROM (
+                 SELECT file_id,
+                        SUM(MAX(size,0)) OVER (
+                          ORDER BY created_at DESC, rowid DESC
+                        ) AS total
+                 FROM files WHERE owner_fp=?1
+               ) WHERE total > ?2
+             )",
+            params![owner_fp, Self::MAX_REMOTE_BYTES_PER_PEER],
+        )?;
+        tx.commit()?;
         Ok(removed)
     }
 
     /// Poda periódica do catálogo remoto: expira anúncios sem renovação,
-    /// aplica teto por dono e teto global, e limpa chunk-hashes órfãos.
-    /// Nunca toca nas linhas de `local_fp`.
+    /// aplica teto por dono e teto global de linhas e bytes, e limpa
+    /// chunk-hashes órfãos. Nunca toca nas linhas de `local_fp`.
     pub fn prune_remote_files(
         &self,
         local_fp: &str,
         per_owner_cap: i64,
         global_cap: i64,
+        per_owner_bytes_cap: i64,
+        global_bytes_cap: i64,
         stale_before_ms: i64,
     ) -> Result<usize> {
         let mut conn = self.locked();
@@ -192,10 +210,34 @@ impl Store {
         )?;
         removed += tx.execute(
             "DELETE FROM files WHERE owner_fp<>?1 AND file_id IN (
+               SELECT file_id FROM (
+                 SELECT file_id,
+                        SUM(MAX(size,0)) OVER (
+                          PARTITION BY owner_fp ORDER BY created_at DESC, rowid DESC
+                        ) AS total
+                 FROM files WHERE owner_fp<>?1
+               ) WHERE total > ?2
+             )",
+            params![local_fp, per_owner_bytes_cap.max(1)],
+        )?;
+        removed += tx.execute(
+            "DELETE FROM files WHERE owner_fp<>?1 AND file_id IN (
                SELECT file_id FROM files WHERE owner_fp<>?1
                ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?2
              )",
             params![local_fp, global_cap.max(1)],
+        )?;
+        removed += tx.execute(
+            "DELETE FROM files WHERE owner_fp<>?1 AND file_id IN (
+               SELECT file_id FROM (
+                 SELECT file_id,
+                        SUM(MAX(size,0)) OVER (
+                          ORDER BY created_at DESC, rowid DESC
+                        ) AS total
+                 FROM files WHERE owner_fp<>?1
+               ) WHERE total > ?2
+             )",
+            params![local_fp, global_bytes_cap.max(1)],
         )?;
         // O Rust não lê mais esses hashes; restam apenas resíduos de versões
         // antigas para file_ids que já saíram do catálogo.

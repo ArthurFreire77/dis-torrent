@@ -104,6 +104,8 @@ impl NetworkEngine {
             me,
             Store::MAX_REMOTE_FILES_PER_PEER,
             Store::MAX_REMOTE_FILES_GLOBAL,
+            Store::MAX_REMOTE_BYTES_PER_PEER,
+            Store::MAX_REMOTE_BYTES_GLOBAL,
             cutoff,
         ) {
             Ok(n) if n > 0 => debug!(removed = n, "storage guard podou anúncios remotos"),

@@ -103,6 +103,10 @@ Agora:
 
 ## O que ainda NÃO existe
 
+- **Replicação e IMR**: o catálogo só guarda anúncios; o app não baixa nem
+  replica arquivos de terceiros por conta própria. “Última cópia” hoje significa
+  que o app nunca apaga o arquivo local nem o spool de download em andamento;
+  não há garantia de disponibilidade após o dono ficar offline.
 - **BitTorrent real**: não há DHT de arquivos nem troca de blocos entre
   terceiros. Quem não tem o arquivo pede ao dono/seeder, não a um "peer
   intermediário". O swarm é um conjunto de seeders diretos, não uma rede de
@@ -112,6 +116,9 @@ Agora:
 
 ## Limites e validações
 
+- Catálogo remoto: no máximo **2.000 anúncios e 8 GiB declarados por dono**,
+  **20.000 anúncios e 64 GiB no total**; anúncio sem renovação expira em **30
+  dias**. A poda nunca toca nas linhas do próprio usuário.
 - Tamanho máximo por anúncio: **500 GiB** (`MAX_ANNOUNCED_FILE_BYTES` no core e
   `VITE_DISTORRENT_MAX_FILE_MB`, padrão 512000, no frontend). Blocos máximos:
   2.200.000.

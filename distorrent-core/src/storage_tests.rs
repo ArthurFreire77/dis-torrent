@@ -495,7 +495,9 @@ fn storage_guard_poda_remotos_e_preserva_proprio() {
     store.kv_set("file:chunk_hashes:a1", "[]").unwrap();
     store.kv_set("file:chunk_hashes:orfao", "[]").unwrap();
 
-    let removed = store.prune_remote_files(me, 2, 3, 100).unwrap();
+    let removed = store
+        .prune_remote_files(me, 2, 3, i64::MAX, i64::MAX, 100)
+        .unwrap();
     assert!(removed >= 4, "stale, excedente por dono e global saem");
     assert!(
         store.get_file("own").unwrap().is_some(),
@@ -511,6 +513,84 @@ fn storage_guard_poda_remotos_e_preserva_proprio() {
     );
     assert!(store.kv_get("file:chunk_hashes:a1").is_none());
     assert!(store.kv_get("file:chunk_hashes:orfao").is_none());
+}
+
+#[test]
+fn quota_por_bytes_poda_anuncio_mais_antigo_do_dono() {
+    let store = Store::open_in_memory().unwrap();
+    let me = "me";
+    for (id, owner, size_mb, ts) in [
+        ("a1", "alice", 6, 1),
+        ("a2", "alice", 4, 2),
+        ("a3", "alice", 1, 3),
+        ("b1", "bob", 4, 4),
+        ("b2", "bob", 4, 5),
+    ] {
+        store
+            .announce_file(id, id, size_mb << 20, 1, "h", owner, me)
+            .unwrap();
+        store
+            .locked()
+            .execute(
+                "UPDATE files SET created_at=?2 WHERE file_id=?1",
+                params![id, ts],
+            )
+            .unwrap();
+    }
+
+    let removed = store
+        .prune_remote_files(me, 100, 100, 5 << 20, i64::MAX, 0)
+        .unwrap();
+    assert_eq!(
+        removed, 2,
+        "cada dono perde o anúncio mais antigo acima de 5 MB"
+    );
+    assert!(store.get_file("a1").unwrap().is_none());
+    assert!(store.get_file("a2").unwrap().is_some());
+    assert!(store.get_file("a3").unwrap().is_some());
+    assert!(store.get_file("b1").unwrap().is_none());
+    assert!(store.get_file("b2").unwrap().is_some());
+}
+
+#[test]
+fn quota_global_de_bytes_mantem_os_anuncios_mais_novos() {
+    let store = Store::open_in_memory().unwrap();
+    let me = "me";
+    store
+        .announce_file("own", "own.bin", 100 << 20, 1, "h", me, me)
+        .unwrap();
+    for (id, owner, ts) in [
+        ("a1", "alice", 1),
+        ("a2", "alice", 3),
+        ("a3", "alice", 5),
+        ("b1", "bob", 2),
+        ("b2", "bob", 4),
+    ] {
+        store
+            .announce_file(id, id, 4 << 20, 1, "h", owner, me)
+            .unwrap();
+        store
+            .locked()
+            .execute(
+                "UPDATE files SET created_at=?2 WHERE file_id=?1",
+                params![id, ts],
+            )
+            .unwrap();
+    }
+
+    let removed = store
+        .prune_remote_files(me, 100, 100, i64::MAX, 10 << 20, 0)
+        .unwrap();
+    assert_eq!(removed, 3, "o teto global conta a soma dos tamanhos");
+    assert!(store.get_file("a3").unwrap().is_some());
+    assert!(store.get_file("b2").unwrap().is_some());
+    assert!(store.get_file("a2").unwrap().is_none());
+    assert!(store.get_file("a1").unwrap().is_none());
+    assert!(store.get_file("b1").unwrap().is_none());
+    assert!(
+        store.get_file("own").unwrap().is_some(),
+        "quota global nunca apaga arquivo próprio"
+    );
 }
 
 #[test]

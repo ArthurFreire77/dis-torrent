@@ -696,7 +696,13 @@ impl Store {
     /// do anúncio sem renovação (peers online reenviam a cada ~30 s).
     pub const MAX_REMOTE_FILES_PER_PEER: i64 = 2_000;
     pub const MAX_REMOTE_FILES_GLOBAL: i64 = 20_000;
-    pub const REMOTE_FILE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+    /// Catálogo é metadado, mas o tamanho declarado também entra na conta:
+    /// um único peer não reserva o catálogo inteiro com arquivos gigantes.
+    pub const MAX_REMOTE_BYTES_PER_PEER: i64 = 8 * 1024 * 1024 * 1024;
+    pub const MAX_REMOTE_BYTES_GLOBAL: i64 = 64 * 1024 * 1024 * 1024;
+    /// Anúncio sem renovação some em 30 dias; o spool de download incompleto
+    /// continua com 7 dias, porque ali há bytes reais ocupando disco.
+    pub const REMOTE_FILE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 }
 
 #[cfg(test)]
