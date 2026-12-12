@@ -470,6 +470,15 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou após formatar os arquivos novos |
 | 2026-12-12 | `npm run typecheck` | passou |
 | 2026-12-12 | `npm run lint` | passou após remover `target-mig-tauri/` |
+| 2026-12-12 | `cargo fmt --check` (`distorrent-core`) | passou |
+| 2026-12-12 | `cargo test --lib` (`distorrent-core`) | 512 passaram, 0 falharam |
+| 2026-12-12 | `cargo test --lib recovery` | 15 passaram, 0 falharam |
+| 2026-12-12 | `npm run typecheck` | passou |
+| 2026-12-12 | `npm run lint` | passou |
+| 2026-12-12 | `npm run test:unit` | 1086 passaram, 0 falharam |
+| 2026-12-12 | `npm run build` | passou |
+| 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou |
+| 2026-12-12 | `cargo clippy --lib` (`distorrent-core`) | sem avisos nos arquivos de recuperação |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
@@ -489,25 +498,25 @@ etapa.
 | 4 | Fan-out entre dispositivos da conta | Completa no código (teste de 3 dispositivos) | 1 upstream/conteúdo, failover, fila offline/cursor | wiring de rede/UI e teste real |
 | 5 | Transferência de propriedade | Completa no código; sem teste em 2 peers | `e9ed97a`, `8ce65a7` + 7 testes Rust e 11 TS | teste real de oferta/aceite/offline |
 | 6 | StormVault | Completa no código | hash na listagem/abertura, digest incremental, testes | restauração real e compatibilidade de versões |
-| 7.1 | Contribuição 1–10 GB | Parcial | core + 6 comandos Tauri + testes | onboarding/UI e alteração posterior |
-| 7.2 | Storage Guard | Parcial | quotas global/por dono aplicadas, reserva, taxa, testes | quota por servidor é declarativa (sem `community_id`) |
+| 7.1 | Contribuição 1–10 GB | Completa no código | core + 6 comandos Tauri + UI em Configurações + testes | persistência real entre reinícios |
+| 7.2 | Storage Guard | Parcial | quotas global/por dono aplicadas, reserva, taxa, UI de pressão | quota por servidor é declarativa (sem `community_id`) |
 | 7.3 | Regras de download | Completa | prévia só com clique; testes | validar nos dois shells em runtime |
 | 7.4 | Preservação da qualidade | Completa | hash blake3, sem transcodificação | vetor de arquivo grande real |
-| 7.5 | Criptografia de réplicas | Ausente | — | não existe plano de dados de réplicas |
+| 7.5 | Criptografia de réplicas | Parcial | XChaCha20-Poly1305, chave embrulhada por destinatário, 6 testes | download/retenção ainda não gravam réplica cifrada |
 | 7.6 | Retenção | Parcial | 30 dias no catálogo, teto e renovação | políticas por servidor/categoria |
-| 7.7 | IMR | Parcial | pontuação, evicção segura, última cópia, 18 testes | réplicas não alimentadas pela rede |
+| 7.7 | IMR | Completa no código | pontuação, evicção segura, última cópia, 18 testes; Guardian grava réplica no download real | validação entre peers reais |
 | 7.8 | Recuperação de mensagens antigas | Completa | plano por réplica verificada + cursor, registro de metadado e fontes online, 15 testes | histórico de texto continua local (recuperação cobre blocos de arquivo) |
-| 8 | Replica Intelligence | Parcial | `replica.rs` + testes | sem registro automático no fluxo de rede |
+| 8 | Replica Intelligence | Completa no código | `replica.rs` + registro no spool/save_file_stream + plano de recuperação | distribuição automática entre dispositivos não medida |
 | 9.1 | Arquitetura P2P | Parcial | TCP/UDP, DHT, STUN, punch, relays existentes | relay MQTT frágil/sem TLS |
 | 9.2 | Pontos únicos de falha | Bloqueada | múltiplos brokers/entradas não configuráveis | decisão do dono sobre TLS/auth/broker |
 | 9.3 | Adaptive Delivery | Parcial | `adaptive_route.rs` + 7 testes, integração no pedido de caminho | métricas limitadas (RTT observado) |
 | 9.4 | Self-Healing | Completa no código | orçamento 30/10 min, backoff/jitter, 5 testes | partição longa real |
-| 9.5 | Local Community Mode | Parcial | fila offline + reconciliador + 6 testes | transporte LAN não ligado ao motor |
-| 10 | Network Map | Em implementação | componente + modelo puro + testes | validar nos shells |
-| 11 | Data Integrity Guardian | Parcial | `integrity.rs` + testes | não integrado ao download real |
+| 9.5 | Local Community Mode | Completa no código | fila offline + reconciliador + frames LAN no motor + testes | teste em dois dispositivos reais |
+| 10 | Network Map | Completa no código | componente + modelo puro + 10 testes, sem IP/fingerprint | validar nos shells |
+| 11 | Data Integrity Guardian | Completa no código | `integrity.rs` + Guardian no download real + testes | corrupção real entre peers |
 | 12 | Adaptive Resource Manager | Parcial | `resource_manager.rs`, política e limites, 8 testes | sensores reais e UI |
-| 13 | Community Memory | Parcial | core + UI + 12 testes Rust + 7 TS | KV local; sem sincronização distribuída |
-| 14 | Universal Activity Stream | Parcial | auditoria autorizada, cursor, UI, 8 TS | sem filtros/pesquisa globais |
+| 13 | Community Memory | Completa no código | core + UI + 12 testes Rust + 7 TS + sync distribuída | teste multi-dispositivo real |
+| 14 | Universal Activity Stream | Completa no código | auditoria autorizada, cursor, filtros/pesquisa, UI + 8 TS | — |
 | 15 | Presence Engine | Parcial | TTL, `since`, multi-dispositivo, 7 testes | UI/runtime multi-dispositivo e visibilidade |
 | 16 | Apps P2P | Parcial | manifesto/assinatura/permissões/limites + 16 testes | sem sandbox de SO, runtime, distribuição, persistência e UI |
 | 17.1 | Chamadas adaptativas | Parcial | teto 16, topologia/aviso, 9 TS | teste real com peers e perda medida |
@@ -515,33 +524,32 @@ etapa.
 | 18 | Updates Windows | Completa no código | manifesto 2-de-3, rollback, testes | auto-update real instalado |
 | 18 | Updates Linux/Android | Parcial | código de update/rollback, gate de manifesto, docs | build e instalação reais não executados |
 | 19 | Segurança contra abusos | Parcial | quotas, reputação, limites, integridade | TLS do relay e auditoria contínua |
-| 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico | storage, dispositivos e grants sem UI |
-| 21 | Testes e validação | Parcial | 477 core + 107 Tauri + TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
+| 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos | grants de apps e distribuição sem UI |
+| 21 | Testes e validação | Parcial | 512 core + 107 Tauri + 1086 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
 | 22 | Implantação e distribuição | Parcial | workflows em `.local-ci/`, scripts de release | release 1.2.0 não gerada |
 | — | Release 1.2.0 + auto-update | Pendente | decisão do dono: `1.2.0-alpha` / `v1.2.0` | só depois de fechar as lacunas acima |
 
 ## Próximas tarefas
 
-1. Finalizar e validar o Network Map nos dois shells (IDs temporários, sem IP/
-   fingerprint) e rodar os gates TypeScript.
-2. Expor na UI a contribuição de armazenamento, o Storage Guard e o registro de
-   dispositivos; hoje existem comandos Tauri sem tela.
-3. Alimentar o fluxo real de download com o Guardian e com o registro de
-   réplicas; sem isso o IMR e a Replica Intelligence ficam conservadores.
-4. Levar o reconciliaador do Local Community Mode ao transporte de frames na LAN
-   e testar dois dispositivos reais.
+1. Fechar Apps P2P: persistência de instalação, UI de grants e verificação de
+   distribuição, mantendo o contrato de capacidades e a recusa de executar
+   código de app no processo principal.
+2. Integrar `collabObjects` ao estado de chamadas ao vivo (objeto, autoria,
+   permissões e reconciliação) e validar com dois peers.
+3. Expor presença multi-dispositivo e visibilidade na UI dos dois shells, com
+   distinção entre presença confirmada e estimada.
+4. Ligar `replica_crypto` ao plano de dados de réplicas (gravar/abrir envelope
+   no fluxo de réplica), sem quebrar a verificação por hash.
 5. Decidir com o dono o caminho do relay: TLS/autenticação no MQTT ou broker
    comunitário configurável; até lá, não declarar a rede “sem pontos únicos”.
-6. Integrar `collabObjects` e o aviso de topologia a chamadas reais e validar
-   áudio, tela e efeitos com dois peers.
-7. Implementar o plano de dados de réplicas criptografadas (Parte 7.5) ou
-   registrar formalmente que ele está fora do escopo desta entrega.
-8. Testar migração, transferência de propriedade e fan-out entre dispositivos
-   reais; validar builds Linux/Android e o auto-update instalado.
-9. Só depois de fechar as lacunas acima: bump para `1.2.0-alpha`, notas
+6. Validar nos dois shells Network Map, painel de armazenamento e Activity;
+   testar migração, transferência de propriedade, fan-out e Local Community
+   entre dispositivos reais; validar áudio/vídeo/tela e corrupção real.
+7. Rodar builds Linux/Android e a instalação do auto-update publicado.
+8. Só depois de fechar as lacunas acima: bump para `1.2.0-alpha`, notas
    verificáveis, build local, manifesto assinado 2-de-3, `verify-release.mjs`
    = `PASS` e publicação autorizada.
-10. Manter este arquivo atualizado; não declarar teste não executado.
+9. Manter este arquivo atualizado; não declarar teste não executado.
 
 ## Bloqueios
 
