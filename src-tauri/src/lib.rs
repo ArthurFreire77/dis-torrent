@@ -1049,6 +1049,8 @@ struct BackupView {
     file: String,
     created_ms: i64,
     bytes: u64,
+    /// Defeito estrutural detectado na listagem; `None` = container íntegro.
+    problem: Option<String>,
 }
 
 fn backups_dir(state: &State<AppState>) -> PathBuf {
@@ -1110,10 +1112,11 @@ fn list_backup_files(state: &State<AppState>) -> Result<Vec<BackupView>, String>
     Ok(
         distorrent_core::stormvault::list_backup_files(&backups_dir(state))
             .into_iter()
-            .map(|(file, created_ms, bytes)| BackupView {
-                file,
-                created_ms,
-                bytes,
+            .map(|info| BackupView {
+                file: info.name,
+                created_ms: info.created_ms,
+                bytes: info.bytes,
+                problem: info.problem,
             })
             .collect(),
     )

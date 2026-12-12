@@ -747,6 +747,7 @@ pub(crate) async fn stormvault_backup_now(
         file,
         created_ms: now,
         bytes: sealed.len() as u64,
+        problem: None,
     })
 }
 

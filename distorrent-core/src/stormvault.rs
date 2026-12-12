@@ -659,7 +659,88 @@ pub fn backup_file_name(unix_ms: i64) -> String {
     format!("stormvault-{unix_ms}.stormvault")
 }
 
-pub fn list_backup_files(dir: &std::path::Path) -> Vec<(String, i64, u64)> {
+/// Teto do cabeçalho JSON; evita alocar um tamanho absurdo vindo do arquivo.
+const MAX_HEADER_LEN: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupFileInfo {
+    pub name: String,
+    pub created_ms: i64,
+    pub bytes: u64,
+    /// Motivo curto quando o container não passa na checagem estrutural.
+    pub problem: Option<String>,
+}
+
+/// Confere o container sem a chave: magic, versão, cabeçalho e tamanho exato.
+/// O hash autenticado do conteúdo só pode ser verificado na restauração.
+pub fn inspect_backup_file(path: &std::path::Path) -> Result<StormVaultHeader> {
+    use std::io::Read;
+    let bytes = std::fs::metadata(path)?.len();
+    let mut f = std::fs::File::open(path)?;
+    let mut head = [0u8; 10];
+    f.read_exact(&mut head)
+        .map_err(|_| DistorrentError::Protocol("cofre truncado (cabeçalho incompleto)".into()))?;
+    if head[..4] != MAGIC {
+        return Err(DistorrentError::Protocol(
+            "não é um cofre .stormvault".into(),
+        ));
+    }
+    let version = u16::from_be_bytes([head[4], head[5]]);
+    if version > FORMAT_VERSION {
+        return Err(DistorrentError::Protocol(format!(
+            "cofre versão {version} — atualize o app (formato mais novo)"
+        )));
+    }
+    let hdr_len = u32::from_be_bytes([head[6], head[7], head[8], head[9]]) as usize;
+    if hdr_len == 0 || hdr_len > MAX_HEADER_LEN {
+        return Err(DistorrentError::Protocol(
+            "cabeçalho inválido (tamanho)".into(),
+        ));
+    }
+    let mut header_json = vec![0u8; hdr_len];
+    f.read_exact(&mut header_json)
+        .map_err(|_| DistorrentError::Protocol("cofre truncado (cabeçalho incompleto)".into()))?;
+    let header: StormVaultHeader = serde_json::from_slice(&header_json)
+        .map_err(|e| DistorrentError::Protocol(format!("header inválido: {e}")))?;
+    validate_header_for_listing(&header)?;
+    let expected = 10u64
+        .checked_add(hdr_len as u64)
+        .and_then(|n| n.checked_add(header.payload_len))
+        .ok_or_else(|| DistorrentError::Protocol("cabeçalho inválido (tamanho)".into()))?;
+    if expected != bytes {
+        return Err(DistorrentError::Protocol(
+            "cofre truncado ou colado (tamanho não confere com o header)".into(),
+        ));
+    }
+    Ok(header)
+}
+
+fn validate_header_for_listing(header: &StormVaultHeader) -> Result<()> {
+    if header.app != "distorrent" {
+        return Err(DistorrentError::Protocol(
+            "cabeçalho de outro aplicativo".into(),
+        ));
+    }
+    if header.cipher != "chacha20poly1305" {
+        return Err(DistorrentError::Protocol("cifra desconhecida".into()));
+    }
+    if !matches!(header.kdf.as_str(), "argon2id" | "key") {
+        return Err(DistorrentError::Protocol("KDF desconhecida".into()));
+    }
+    if header.payload_len < (SALT_LEN + NONCE_LEN + 16) as u64 {
+        return Err(DistorrentError::Protocol("carga menor que o mínimo".into()));
+    }
+    let hash_ok = header.payload_hash.len() == 64
+        && header.payload_hash.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hash_ok {
+        return Err(DistorrentError::Protocol(
+            "hash do conteúdo ausente ou inválido".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn list_backup_files(dir: &std::path::Path) -> Vec<BackupFileInfo> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(dir) else {
         return out;
@@ -677,9 +758,17 @@ pub fn list_backup_files(dir: &std::path::Path) -> Vec<(String, i64, u64)> {
             continue;
         };
         let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        out.push((name, ts, bytes));
+        let problem = inspect_backup_file(&entry.path())
+            .err()
+            .map(|e| e.to_string());
+        out.push(BackupFileInfo {
+            name,
+            created_ms: ts,
+            bytes,
+            problem,
+        });
     }
-    out.sort_by_key(|a| std::cmp::Reverse(a.1));
+    out.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
     out
 }
 
@@ -692,11 +781,11 @@ pub fn prune_backup_files(
     let cutoff = now_ms - days * 86_400_000;
     let files = list_backup_files(dir);
     let mut removed = 0;
-    for (i, (name, ts, _)) in files.iter().enumerate() {
+    for (i, info) in files.iter().enumerate() {
         if i < 2 {
             continue;
         }
-        if *ts < cutoff && std::fs::remove_file(dir.join(name)).is_ok() {
+        if info.created_ms < cutoff && std::fs::remove_file(dir.join(&info.name)).is_ok() {
             removed += 1;
         }
     }
@@ -788,6 +877,46 @@ mod tests {
         junk[..4].copy_from_slice(&MAGIC);
         assert!(read_header(&junk).is_err());
         assert!(open_with_password(b"nao e um cofre", "senha12345").is_err());
+    }
+
+    #[test]
+    fn listagem_sinaliza_container_truncado_sem_esconder_arquivo() {
+        let store = seeded_store();
+        let key = backup_key_for(&"ab".repeat(32));
+        let sealed = seal_with_key(&sample_data(&store), &key).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ok = backup_file_name(1_800_000_000_000);
+        let truncated = backup_file_name(1_800_000_000_001);
+        std::fs::write(dir.path().join(&ok), &sealed).unwrap();
+        std::fs::write(dir.path().join(&truncated), &sealed[..sealed.len() - 10]).unwrap();
+
+        let files = list_backup_files(dir.path());
+        assert_eq!(files.len(), 2, "arquivo inválido continua visível");
+        let ok_info = files.iter().find(|f| f.name == ok).unwrap();
+        assert_eq!(ok_info.problem, None);
+        let bad_info = files.iter().find(|f| f.name == truncated).unwrap();
+        assert!(bad_info
+            .problem
+            .as_deref()
+            .unwrap_or("")
+            .contains("truncado"));
+        assert!(open_with_key(&sealed[..sealed.len() - 10], &key).is_err());
+
+        // Sem a chave a listagem valida o container, não o ciphertext. Um byte
+        // trocado no payload passa na lista e é recusado na restauração.
+        let mut tampered = sealed.clone();
+        let mid = tampered.len() / 2;
+        tampered[mid] ^= 0xFF;
+        let name = backup_file_name(1_800_000_000_002);
+        std::fs::write(dir.path().join(&name), &tampered).unwrap();
+        let files = list_backup_files(dir.path());
+        assert!(files
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .problem
+            .is_none());
+        assert!(open_with_key(&tampered, &key).is_err());
     }
 
     #[test]

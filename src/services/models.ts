@@ -1107,6 +1107,8 @@ export interface VaultBackupInfo {
   file: string
   created_ms: number
   bytes: number
+  /** Defeito estrutural detectado na listagem; ausente/null = container íntegro. */
+  problem?: string | null
 }
 
 export interface CacheStats {

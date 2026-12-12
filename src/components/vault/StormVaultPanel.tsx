@@ -314,10 +314,13 @@ export function StormVaultPanel() {
       {backups.length === 0
         ? <div style={{ fontSize: 11, color: t.muted }}>nenhum snapshot ainda — o app cria backups enquanto está desbloqueado</div>
         : backups.map((b) => (
-          <div key={b.file} style={{ display: 'flex', alignItems: 'center', gap: 8, background: t.input, border: `1px solid ${t.border}`, borderRadius: 8, padding: '8px 10px', marginBottom: 6 }}>
-            <div style={{ flex: 1, fontSize: 11, color: t.text, fontFamily: 'JetBrains Mono' }}>{b.file}</div>
+          <div key={b.file} style={{ display: 'flex', alignItems: 'center', gap: 8, background: t.input, border: `1px solid ${b.problem ? t.red : t.border}`, borderRadius: 8, padding: '8px 10px', marginBottom: 6 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 11, color: b.problem ? t.red : t.text, fontFamily: 'JetBrains Mono', overflowWrap: 'anywhere' }}>{b.file}</div>
+              {b.problem && <div style={{ fontSize: 10, color: t.red, lineHeight: 1.4, marginTop: 2 }}>inválido: {b.problem}</div>}
+            </div>
             <div style={{ fontSize: 11, color: t.muted }}>{(b.bytes / 1024).toFixed(0)} KB</div>
-            <button onClick={() => void doRestore(b.file)} disabled={busy !== null} style={{ ...btn(t.input, t.text), border: `1px solid ${t.border}`, padding: '4px 10px', fontSize: 11 }}>Restaurar</button>
+            <button onClick={() => void doRestore(b.file)} disabled={busy !== null || !!b.problem} title={b.problem ? `não restaurável: ${b.problem}` : undefined} style={{ ...btn(t.input, t.text), border: `1px solid ${t.border}`, padding: '4px 10px', fontSize: 11, opacity: b.problem ? 0.5 : 1 }}>Restaurar</button>
           </div>
         ))}
 
