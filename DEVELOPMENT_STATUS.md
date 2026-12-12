@@ -10,7 +10,7 @@
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
 - Decisão do dono: tentar `1.2.0-pre-alpha` com atualização automática; se o
   pipeline não fechar, permanecer na linha `1.1.83`.
-- `origin/main` está em `43d5fb9`; o `main` local está 10 commits à frente,
+- `origin/main` está em `43d5fb9`; o `main` local está 14 commits à frente,
   ainda sem push.
 - Commits locais relevantes:
   - `5e14b33` — privacidade de chamadas 1:1 no motor;
@@ -32,7 +32,9 @@
   - `4d4a686` — migração de identidade pela LAN (protocolo e UI);
   - `2d944b0` — chaves direcionais na migração e entrada pré-login;
   - `b30a74d` — merge de `feat/identity-migration` na `main`;
-  - `73a536d` — correção da corrida no teste de validade do código.
+  - `73a536d` — correção da corrida no teste de validade do código;
+  - `e9ed97a` — transferência de propriedade com prova dos dois lados;
+  - `8ce65a7` — merge de `feat/ownership-transfer` na `main`.
 
 ## Arquitetura identificada
 
@@ -164,6 +166,29 @@
   revogação remota e o teste real de pareamento entre dois aparelhos ainda não foi
   executado.
 
+### Transferência de propriedade (`e9ed97a`, mesclada em `8ce65a7`)
+
+- Oferta assinada pelo dono atual (`CommunityOwnerOffer`) vale 5 minutos e exige
+  link ativo com um membro; o destinatário aceita assinando o mesmo payload
+  canônico `distorrent/community-owner-transfer/v1`, com domínio, tamanho por
+  campo, `community_id`, `from_fp`, `to_fp`, `nonce`, `at_ms` e `exp_ms`.
+- A prova (`CommunityOwnerTransfer`) só entra com as duas assinaturas conferidas
+  contra a pubkey vinculada ao fingerprint. Ela viaja no `CommunityOwnerChanged`
+  e opcionalmente no `CommunityState`, então membros offline reconhecem a troca
+  ao sincronizar. Oferta/aceite são persistidos em KV; só o estado de dono muda
+  na mesma transação SQLite (`community_owner_set`), com `WHERE owner_fp=antigo`.
+- Autorização: só o dono oferece; só membro aceita; o anúncio da troca só é
+  aceito quando remetente é `to_fp`, o dono guardado é `from_fp` e as duas
+  assinaturas fecham. Replay idempotente não reverte um dono mais novo; prova
+  forjada, remetente errado, expiração e segunda oferta são recusados.
+- UI: ação “Transferir propriedade” com confirmação explícita no member manager,
+  aviso de aceite no desktop/mobile; o navegador recusa honestamente, porque não
+  tem autoridade criptográfica.
+- Limites: a oferta de entrada vive em memória (reinício perde o aviso); a prova
+  histórica não recheca expiração de propósito, para valer offline; clientes
+  antigos não entendem os frames novos, então a interop mixed-version fica
+  limitada; não houve teste com dois peers reais.
+
 ### Reanúncio em lotes e orçamentos por identidade (`40e7160`)
 
 - `reannounce_files` e `flush_files_to` deixaram de despejar a biblioteca
@@ -205,9 +230,10 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
    continuam ausentes.
 2. **Identidade e experiência.** A migração entre dispositivos está mesclada na
    `main`, mas ainda não foi validada com dois aparelhos; a transferência de
-   propriedade de servidor continua ausente. O texto de UI que prometia
-   transferência foi corrigido. Presença e mapa de rede exigem validação de
-   privacidade e de estado real antes de evoluir.
+   propriedade de servidor está implementada no core desde `e9ed97a`, com prova
+   assinada pelos dois lados, e também aguarda teste real. O texto de UI que
+   prometia transferência foi corrigido. Presença e mapa de rede exigem validação
+   de privacidade e de estado real antes de evoluir.
 3. **Release/auto-update.** O cliente compara o núcleo `N.N.N`, exige manifesto
    assinado 2-de-3 e trust root embutida. Publicar `1.2.0` exige tag `v1.2.0`,
    manifesto `1.2.0-pre-alpha`, quatro assets e `verify-release.mjs` com `PASS`.
@@ -224,17 +250,18 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
 |---|---|---|
 | 2026-12-11 | `npm run typecheck` | passou |
 | 2026-12-11 | `npm run lint` | passou |
-| 2026-12-11 | `npm run test:unit` | 1001 passaram, 0 falharam |
+| 2026-12-11 | `npm run test:unit` | 1012 passaram, 0 falharam |
 | 2026-12-11 | `npm run build` | passou |
 | 2026-12-11 | `cargo fmt --all -- --check` | passou |
-| 2026-12-11 | `cargo test --lib` | 428 passaram, 0 falharam |
+| 2026-12-11 | `cargo test --lib` | 435 passaram, 0 falharam |
 | 2026-12-11 | `cargo clippy --lib --tests` | sem erros; avisos preexistentes |
 | 2026-12-11 | `cargo check --lib` (`src-tauri`) | passou |
 | 2026-12-11 | `cargo clippy --lib` (`src-tauri`) | sem erros; 18 avisos preexistentes |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
-áudio do soundboard, pareamento da migração em dois aparelhos, build Linux/Android
-nem instalação de auto-update nesta etapa.
+áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
+migração em dois aparelhos, build Linux/Android nem instalação de auto-update nesta
+etapa.
 
 ## Matriz de funcionalidades
 
@@ -248,12 +275,12 @@ nem instalação de auto-update nesta etapa.
 | PEX com vínculo social | Completa no código | `3313def` + teste | validar em rede |
 | Storage Guard de anúncios | Parcial | `017eda4`, `84a9b80`, `e57e502`, `40e7160`, `abe591c` + testes | quota por servidor, IMR e contribuição |
 | NAT/STUN/punch TCP | Corrigido no código | `9832120` + testes | validar em NAT real com dois peers |
-| Soundboard nas chamadas | Corrigido no código | `915bfdb` + 1001 testes | validar áudio com dois peers reais |
+| Soundboard nas chamadas | Corrigido no código | `915bfdb` + 1012 testes | validar áudio com dois peers reais |
 | Sair do grupo | Completo no código | `ba68d05` | validar dono e membro em dois clientes |
 | Replicação/última cópia | Ausente | auditoria de armazenamento | projetar antes de implementar |
 | StormVault | Parcial | backup local e testes existentes | validar restauração completa |
 | Migração entre dispositivos | Completa no código, não validada em dois aparelhos | `4d4a686`, `2d944b0`, `73a536d` + testes do protocolo | testar pareamento real; avaliar revogação |
-| Transferência de propriedade | Ausente | auditoria de identidade | fluxo com duas autorizações |
+| Transferência de propriedade | Completa no código, sem teste em dois peers | `e9ed97a`, `8ce65a7` + 7 testes Rust e 11 TS | testar oferta, aceite e sincronização offline |
 | Network Map/Activity/Memory | Não validada | diagnóstico local sem IP; anúncio hasheado em `bbca1cb` | derivar o inbox do relay |
 | Presença distribuída | Parcial | store/presença existentes | sincronização multi-dispositivo |
 | Release 1.2.0 + auto-update | Pendente | pipeline existente | executar só com autorização |
@@ -267,7 +294,8 @@ nem instalação de auto-update nesta etapa.
 3. Fazer push dos commits quando o dono autorizar.
 4. Derivar o inbox do relay (`distorrent_r_<fp>`), com migração compatível; o
    anúncio público já usa tópico hasheado.
-5. Projetar transferência de servidor com autorização do dono atual e do novo.
+5. Testar a transferência de propriedade entre dois clientes reais: oferta,
+   aceite, expiração, membro offline sincronizando e recusa de prova forjada.
 6. Evoluir o Storage Guard: quota por servidor, contribuição de 1–10 GB, IMR com
    proteção da última cópia e registro honesto de indisponibilidade.
 7. Só então preparar `1.2.0-pre-alpha`: notas verificáveis, bump, builds Windows/
@@ -279,4 +307,5 @@ nem instalação de auto-update nesta etapa.
 - Teste manual de áudio (soundboard), dois peers, câmera/microfone/tela e
   auto-update dependem de instalação e dispositivos disponíveis.
 - O pareamento da migração em dois aparelhos ainda não foi executado.
+- A transferência de propriedade ainda não foi exercitada com dois clientes reais.
 - A publicação da release não foi autorizada nesta etapa.
