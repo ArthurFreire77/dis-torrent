@@ -91,13 +91,16 @@ test('abrir link no Windows não passa pelo shell (o & da query quebrava)', () =
   const updater = readFileSync('src-tauri/src/updater.rs', 'utf8')
   const bloco = updater.slice(updater.indexOf('pub fn open_external'))
   const trecho = bloco.slice(0, 2500)
-  assert.match(trecho, /ShellExecuteW/, 'abre direto no SO')
+  assert.match(trecho, /shell_open_windows\(alvo\)\?/, 'abre direto no SO pelo helper')
   assert.doesNotMatch(
     trecho,
     /Command::new\("cmd"\)/,
     'cmd /C start trata & como separador e o link com query não abria',
   )
-  assert.match(trecho, /<= 32/, 'falha do ShellExecute é reportada, não engolida')
+  const release = updater.slice(updater.indexOf('pub fn open_release_page'), updater.indexOf('pub fn open_external'))
+  assert.doesNotMatch(release, /Command::new\("cmd"\)/, 'página de release também não passa pelo shell')
+  assert.match(updater, /ShellExecuteW/, 'helper usa a API do SO')
+  assert.match(updater, /<= 32/, 'falha do ShellExecute é reportada, não engolida')
 })
 
 test('falha ao abrir link avisa na tela, não só no console', () => {

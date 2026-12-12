@@ -213,6 +213,68 @@ fn url_allowed(raw: &str) -> bool {
     true
 }
 
+/// Página de release do repositório oficial. Sem query/fragmento e só com
+/// caracteres de caminho: nada que o shell do Windows possa interpretar.
+fn release_page_allowed(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("github.com")
+        || parsed.username() != ""
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let path = parsed.path();
+    let Some(rest) = path.strip_prefix("/ArthurFreire77/dis-torrent/releases") else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix('/') else {
+        // `/releases` sem barra final é a página do repositório.
+        return rest.is_empty();
+    };
+    !rest.is_empty()
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_' | b'~'))
+}
+
+#[cfg(target_os = "windows")]
+fn shell_open_windows(alvo: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+    let op = wide("open");
+    let file = wide(alvo);
+    // SAFETY: as duas strings são NUL-terminadas e vivem até o fim da chamada;
+    // os parâmetros restantes são nulos/documentados como opcionais.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // A API devolve um inteiro <= 32 em caso de erro (não é GetLastError).
+    if (rc as isize) <= 32 {
+        return Err(format!("abrir endereço: código {}", rc as isize));
+    }
+    Ok(())
+}
+
 fn open_store(app: &tauri::AppHandle) -> Result<Arc<Store>, String> {
     use tauri::Manager;
     let dir = app
@@ -368,16 +430,12 @@ pub fn update_trust_apply(
 
 #[tauri::command]
 pub fn open_release_page(url: String) -> Result<(), String> {
-    let ok = url.starts_with("https://github.com/ArthurFreire77/dis-torrent/");
-    if !ok {
+    if !release_page_allowed(&url) {
         return Err("URL fora do repositório oficial recusada".into());
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .spawn()
-            .map_err(|e| format!("abrir navegador: {e}"))?;
+        shell_open_windows(&url)?;
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
@@ -417,34 +475,7 @@ pub fn open_external(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::ffi::OsStrExt as _;
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-        fn wide(s: &str) -> Vec<u16> {
-            std::ffi::OsStr::new(s)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect()
-        }
-        let op = wide("open");
-        let file = wide(alvo);
-        // SAFETY: as duas strings são NUL-terminadas e vivem até o fim da chamada;
-        // os parâmetros restantes são nulos/documentados como opcionais.
-        let rc = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                op.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        // A API devolve um inteiro <= 32 em caso de erro (não é GetLastError).
-        if (rc as isize) <= 32 {
-            return Err(format!("abrir endereço: código {}", rc as isize));
-        }
+        shell_open_windows(alvo)?;
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
@@ -695,6 +726,40 @@ mod tests {
             "sem o caminho de release não há tag"
         );
         assert!(!url_na_tag("", "v1.1.68"), "vazio nunca casa");
+    }
+
+    #[test]
+    fn pagina_de_release_recusa_esquema_host_query_e_metacaracteres() {
+        let ok = "https://github.com/ArthurFreire77/dis-torrent/releases/tag/v1.1.82";
+        assert!(release_page_allowed(ok));
+        assert!(release_page_allowed(
+            "https://github.com/ArthurFreire77/dis-torrent/releases"
+        ));
+
+        assert!(!release_page_allowed(
+            "http://github.com/ArthurFreire77/dis-torrent/releases/tag/v1.1.82"
+        ));
+        assert!(!release_page_allowed(
+            "https://evil.example/ArthurFreire77/dis-torrent/releases/tag/v1.1.82"
+        ));
+        // `&` e `|` são metacaracteres do cmd.exe: nunca chegam ao shell.
+        assert!(!release_page_allowed(
+            "https://github.com/ArthurFreire77/dis-torrent/releases/tag/v1.1.82&calc"
+        ));
+        assert!(!release_page_allowed(
+            "https://github.com/ArthurFreire77/dis-torrent/releases/tag/v1.1.82?x=1"
+        ));
+        assert!(!release_page_allowed(
+            "https://github.com/ArthurFreire77/dis-torrent/releases/tag/v1.1.82%20x"
+        ));
+        // Repositório de terceiro, mesmo parecido, não abre.
+        assert!(!release_page_allowed(
+            "https://github.com/ArthurFreire77/dis-torrent-evil/releases/tag/v1.1.82"
+        ));
+        assert!(!release_page_allowed(
+            "https://github.com/outro/dis-torrent/releases/tag/v1.1.82"
+        ));
+        assert!(!release_page_allowed(""));
     }
 
     #[test]
