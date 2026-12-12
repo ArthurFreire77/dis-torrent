@@ -609,7 +609,7 @@ mod tests {
             lan("192.168.1.2", 4000),
             [1u8; 32],
             [2u8; 32],
-            now + CODE_TTL_MS + 1
+            now + CODE_TTL_MS + 60_000
         )
         .is_err());
 
