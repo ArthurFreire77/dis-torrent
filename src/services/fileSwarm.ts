@@ -4,8 +4,8 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core'
 import {
   CHUNK, MAX_CHUNKS, FILE_MARKER, FILE_PREFIX,
   validateAnnounce, chunkCountFor, expectedChunkSize, formatFileSize,
-  mimeFor, isImageName, isVideoName, isMediaName, mediaAutoFetchCap,
-  shouldCacheMedia, shouldAutoFetchMedia, chunkHashesForAnnounce,
+  mimeFor, isImageName, isVideoName, isMediaName, mediaPreviewCap,
+  shouldCacheMedia, shouldFetchPreview, chunkHashesForAnnounce,
   spoolKey, chunkKey, swarmProgress, safeFileName, type FileMsgMeta,
 } from './fileRules'
 import { ChunkSet } from './chunkSet'
@@ -18,7 +18,7 @@ import { sleep } from '../shared/async.ts'
 export {
   CHUNK, MAX_CHUNKS, FILE_MARKER, FILE_PREFIX,
   validateAnnounce, chunkCountFor, expectedChunkSize, formatFileSize,
-  mimeFor, isImageName, isVideoName, isMediaName, mediaAutoFetchCap,
+  mimeFor, isImageName, isVideoName, isMediaName, mediaPreviewCap,
   spoolKey, chunkKey, swarmProgress, safeFileName,
 }
 export type { FileMsgMeta }
@@ -619,8 +619,8 @@ export class FileSwarm {
     if (sf.have.size === sf.chunks && sf.chunks > 0) { onProgress?.(100); return }
     await this.ensureHydrated(sf)
     if (sf.have.size === sf.chunks && sf.chunks > 0) { onProgress?.(100); return }
-    if (!shouldAutoFetchMedia(sf.name, sf.size)) {
-      throw new Error(`mídia de ${Math.round(sf.size / (1024 * 1024))}MB acima do automático — toque em Baixar`)
+    if (!shouldFetchPreview(sf.name, sf.size)) {
+      throw new Error(`mídia de ${Math.round(sf.size / (1024 * 1024))}MB acima do limite de prévia — use Baixar`)
     }
     await this.fetchOnly(sf.file_id, onProgress, timeoutMs)
   }

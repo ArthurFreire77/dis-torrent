@@ -6,34 +6,46 @@ const swarm = readFileSync('src/services/fileSwarm.ts', 'utf8')
 const rules = readFileSync('src/services/fileRules.ts', 'utf8')
 const theme = readFileSync('src/designs/ThemeShell.tsx', 'utf8')
 const mobile = readFileSync('src/mobile/MobileShell.tsx', 'utf8')
+const stickerCard = readFileSync('src/components/social/StickerCard.tsx', 'utf8')
 const cache = readFileSync('distorrent-core/src/cache.rs', 'utf8')
 const lib = readFileSync('src-tauri/src/lib.rs', 'utf8')
 
-test('mídia dentro do limite baixa AUTOMÁTICA e vai para o cache', () => {
+test('mídia vai para o cache, mas só depois de ação explícita do usuário', () => {
   assert.match(rules, /MEDIA_CACHE_IMAGE_MAX = 7 \* 1024 \* 1024/, 'imagem até 7 MB')
   assert.match(rules, /MEDIA_CACHE_VIDEO_MAX = 250 \* 1024 \* 1024/, 'vídeo até 250 MB')
   assert.match(rules, /shouldCacheMedia/, 'existe a regra de limite')
-  // A prévia dispara sozinha quando a mídia é anunciada.
-  assert.match(theme, /prepareMedia\(sf\)/, 'desktop baixa prévia sozinho')
-  assert.match(mobile, /prepareMedia\(sf\)/, 'celular baixa prévia sozinho')
-  // E o bloco recebido vai para o cache.
+  // DI 7.3: nada de prévia automática ao anunciar ou montar a lista.
+  assert.doesNotMatch(theme, /shouldAutoFetchMedia/, 'desktop não usa mais regra automática')
+  assert.doesNotMatch(mobile, /shouldAutoFetchMedia/, 'celular não usa mais regra automática')
+  assert.match(theme, /const requestPreview = useCallback/, 'desktop exige clique')
+  assert.match(mobile, /const requestPreview = useCallback/, 'celular exige clique')
+  // E o bloco recebido durante a ação explícita vai para o cache.
   assert.match(swarm, /services\.cachePut\(spoolKey\(file_id, index\)/, 'grava no cache')
 })
 
-test('vídeo acima de 40 MB não baixa uma prévia que o spool não consegue montar', () => {
-  assert.match(rules, /shouldAutoFetchMedia/, 'a regra separa cache de montagem da prévia')
-  assert.match(swarm, /if \(!shouldAutoFetchMedia\(sf\.name, sf\.size\)\)/, 'prepareMedia recusa antes da transferência')
+test('vídeo acima de 40 MB não monta prévia nem baixa sozinho', () => {
+  assert.match(rules, /shouldFetchPreview/, 'a regra separa cache de montagem da prévia')
+  assert.match(swarm, /if \(!shouldFetchPreview\(sf\.name, sf\.size\)\)/, 'prepareMedia recusa antes da transferência')
   assert.doesNotMatch(swarm, /mediaAutoFetchCap\(sf\.name\) && !sf\.onDisk/, 'não marca spool fingindo que haverá blob')
-  assert.match(theme, /if \(!shouldAutoFetchMedia\(sf\.name, sf\.size\)\) continue/)
-  assert.match(mobile, /if \(!shouldAutoFetchMedia\(sf\.name, sf\.size\)\) continue/)
+  assert.doesNotMatch(theme, /if \(!shouldFetchPreview\(sf\.name, sf\.size\)\) continue/, 'desktop não busca em loop')
+  assert.doesNotMatch(mobile, /if \(!shouldFetchPreview\(sf\.name, sf\.size\)\) continue/, 'celular não busca em loop')
 })
 
 test('acima do limite NÃO baixa sozinho: só com clique', () => {
   assert.match(
     swarm,
-    /if \(!shouldAutoFetchMedia\(sf\.name, sf\.size\)\) \{\s*throw new Error\(`mídia de \$\{Math\.round\(sf\.size \/ \(1024 \* 1024\)\)\}MB acima do automático — toque em Baixar`\)/,
+    /if \(!shouldFetchPreview\(sf\.name, sf\.size\)\) \{\s*throw new Error\(`mídia de \$\{Math\.round\(sf\.size \/ \(1024 \* 1024\)\)\}MB acima do limite de prévia — use Baixar`\)/,
     'acima do limite pede ação do usuário',
   )
+  assert.match(theme, /onPreview=\{sf \? \(\) => requestPreview\(sf\) : undefined\}/, 'desktop liga o botão de prévia')
+  assert.match(mobile, /onPreview=/, 'celular liga o botão de prévia')
+  assert.doesNotMatch(mobile, /file_announce[\s\S]{0,500}prepareMedia/, 'anúncio não dispara download')
+})
+
+test('figurinha também espera clique antes de baixar bytes', () => {
+  assert.match(stickerCard, /const \[requested, setRequested\] = useState\(false\)/, 'estado explícito')
+  assert.match(stickerCard, /if \(imageUrl \|\| !requested\) return/, 'só busca depois do clique')
+  assert.match(stickerCard, /Ver figurinha/, 'botão visível')
 })
 
 test('cache cresce GRADUALMENTE com o uso, com teto máximo', () => {

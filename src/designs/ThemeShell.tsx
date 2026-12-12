@@ -88,7 +88,7 @@ import { callManager, setCallIdentity, supportsScreenShare, diagnoseCallsSupport
 import CallSettingsPanel from '../components/calls/CallSettingsPanel'
 import { SoundboardPanel } from '../components/calls/SoundboardPanel'
 import { fileSwarm, encodeFileBody, parseFileBody, type SwarmFile } from '../services/fileSwarm'
-import { isMediaName, mimeFor, shouldAutoFetchMedia } from '../services/fileRules'
+import { isMediaName, mimeFor } from '../services/fileRules'
 import { encodeStickerBody, isStickerBody, parseStickerBody, stickerFileMetas } from '../services/stickerBody'
 import { stickerMaxBytesForName, isStickerMediaName } from '../services/stickerRules'
 import { saveStickerFromBlob, stickerEmbeddedAudio, stickerFiles, type StickerView } from '../services/stickers'
@@ -456,7 +456,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const previewsRef = useRef<Record<string, string>>({})
   const previewUrlsRef = useRef<string[]>([])
-  const previewFetchingRef = useRef<Map<string, number>>(new Map())
+  const [previewBusy, setPreviewBusy] = useState<Record<string, boolean>>({})
   const swarmNotifyRef = useRef<() => void>(() => {})
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -814,24 +814,27 @@ export default function ThemeShell({ designId }: {designId:string}){
     previewsRef.current[fileId] = url
     setPreviews({ ...previewsRef.current })
   }, [])
+  // Só monta prévia de bytes já presentes; baixar exige clique em "Ver prévia".
   useEffect(() => {
     for (const sf of fileSwarm.files.values()) {
       if (!isMediaName(sf.name)) continue
       if (previewsRef.current[sf.file_id]) continue
       const blob = fileSwarm.blobFor(sf.file_id)
-      if (blob) { mountPreview(sf.file_id, blob, sf.name); continue }
-      if (!shouldAutoFetchMedia(sf.name, sf.size)) continue
-      const tries = previewFetchingRef.current.get(sf.file_id) ?? 0
-      if (tries >= 3) continue
-      previewFetchingRef.current.set(sf.file_id, tries + 1)
-      void fileSwarm.prepareMedia(sf)
-        .then(() => {
-          const b = fileSwarm.blobFor(sf.file_id)
-          if (b) { mountPreview(sf.file_id, b, sf.name); previewFetchingRef.current.delete(sf.file_id) }
-        })
-        .catch(() => {  })
+      if (blob) mountPreview(sf.file_id, blob, sf.name)
     }
   }, [fileList, mountPreview])
+  const requestPreview = useCallback((sf: SwarmFile) => {
+    if (previewsRef.current[sf.file_id] || previewBusy[sf.file_id]) return
+    setPreviewBusy((b) => ({ ...b, [sf.file_id]: true }))
+    setError(null)
+    void fileSwarm.prepareMedia(sf)
+      .then(() => {
+        const b = fileSwarm.blobFor(sf.file_id)
+        if (b) mountPreview(sf.file_id, b, sf.name)
+      })
+      .catch((e) => setNotice(String((e as Error)?.message ?? e)))
+      .finally(() => setPreviewBusy((b) => { const n = { ...b }; delete n[sf.file_id]; return n }))
+  }, [mountPreview, previewBusy])
   useEffect(() => () => {
     for (const u of previewUrlsRef.current) { try { URL.revokeObjectURL(u) } catch {  } }
     previewUrlsRef.current = []
@@ -3181,9 +3184,11 @@ export default function ThemeShell({ designId }: {designId:string}){
                       mstatus={m.status}
                       announced={announced}
                       previewUrl={previews[fmeta.file_id]}
+                      previewBusy={!!previewBusy[fmeta.file_id]}
                       progress={progress}
                       pal={{ text, heading: t.heading, muted, accent: t.accent, input: inputBg, border: borderColor, main: t.main, green: t.green, red: t.red, yellow: t.yellow }}
                       onDownload={() => void baixar()}
+                      onPreview={sf ? () => requestPreview(sf) : undefined}
                       onRetry={() => { void resendMessage(m) }}
                       extra={(
                         <>

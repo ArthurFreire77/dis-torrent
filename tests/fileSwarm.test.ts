@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   validateAnnounce, MAX_FILE_SIZE, MAX_CHUNKS, formatFileSize,
   isImageName, isVideoName, isMediaName,
-  mediaAutoFetchCap, mediaCacheLimit, shouldCacheMedia, shouldAutoFetchMedia, chunkHashesForAnnounce, spoolKey,
+  mediaPreviewCap, mediaCacheLimit, shouldCacheMedia, shouldFetchPreview, chunkHashesForAnnounce, spoolKey,
 } from '../src/services/fileRules.ts'
 import { parseFileBody, encodeFileMeta } from '../src/services/fileBody.ts'
 import { FILE_MARKER } from '../src/services/fileRules.ts'
@@ -75,19 +75,19 @@ test('detecção de mídia por nome', () => {
   assert.equal(isImageName('arquivo.exe'), false)
 })
 
-test('teto de auto-prévia: imagem 7 MB menor que vídeo 250 MB', () => {
-  assert.ok(mediaAutoFetchCap('a.jpg') < mediaAutoFetchCap('a.mp4'))
-  assert.equal(mediaAutoFetchCap('a.jpg'), 7 * 1024 * 1024)
-  assert.equal(mediaAutoFetchCap('a.mp4'), 40 * 1024 * 1024)
+test('teto de prévia explícita: imagem 7 MB menor que vídeo 40 MB', () => {
+  assert.ok(mediaPreviewCap('a.jpg') < mediaPreviewCap('a.mp4'))
+  assert.equal(mediaPreviewCap('a.jpg'), 7 * 1024 * 1024)
+  assert.equal(mediaPreviewCap('a.mp4'), 40 * 1024 * 1024)
 })
 
-test('prévia automática não baixa vídeo acima de 40 MB sem suporte a spool', () => {
-  assert.equal(shouldAutoFetchMedia('clipe.mp4', 40 * 1024 * 1024), true)
-  assert.equal(shouldAutoFetchMedia('clipe.mp4', 40 * 1024 * 1024 + 1), false)
-  assert.equal(shouldAutoFetchMedia('clipe.mp4', 100 * 1024 * 1024), false)
-  assert.equal(shouldAutoFetchMedia('foto.jpg', 7 * 1024 * 1024), true)
-  assert.equal(shouldAutoFetchMedia('foto.jpg', 7 * 1024 * 1024 + 1), false)
-  assert.equal(shouldAutoFetchMedia('doc.pdf', 1024), false)
+test('prévia explícita recusa vídeo acima de 40 MB e não mídia comum', () => {
+  assert.equal(shouldFetchPreview('clipe.mp4', 40 * 1024 * 1024), true)
+  assert.equal(shouldFetchPreview('clipe.mp4', 40 * 1024 * 1024 + 1), false)
+  assert.equal(shouldFetchPreview('clipe.mp4', 100 * 1024 * 1024), false)
+  assert.equal(shouldFetchPreview('foto.jpg', 7 * 1024 * 1024), true)
+  assert.equal(shouldFetchPreview('foto.jpg', 7 * 1024 * 1024 + 1), false)
+  assert.equal(shouldFetchPreview('doc.pdf', 1024), false)
 })
 
 test('cache de prévia: imagem até 7 MB e vídeo até 250 MB, só isso guarda', () => {

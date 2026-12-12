@@ -93,15 +93,19 @@ export function shouldCacheMedia(name: string, size: number): boolean {
   return cap > 0 && Number.isFinite(size) && size > 0 && size <= cap
 }
 
-/** Bloco em memória só para montar a prévia; acima disso a mídia vai para o spool. */
-export function mediaAutoFetchCap(name: string): number {
-  if (isVideoName(name)) return 40 * 1024 * 1024
-  if (isImageName(name)) return MEDIA_CACHE_IMAGE_MAX
+/** Teto para montar uma prévia sob ação explícita; acima disso só "Baixar". */
+export const MEDIA_PREVIEW_IMAGE_MAX = MEDIA_CACHE_IMAGE_MAX
+export const MEDIA_PREVIEW_VIDEO_MAX = 40 * 1024 * 1024
+
+export function mediaPreviewCap(name: string): number {
+  if (isVideoName(name)) return MEDIA_PREVIEW_VIDEO_MAX
+  if (isImageName(name)) return MEDIA_PREVIEW_IMAGE_MAX
   return 0
 }
 
-export function shouldAutoFetchMedia(name: string, size: number): boolean {
-  return shouldCacheMedia(name, size) && size <= mediaAutoFetchCap(name)
+/** Prévia só é buscada após o clique; nada de mídia baixa sozinha (DI 7.3). */
+export function shouldFetchPreview(name: string, size: number): boolean {
+  return shouldCacheMedia(name, size) && size <= mediaPreviewCap(name)
 }
 
 /** `chunk_hashes` de 2 milhões de blocos estouraria o frame de 1 MB do protocolo. */

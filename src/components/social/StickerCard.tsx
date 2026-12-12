@@ -38,6 +38,7 @@ export function StickerCard({
   onToast?: (message: string) => void
 }) {
   const [localUrl, setLocalUrl] = useState('')
+  const [requested, setRequested] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [audioUrl, setAudioUrl] = useState('')
@@ -57,7 +58,7 @@ export function StickerCard({
   const shownUrl = imageUrl || localUrl
 
   useEffect(() => {
-    if (imageUrl) return
+    if (imageUrl || !requested) return
     let alive = true
     setLoading(true)
     setError(null)
@@ -79,7 +80,7 @@ export function StickerCard({
         urlRef.current = ''
       }
     }
-  }, [imageUrl, meta.image.file_id, meta.image.name])
+  }, [imageUrl, meta.image.file_id, meta.image.name, requested])
 
   useEffect(() => () => {
     try { audioRef.current?.pause() } catch { }
@@ -90,24 +91,24 @@ export function StickerCard({
     }
   }, [])
 
-  // Anúncio antigo pode não declarar som: o MP4 real decide se o botão aparece.
+  // Anúncio antigo pode não declarar som: o MP4 real decide, só após carregar.
   useEffect(() => {
     if (!video || meta.sound) {
       setEmbeddedAudio(false)
       return
     }
+    const source = imageUrl || localUrl
+    if (!source) return
     let alive = true
     const load = async () => {
-      const blob = imageUrl
-        ? await (await fetch(imageUrl)).blob()
-        : await loadStickerSwarmBlob(meta.image)
+      const blob = await (await fetch(source)).blob()
       if (!alive) return
       const bytes = new Uint8Array(await blob.arrayBuffer())
       if (alive && mp4Tracks(bytes)?.audio) setEmbeddedAudio(true)
     }
     void load().catch(() => {  })
     return () => { alive = false }
-  }, [video, meta.sound, imageUrl, meta.image.file_id])
+  }, [video, meta.sound, imageUrl, localUrl])
 
   useEffect(() => {
     if (!wantPlay || !audioUrl) return
@@ -229,6 +230,16 @@ export function StickerCard({
               style={{ width: 180, maxWidth: '100%', maxHeight: 180, objectFit: 'contain', borderRadius: 10, display: 'block', background: 'rgba(0,0,0,.16)' }}
             />
           )
+        ) : !requested ? (
+          <button
+            type="button"
+            onClick={() => setRequested(true)}
+            title="Buscar esta figurinha do swarm (ação explícita)"
+            style={{ ...pillStyle(pal, pal.accent), width: 180, height: 100, justifyContent: 'center', borderRadius: 10, borderStyle: 'dashed' }}
+          >
+            <Icon d={Icons.download} size={13} />
+            Ver figurinha
+          </button>
         ) : (
           <div style={{
             width: 180, height: 100, borderRadius: 10, background: pal.input,

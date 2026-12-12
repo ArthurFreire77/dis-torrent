@@ -27,7 +27,7 @@ import { StormVaultPanel } from '../components/vault/StormVaultPanel'
 import { UpdateSettingsBox } from '../components/UpdateSettingsBox'
 import { coalesceAsyncRefresh, throttleTrailing } from '../shared/perf'
 import { pastedImages } from '../shared/clipboardImage'
-import { fileSwarm, encodeFileBody, parseFileBody, type FileMsgMeta } from '../services/fileSwarm'
+import { fileSwarm, encodeFileBody, parseFileBody, type FileMsgMeta, type SwarmFile } from '../services/fileSwarm'
 import { encodeStickerBody, isStickerBody, parseStickerBody, stickerFileMetas } from '../services/stickerBody'
 import { stickerEmbeddedAudio, stickerFiles, type StickerView } from '../services/stickers'
 import ScreenSharePicker from '../components/ScreenSharePicker'
@@ -101,7 +101,7 @@ interface AutoItemMobile {
   fp?: string
 }
 
-import { isImageName, isVideoName, mimeFor, shouldAutoFetchMedia } from '../services/fileRules'
+import { isMediaName, mimeFor } from '../services/fileRules'
 
 const t = themedPalette({
   rail: '#0f1115', sidebar: '#1a1d23', main: '#14161a', composer: '#1f2126',
@@ -215,7 +215,7 @@ const FriendRow = memo(function FriendRow({ f, online, avatarB64, onOpen, onRemo
   )
 })
 
-function MobileFileCard({ m, mine, fmeta, pct, speed, status, error, announced, previewUrl, onDownload, onRetry }: {
+function MobileFileCard({ m, mine, fmeta, pct, speed, status, error, announced, previewUrl, previewBusy, onDownload, onRetry, onPreview }: {
   m: StoredMessage
   mine: boolean
   fmeta: FileMsgMeta
@@ -225,8 +225,10 @@ function MobileFileCard({ m, mine, fmeta, pct, speed, status, error, announced, 
   error?: string
   announced: boolean
   previewUrl?: string
+  previewBusy?: boolean
   onDownload: (fileId: string) => void
   onRetry: (m: StoredMessage) => void
+  onPreview?: () => void
 }) {
   return (
     <FileCard
@@ -237,9 +239,11 @@ function MobileFileCard({ m, mine, fmeta, pct, speed, status, error, announced, 
       mstatus={m.status}
       announced={announced}
       previewUrl={previewUrl}
+      previewBusy={previewBusy}
       progress={{ pct, speed, status, error }}
       pal={{ text: t.text, heading: t.heading, muted: t.muted, accent: t.accent, input: t.input, border: t.border, main: t.main, green: t.green, red: t.red, yellow: t.yellow }}
       onDownload={() => onDownload(fmeta.file_id)}
+      onPreview={onPreview}
       onRetry={() => onRetry(m)}
     />
   )
@@ -382,6 +386,7 @@ export default function MobileShell() {
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const previewsRef = useRef<Record<string, string>>({})
   const previewUrlsRef = useRef<string[]>([])
+  const [previewBusy, setPreviewBusy] = useState<Record<string, boolean>>({})
   const mountPreview = useCallback((fileId: string, blob: Blob, name: string) => {
     if (previewsRef.current[fileId]) return
     const url = URL.createObjectURL(new Blob([blob], { type: mimeFor(name) }))
@@ -389,6 +394,17 @@ export default function MobileShell() {
     previewsRef.current[fileId] = url
     setPreviews({ ...previewsRef.current })
   }, [])
+  const requestPreview = useCallback((sf: SwarmFile) => {
+    if (previewsRef.current[sf.file_id] || previewBusy[sf.file_id]) return
+    setPreviewBusy((b) => ({ ...b, [sf.file_id]: true }))
+    void fileSwarm.prepareMedia(sf)
+      .then(() => {
+        const b = fileSwarm.blobFor(sf.file_id)
+        if (b) mountPreview(sf.file_id, b, sf.name)
+      })
+      .catch((e) => setNotice(String((e as Error)?.message ?? e)))
+      .finally(() => setPreviewBusy((b) => { const n = { ...b }; delete n[sf.file_id]; return n }))
+  }, [mountPreview, previewBusy])
   const [activeCall, setActiveCall] = useState<any>(null)
   const [incomingCall, setIncomingCall] = useState<IncomingCall | null>(null)
   const peerNickCacheRef = useRef<Record<string, string>>({})
@@ -736,28 +752,13 @@ export default function MobileShell() {
     setFileList([...fileSwarm.files.values()])
     return () => { notify.cancel(); swarmNotifyRef.current = () => {}; fileSwarm.onChange = prev }
   }, [])
-  const previewFetchingRef = useRef<Map<string, number>>(new Map())
+  // Só monta prévia de bytes já presentes; baixar exige clique em "Ver prévia".
   useEffect(() => {
     for (const sf of fileSwarm.files.values()) {
-      const isImg = isImageName(sf.name)
-      const isVid = isVideoName(sf.name)
-      if (!isImg && !isVid) continue
+      if (!isMediaName(sf.name)) continue
       if (previewsRef.current[sf.file_id]) continue
       const blob = fileSwarm.blobFor(sf.file_id)
-      if (blob) {
-        mountPreview(sf.file_id, blob, sf.name)
-        continue
-      }
-      if (!shouldAutoFetchMedia(sf.name, sf.size)) continue
-      const tries = previewFetchingRef.current.get(sf.file_id) ?? 0
-      if (tries >= 3) continue
-      previewFetchingRef.current.set(sf.file_id, tries + 1)
-      void fileSwarm.prepareMedia(sf)
-        .then(() => {
-          const b = fileSwarm.blobFor(sf.file_id)
-          if (b) { mountPreview(sf.file_id, b, sf.name); previewFetchingRef.current.delete(sf.file_id) }
-        })
-        .catch(() => {  })
+      if (blob) mountPreview(sf.file_id, blob, sf.name)
     }
   }, [fileList])
   useEffect(() => () => {
@@ -887,10 +888,6 @@ export default function MobileShell() {
       const ok = fileSwarm.onAnnounce(ev.file_id, ev.name, ev.size, ev.chunks, ev.hash, ev.from_fp, (ev as any).chunk_hashes ?? undefined)
       if (!ok && fileSwarm.lastError) setError(fileSwarm.lastError)
       swarmNotifyRef.current()
-      if (ok && (isImageName(ev.name) || isVideoName(ev.name))) {
-        const sf = fileSwarm.files.get(ev.file_id)
-        if (sf) void fileSwarm.prepareMedia(sf).then(() => swarmNotifyRef.current()).catch(() => {})
-      }
     }
     if (ev.type === 'file_chunk_request') fileSwarm.onChunkRequest(ev.file_id, ev.index, ev.from_fp)
     if (ev.type === 'file_chunk_data') { fileSwarm.onChunkData(ev.file_id, ev.index, ev.data_b64, ev.from_fp); swarmNotifyRef.current() }
@@ -1721,7 +1718,10 @@ export default function MobileShell() {
             <MobileFileCard
               m={msg} mine={mine}
               fmeta={fmeta} pct={pct} speed={speed} status={dlStatus} error={dlError} announced={announced}
-              previewUrl={previews[fmeta.file_id]} onDownload={downloadFile} onRetry={resendMessage}
+              previewUrl={previews[fmeta.file_id]}
+              previewBusy={!!previewBusy[fmeta.file_id]}
+              onPreview={(() => { const sf = fileSwarm.files.get(fmeta.file_id); return sf ? () => requestPreview(sf) : undefined })()}
+              onDownload={downloadFile} onRetry={resendMessage}
             />
           )
         : undefined

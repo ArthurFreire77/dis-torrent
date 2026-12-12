@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Ic } from '../shared/icons'
 import { formatFileSize } from '../shared/bytes'
-import { isVideoName } from '../services/fileRules'
+import { isMediaName, isVideoName, shouldFetchPreview } from '../services/fileRules'
 import {
   downloadButtonLabel,
   downloadButtonState,
@@ -51,9 +51,11 @@ export function FileCard({
   mstatus,
   announced,
   previewUrl,
+  previewBusy,
   progress,
   pal,
   onDownload,
+  onPreview,
   onRetry,
   extra,
 }: {
@@ -64,9 +66,11 @@ export function FileCard({
   mstatus?: string
   announced: boolean
   previewUrl?: string
+  previewBusy?: boolean
   progress?: FileCardProgress
   pal: FileCardPalette
   onDownload: () => void
+  onPreview?: () => void
   onRetry?: () => void
   extra?: ReactNode
 }) {
@@ -270,6 +274,30 @@ export function FileCard({
           >
             <Ic name="download" size={14} />
             Baixar novamente
+          </button>
+        )}
+        {announced && !previewUrl && onPreview && isMediaName(name) && shouldFetchPreview(name, size) && (
+          <button
+            type="button"
+            onClick={onPreview}
+            disabled={previewBusy}
+            title="Buscar os bytes desta prévia do swarm (ação explícita)"
+            style={{
+              background: 'transparent',
+              color: pal.accent,
+              border: `1px solid ${pal.accent}`,
+              padding: '7px 12px',
+              borderRadius: 8,
+              cursor: previewBusy ? 'default' : 'pointer',
+              fontSize: 12,
+              fontWeight: 800,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <Ic name={previewBusy ? 'refresh' : 'expand'} size={14} />
+            {previewBusy ? 'Preparando prévia…' : 'Ver prévia'}
           </button>
         )}
         {extra}
