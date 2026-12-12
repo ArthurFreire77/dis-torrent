@@ -1612,6 +1612,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tiny_http",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "webkit2gtk",

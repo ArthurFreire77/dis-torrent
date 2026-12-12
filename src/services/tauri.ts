@@ -218,6 +218,11 @@ export const tauriServices: DisTorrentServices = {
 
   vaultExport: () => invoke<{ identity: Identity; vault_blob: string }>('vault_export'),
   vaultImport: (identityJson: string, vaultBlob: string) => invoke<Identity>('vault_import', { identityJson: identityJson, vaultBlob: vaultBlob }),
+  migrationHostStart: () => invoke<import('./models').MigrationHostStart>('migration_host_start'),
+  migrationHostStatus: (hostId) => invoke<import('./models').MigrationHostStatus>('migration_host_status', { hostId }),
+  migrationHostConfirm: (hostId) => invoke<Identity>('migration_host_confirm', { hostId }),
+  migrationHostCancel: (hostId) => invoke<void>('migration_host_cancel', { hostId }),
+  migrationSourceSend: (code, hostId) => invoke<import('./models').MigrationSendResult>('migration_source_send', { code, hostId: hostId ?? null }),
   accountsList: () => invoke<import('./models').SavedAccount[]>('accounts_list'),
   accountSaveImported: (identityJson: string, vaultBlob: string) => invoke<void>('account_save_imported', { identityJson: identityJson, vaultBlob: vaultBlob }),
   accountSwitch: (fingerprint: string) => invoke<Identity>('account_switch', { fingerprint }),

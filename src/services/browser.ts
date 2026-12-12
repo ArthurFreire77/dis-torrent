@@ -1476,6 +1476,11 @@ export const browserServices: DisTorrentServices = {
   stormvaultBackupRestore: () => Promise.reject(new Error('Backups disponíveis apenas no app nativo')),
   stormvaultBackupSetRetention: () => Promise.resolve(),
   stormvaultBackupGetRetention: () => Promise.resolve(7),
+  migrationHostStart: () => Promise.reject(new Error('migração de identidade só no app nativo')),
+  migrationHostStatus: () => Promise.reject(new Error('migração de identidade só no app nativo')),
+  migrationHostConfirm: () => Promise.reject(new Error('migração de identidade só no app nativo')),
+  migrationHostCancel: () => Promise.reject(new Error('migração de identidade só no app nativo')),
+  migrationSourceSend: () => Promise.reject(new Error('migração de identidade só no app nativo')),
   vaultWipe: (confirm) => {
     if (confirm !== 'APAGAR') return Promise.reject(new Error('digite APAGAR para confirmar'))
     try {

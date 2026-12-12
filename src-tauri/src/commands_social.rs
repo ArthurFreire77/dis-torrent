@@ -56,7 +56,10 @@ pub(crate) fn calls_from_strangers_allowed(state: State<AppState>) -> Result<boo
 }
 
 #[tauri::command]
-pub(crate) fn calls_from_strangers_set(allowed: bool, state: State<AppState>) -> Result<(), String> {
+pub(crate) fn calls_from_strangers_set(
+    allowed: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
     engine(&state)?
         .set_calls_from_strangers_allowed(allowed)
         .map_err(err)

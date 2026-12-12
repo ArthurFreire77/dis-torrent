@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { services } from '../../services'
 import type { VaultBackupInfo, VaultImportReport } from '../../services/models'
 import { DownloadTargetBox } from './DownloadTargetBox'
+import { IdentityMigration } from './IdentityMigration'
 import {
   SPEED_PRESETS,
   getDownloadSpeedLimit,
@@ -274,6 +275,9 @@ export function StormVaultPanel() {
         />
         <button onClick={() => void doImport()} disabled={busy !== null || [...impPass].length < 8 || !pickedFile} style={btn(t.accent)}>Importar</button>
       </div>
+
+      <div style={{ ...label, marginTop: 18, paddingTop: 12, borderTop: `1px solid ${t.border}` }}>MIGRAR IDENTIDADE PARA OUTRO DISPOSITIVO</div>
+      <IdentityMigration palette={t} />
 
       <div style={{ ...label, marginTop: 18, paddingTop: 12, borderTop: `1px solid ${t.border}` }}>ARQUIVOS E MÍDIA</div>
       <DownloadTargetBox />
