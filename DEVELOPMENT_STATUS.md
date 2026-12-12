@@ -21,7 +21,8 @@
   - `84a9b80` — evento de dono alheio, teto zero-size e desempate da poda;
   - `e57e502` — teto do catálogo de anúncios na WebView;
   - `0ab3d22` — log e documentação do DHT;
-  - `40e7160` — anúncios em lotes e orçamentos por identidade.
+  - `40e7160` — anúncios em lotes e orçamentos por identidade;
+  - `1ce37d1` — mapa de identidades cheio não devolve burst.
 
 ## Arquitetura identificada
 
@@ -104,6 +105,9 @@
   entre reconexões. `prune_refilled` remove só células que já voltaram ao burst.
 - Testes novos cobrem rotação de lote, fila fechada, flush limitado, corte por
   `seeded_at`, ordem estável e preservação de orçamento após reconexão.
+- O `MAP_CAP` do `NetLimiter` não zera mais o mapa ao encher: identidades
+  desconhecidas são recusadas até a manutenção remover só células que já
+  reabasteceram. Antes, um flood de identidades devolvia o burst a todos.
 
 ### Auditoria do Network Map
 
@@ -147,9 +151,9 @@ Quatro auditorias somente-leitura foram executadas antes das correções:
 | 2026-12-11 | `npm run test:unit` | 997 passaram, 0 falharam |
 | 2026-12-11 | `npm run build` | passou ao fim do bloco A6/A7 |
 | 2026-12-11 | `cargo fmt --all -- --check` | passou |
-| 2026-12-11 | `cargo test --lib` | 411 passaram, 0 falharam |
+| 2026-12-11 | `cargo test --lib` | 412 passaram, 0 falharam |
 | 2026-12-11 | `cargo clippy --lib --tests` | sem erros; avisos preexistentes |
-| 2026-12-11 | testes novos STUN/punch/storage/catálogo/lotes/conexão | 13 novos + 1 ampliado, todos passaram |
+| 2026-12-11 | testes novos STUN/punch/storage/catálogo/lotes/conexão/mapa | 14 novos + 1 ampliado, todos passaram |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 build Linux/Android nem instalação de auto-update nesta etapa.
