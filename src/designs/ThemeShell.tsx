@@ -19,6 +19,7 @@ import {
 import ConnectionDiagnostics from '../components/ConnectionDiagnostics'
 import CallDiagnostics from '../components/CallDiagnostics'
 import CallTilesGrid from '../components/calls/CallTilesGrid'
+import CollabBoard from '../components/calls/CollabBoard'
 import VoiceStage from '../components/calls/VoiceStage'
 import CallControlBar from '../components/calls/CallControlBar'
 import {
@@ -452,6 +453,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   const [turnInput, setTurnInput] = useState(() => getTurnUrl())
   const [turnMsg, setTurnMsg] = useState<string | null>(null)
   const [showCallDiag, setShowCallDiag] = useState(false)
+  const [showCollabBoard, setShowCollabBoard] = useState(false)
   const [showSoundboard, setShowSoundboard] = useState(false)
   const [fileList, setFileList] = useState<any[]>([])
   const [dlByFile, setDlByFile] = useState<Record<string, { pct: number; speed: number; status: string; error?: string }>>({})
@@ -3104,6 +3106,13 @@ export default function ThemeShell({ designId }: {designId:string}){
                     >Diagnóstico</button>
                     <button
                       type="button"
+                      onClick={() => setShowCollabBoard((v) => !v)}
+                      title="Quadro e notas compartilhados desta chamada"
+                      aria-label="Quadro colaborativo"
+                      style={{ background: showCollabBoard ? t.accent : inputBg, border: `1px solid ${borderColor}`, color: showCollabBoard ? '#fff' : text, padding: '6px 10px', borderRadius: 6, cursor: 'pointer', fontSize: 11.5, fontWeight: 700 }}
+                    >Quadro</button>
+                    <button
+                      type="button"
                       onClick={() => setShowAddToCall(true)}
                       style={{ background: inputBg, border: `1px solid ${borderColor}`, color: text, padding: '6px 10px', borderRadius: 6, cursor: 'pointer', fontSize: 11.5, fontWeight: 700 }}
                     >+ Amigo</button>
@@ -3119,6 +3128,14 @@ export default function ThemeShell({ designId }: {designId:string}){
                     </div>
                   )}
                   {showCallDiag && <CallDiagnostics compact />}
+                  {showCollabBoard && (
+                    <CollabBoard
+                      open={showCollabBoard}
+                      onClose={() => setShowCollabBoard(false)}
+                      compact
+                      palette={{ panel: t.panel, input: inputBg, border: borderColor, text, muted, heading: t.heading, accent: t.accent, green: t.green, red: t.red }}
+                    />
+                  )}
                 </>
               )}
             />
@@ -3901,6 +3918,7 @@ export default function ThemeShell({ designId }: {designId:string}){
             )}
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
               <button onClick={() => setShowCallDiag((v) => !v)} title="Diagnóstico da chamada em tempo real (ICE, RTT, FPS, causa da falha)" aria-label="Diagnóstico da chamada" style={{ background: showCallDiag ? t.accent : inputBg, border: `1px solid ${borderColor}`, color: showCallDiag ? '#fff' : text, padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>Diagnóstico</button>
+              <button onClick={() => setShowCollabBoard((v) => !v)} title="Quadro e notas compartilhados desta chamada" aria-label="Quadro colaborativo" style={{ background: showCollabBoard ? t.accent : inputBg, border: `1px solid ${borderColor}`, color: showCollabBoard ? '#fff' : text, padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>Quadro</button>
               <button onClick={() => setShowAddToCall(true)} style={{ background: inputBg, border: `1px solid ${borderColor}`, color: text, padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>+ Adicionar amigo</button>
               <button onClick={() => fileInputRef.current?.click()} style={{ background: inputBg, border: `1px solid ${borderColor}`, color: text, padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}><Icon d={Icons.attach} size={13} /> Arquivo</button>
             </span>
@@ -3908,6 +3926,15 @@ export default function ThemeShell({ designId }: {designId:string}){
           {showCallDiag && (
             <div style={{ background: '#1a1a1a', borderBottom: `1px solid ${borderColor}`, padding: '8px 12px', maxHeight: 260, overflowY: 'auto' }}>
               <CallDiagnostics compact />
+            </div>
+          )}
+          {showCollabBoard && (
+            <div style={{ background: '#1a1a1a', borderBottom: `1px solid ${borderColor}`, padding: '8px 12px' }}>
+              <CollabBoard
+                open={showCollabBoard}
+                onClose={() => setShowCollabBoard(false)}
+                palette={{ panel: t.panel, input: inputBg, border: borderColor, text, muted, heading: t.heading, accent: t.accent, green: t.green, red: t.red }}
+              />
             </div>
           )}
           {((activeCall.qualityNotice as string | undefined) || qualityError || (activeCall as any)?.relayActive) && (

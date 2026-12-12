@@ -10,6 +10,7 @@ import { Section } from '../shared/Section'
 import { useConversations, useEngineEvents, useMessages, useNetwork } from '../app/hooks'
 import ConnectionDiagnostics from '../components/ConnectionDiagnostics'
 import CallDiagnostics from '../components/CallDiagnostics'
+import CollabBoard from '../components/calls/CollabBoard'
 import ScreenStage from '../components/calls/ScreenStage'
 import { buildCallTiles, sortTilesForPin } from '../services/callTiles'
 import { callRooms, salaTemAlguemParaEntrar, syncCallRooms, ROOM_SYNC_MS, type CallRoomView } from '../services/callRooms'
@@ -422,6 +423,7 @@ export default function MobileShell() {
   const [callQuality, setCallQuality] = useState<CallQuality>(() => getStoredQuality())
   const [qualityError, setQualityError] = useState<string | null>(null)
   const [showCallDiag, setShowCallDiag] = useState(false)
+  const [showCollabBoard, setShowCollabBoard] = useState(false)
   const [showSoundboardMobile, setShowSoundboardMobile] = useState(false)
   const [callMediaPrefsState, setCallMediaPrefsState] = useState(() => getCallMediaPrefs())
   const [turnInput, setTurnInput] = useState(() => getTurnUrl())
@@ -2389,7 +2391,16 @@ export default function MobileShell() {
             </div>
             {callPanelSize !== 'compact' && <div style={{ fontSize: 11, color: t.muted }} role="status">rota: {callManager.getRungSummary()}</div>}
             {callPanelSize !== 'compact' && <button onClick={() => setShowCallDiag((v) => !v)} aria-label="Diagnóstico da chamada" style={{ background: showCallDiag ? t.accent : t.input, border: `1px solid ${t.border}`, color: showCallDiag ? '#fff' : t.text, borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}>{showCallDiag ? 'Ocultar diagnóstico' : 'Diagnóstico'}</button>}
+            <button onClick={() => setShowCollabBoard((v) => !v)} aria-label="Quadro colaborativo" aria-expanded={showCollabBoard} style={{ background: showCollabBoard ? t.accent : t.input, border: `1px solid ${t.border}`, color: showCollabBoard ? '#fff' : t.text, borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer', alignSelf: 'flex-start' }}>Quadro</button>
             {showCallDiag && <CallDiagnostics compact />}
+            {showCollabBoard && (
+              <CollabBoard
+                open={showCollabBoard}
+                onClose={() => setShowCollabBoard(false)}
+                compact
+                palette={{ panel: t.panel, input: t.input, border: t.border, text: t.text, muted: t.muted, heading: t.heading, accent: t.accent, green: t.green, red: t.red }}
+              />
+            )}
             {
 }
             {(activeCall as any)?.relayActive && (

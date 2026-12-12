@@ -43,6 +43,24 @@ export type CallKind = 'voice' | 'video' | 'screen'
 
 import { parseWireSdp, parseWireCandidate, type WireSdp } from './callWire'
 import { parseVoiceCallId } from './voiceChannelRef'
+import {
+  CallCollabSession,
+  COLLAB_MAX_OPS_PER_MESSAGE,
+  COLLAB_MID,
+  decodeCollabWire,
+  encodeCollabOp,
+  encodeCollabOps,
+  encodeCollabRequest,
+  encodeCollabRole,
+  type CollabLocalResult,
+  type CollabView,
+} from './callCollab'
+import type {
+  CollabApplyResult,
+  CollabObjectType,
+  CollabPayload,
+  CollabRole,
+} from './collabObjects'
 export { parseWireSdp, parseWireCandidate } from './callWire'
 export type { WireSdp } from './callWire'
 
@@ -700,6 +718,9 @@ export class CallManager {
   private screenLastSize = ''
   public onScreenDebug: ((m: ScreenShareMetrics & { options: ScreenShareOptions; env: ScreenEnvironment; error: { code: ScreenShareErrorCode; message: string } | null }) => void) | null = null
   public onRoomsChanged: (() => void) | null = null
+  private collab: CallCollabSession | null = null
+  private collabListeners = new Set<(v: CollabView | null) => void>()
+  private lastCollabSyncAt = 0
   private onUpdate: (s: CallState | null) => void = () => {}
   private state: CallState | null = null
   private myFp = ''
@@ -773,6 +794,7 @@ export class CallManager {
       this.netOff = null
     }
     this.onUpdate = (s) => {
+      try { this.syncCollabSession() } catch {  }
       if (s) {
         try {
           const withScreen = s as CallState
@@ -979,6 +1001,7 @@ export class CallManager {
           if (pending) clearTimeout(pending)
           this.iceRestartTimers.delete(info.fp)
           this.applyPhase('media-connected')
+          this.requestCollabSync()
         } catch {  }
       })
     } catch { this.iceRecoveredOff = null }
@@ -1008,6 +1031,7 @@ export class CallManager {
     try {
       const st = this.state
       if (!st) return null
+      const anterior = st.phase
       const next = nextCallPhase(st.phase, ev)
       if (next !== st.phase) {
         st.phase = next
@@ -1032,6 +1056,8 @@ export class CallManager {
         }
         this.onUpdate({ ...st })
       }
+      this.syncCollabSession()
+      if (next === 'connected' && anterior !== 'connected') this.requestCollabSync()
       return next
     } catch {  }
     return null
@@ -1328,6 +1354,7 @@ export class CallManager {
         this.lastRemoteOffer.delete(fp)
         this.createPC(fp, st.callId, this.myFp > fp).catch(() => {})
       }
+      this.requestCollabSync()
       this.onUpdate({ ...st })
     } catch {  }
   }
@@ -1372,6 +1399,8 @@ export class CallManager {
       const added = addVoiceParticipant(st.participants, fp)
       if (added) {
         this.dropInvite(fp)
+        this.syncCollabSession()
+        this.requestCollabSync()
         this.onUpdate({ ...st })
       }
       if (
@@ -1427,6 +1456,7 @@ export class CallManager {
     }
     this.dropInvite(fp)
     if (removed) {
+      this.syncCollabSession()
       if (!callId.startsWith('voice-')) this.publishRoom()
       this.onUpdate({ ...st })
       this.onCallNotice?.(`${name} saiu da chamada`)
@@ -5014,6 +5044,8 @@ export class CallManager {
         return
       }
       st.participants.push({ fp, nickname: fp.slice(0, 6) })
+      this.syncCollabSession()
+      this.requestCollabSync()
       this.onUpdate({ ...st })
     } catch {  }
   }
@@ -5243,6 +5275,10 @@ export class CallManager {
   private async handleIce(fromFp: string, callId: string, candidateStr: string, mid: string) {
     if (!fromFp || fromFp === this.myFp || this.endedCalls.has(callId)) return
     if (this.state && this.state.callId !== callId) return
+    if (mid === COLLAB_MID) {
+      this.handleCollabWire(fromFp, callId, candidateStr)
+      return
+    }
     try {
       if ((mid === RELAY_MID || (typeof candidateStr === 'string' && candidateStr.indexOf('audio-chunk') >= 0)) && typeof candidateStr === 'string') {
         try {
@@ -5291,6 +5327,163 @@ export class CallManager {
     }
     // ICE chegando é prova de que o outro lado já tem a offer: tira de discando.
     this.promoteFromPairEvidence(callId)
+  }
+
+  private collabParticipants(): string[] {
+    const out: string[] = []
+    const push = (fp: unknown) => {
+      if (typeof fp !== 'string' || !fp || fp.length > 64 || out.includes(fp)) return
+      out.push(fp)
+    }
+    push(this.myFp)
+    for (const p of this.state?.participants ?? []) push(p.fp)
+    return out
+  }
+
+  /** Cria/atualiza a sessão colaborativa da chamada atual; nunca fora dela. */
+  private syncCollabSession() {
+    try {
+      const st = this.state
+      if (!st || !this.myFp || !isCallPhaseActive(st.phase)) {
+        if (this.collab) {
+          this.collab = null
+          this.notifyCollab()
+        }
+        return
+      }
+      const participantes = this.collabParticipants()
+      if (!this.collab || this.collab.callId !== st.callId) {
+        this.collab = new CallCollabSession({
+          callId: st.callId,
+          myFp: this.myFp,
+          participants: participantes,
+        })
+        this.lastCollabSyncAt = 0
+        this.notifyCollab()
+        return
+      }
+      if (this.collab.rosterChanged(participantes)) this.notifyCollab()
+    } catch {  }
+  }
+
+  private resetCollab() {
+    if (!this.collab) return
+    this.collab = null
+    this.lastCollabSyncAt = 0
+    this.notifyCollab()
+  }
+
+  getCollabView(): CollabView | null {
+    return this.collab?.view() ?? null
+  }
+
+  subscribeCollab(cb: (v: CollabView | null) => void): () => void {
+    this.collabListeners.add(cb)
+    try { cb(this.getCollabView()) } catch {  }
+    return () => { this.collabListeners.delete(cb) }
+  }
+
+  private notifyCollab() {
+    const view = this.getCollabView()
+    for (const cb of [...this.collabListeners]) {
+      try { cb(view) } catch {  }
+    }
+  }
+
+  collabCreate(type: CollabObjectType, payload?: CollabPayload): CollabApplyResult {
+    const r = this.collab?.localAdd(type, payload)
+    return this.depoisDeCollab(r)
+  }
+
+  collabUpdate(objectId: string, payload: CollabPayload): CollabApplyResult {
+    const r = this.collab?.localUpdate(objectId, payload)
+    return this.depoisDeCollab(r)
+  }
+
+  collabMove(objectId: string, x: number, y: number): CollabApplyResult {
+    const r = this.collab?.localMove(objectId, x, y)
+    return this.depoisDeCollab(r)
+  }
+
+  collabDelete(objectId: string): CollabApplyResult {
+    const r = this.collab?.localDelete(objectId)
+    return this.depoisDeCollab(r)
+  }
+
+  collabSetRole(fp: string, role: CollabRole): CollabApplyResult {
+    const ok = this.collab?.localSetRole(fp, role) === true
+    if (!ok) return { ok: false, applied: false, reason: 'somente o dono pode mudar papéis' }
+    this.broadcastCollabRaw(encodeCollabRole(fp, role))
+    this.notifyCollab()
+    return { ok: true, applied: true }
+  }
+
+  private depoisDeCollab(r: CollabLocalResult | undefined): CollabApplyResult {
+    if (!r) return { ok: false, applied: false, reason: 'sem chamada ativa' }
+    if (!r.ok || !r.op) return { ok: r.ok, applied: r.applied, ...(r.reason ? { reason: r.reason } : {}) }
+    this.broadcastCollabRaw(encodeCollabOp(r.op))
+    this.notifyCollab()
+    return { ok: true, applied: true }
+  }
+
+  private sendCollabRaw(targetFp: string, raw: string) {
+    const callId = this.state?.callId
+    if (!callId || !targetFp || targetFp === this.myFp) return
+    try { services.callIce(targetFp, callId, raw, COLLAB_MID).catch(() => {  }) } catch {  }
+  }
+
+  private broadcastCollabRaw(raw: string) {
+    const st = this.state
+    if (!st) return
+    const targets = new Set<string>()
+    for (const p of st.participants) if (p.fp && p.fp !== this.myFp) targets.add(p.fp)
+    for (const fp of this.pcs.keys()) if (fp !== this.myFp) targets.add(fp)
+    for (const fp of targets) this.sendCollabRaw(fp, raw)
+  }
+
+  private requestCollabSync() {
+    if (!this.collab || !this.state) return
+    const agora = Date.now()
+    if (agora - this.lastCollabSyncAt < 3_000) return
+    this.lastCollabSyncAt = agora
+    this.broadcastCollabRaw(encodeCollabRequest(0))
+  }
+
+  private sendCollabAuthored(targetFp: string, have: number) {
+    const ops = this.collab?.authoredSince(have) ?? []
+    for (let i = 0; i < ops.length; i += 40) {
+      const lote = ops.slice(i, i + Math.min(40, COLLAB_MAX_OPS_PER_MESSAGE))
+      this.sendCollabRaw(targetFp, encodeCollabOps(lote))
+    }
+  }
+
+  private handleCollabWire(fromFp: string, callId: string, raw: string) {
+    try {
+      const st = this.state
+      if (!st || st.callId !== callId || !fromFp || fromFp === this.myFp) return
+      if (!st.participants.some((p) => p.fp === fromFp)) {
+        // Sinalização autenticada da própria chamada também prova presença,
+        // igual ao ICE normal; sem isso um novato ficaria fora do quadro.
+        this.markJoined(fromFp)
+      }
+      this.syncCollabSession()
+      const wire = decodeCollabWire(raw)
+      const sess = this.collab
+      if (!wire || !sess) return
+      if (wire.k === 'request') {
+        this.sendCollabAuthored(fromFp, wire.have)
+        return
+      }
+      let mudou = false
+      if (wire.k === 'op') {
+        mudou = sess.remoteOp(wire.op, fromFp).applied
+      } else if (wire.k === 'ops') {
+        for (const r of sess.remoteOps(wire.ops, fromFp)) if (r.applied) mudou = true
+      } else if (wire.k === 'role') {
+        mudou = sess.remoteRole(fromFp, wire.fp, wire.role)
+      }
+      if (mudou) this.notifyCollab()
+    } catch {  }
   }
 
   private async flushPendingIce(fp: string, pc: RTCPeerConnection, callId: string) {
@@ -5509,6 +5702,7 @@ export class CallManager {
     this.clearRelayFallbackTimer()
     try { this.stopRelayFull() } catch {  }
     try { this.stopSoundboard() } catch {  }
+    this.resetCollab()
     this.badWindows = 0
     this.prevLost.clear()
     this.pendingIce.clear()

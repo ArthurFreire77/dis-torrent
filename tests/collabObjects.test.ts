@@ -12,6 +12,8 @@ import {
   snapshotCollab,
   restoreCollabSnapshot,
   opsSince,
+  setCollabOwner,
+  newCollabObjectId,
   DEFAULT_COLLAB_LIMITS,
 } from '../src/services/collabObjects.ts'
 import type { CollabState, CollabOperation } from '../src/services/collabObjects.ts'
@@ -217,6 +219,32 @@ test('log é compactado ao atingir o teto sem perder o estado', () => {
   assert.equal(liveCollabObjects(state).length, 15)
   mergeCollabOps(state, [makeCollabOp('update', 'obj-15', ALICE, 16, { data: 'final' })])
   assert.equal(liveCollabObjects(state).find((o) => o.id === 'obj-15')?.data, 'final')
+})
+
+test('troca de dono compacta o log e preserva decisões passadas', () => {
+  const state = stateWithEditors()
+  mergeCollabOps(state, [
+    makeCollabOp('add', 'obj-1', ALICE, 1, { type: 'note', data: 'da alice' }),
+    makeCollabOp('delete', 'obj-1', OWNER, 2),
+  ])
+  assert.equal(liveCollabObjects(state).length, 0)
+  assert.equal(setCollabOwner(state, BOB, [ALICE, BOB]), true)
+  assert.equal(state.ownerFp, BOB)
+  assert.equal(state.log.length, 0, 'log dobrado na base antes da troca')
+  assert.equal(liveCollabObjects(state).length, 0, 'o apagamento do dono antigo continua valendo')
+  assert.equal(applyCollabOperation(state, makeCollabOp('add', 'obj-2', ALICE, 3, { type: 'note' })).ok, true)
+  applyCollabOperation(state, makeCollabOp('delete', 'obj-2', OWNER, 4))
+  assert.equal(liveCollabObjects(state).length, 1, 'ex-dono vira editor e não apaga objeto alheio')
+  applyCollabOperation(state, makeCollabOp('delete', 'obj-2', BOB, 5))
+  assert.equal(liveCollabObjects(state).length, 0, 'o novo dono apaga qualquer objeto')
+})
+
+test('id de objeto é curto e carrega o autor', () => {
+  const a = newCollabObjectId('fp-alice-1234567890', 1, 1_700_000_000_000)
+  const b = newCollabObjectId('fp-alice-1234567890', 2, 1_700_000_000_000)
+  assert.ok(a.length <= 64)
+  assert.notEqual(a, b)
+  assert.match(a, /^o-fp-alice-/)
 })
 
 test('nenhum objeto nasce de mensagem: criar exige operação explícita com autor e relógio', () => {

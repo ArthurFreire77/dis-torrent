@@ -431,9 +431,10 @@ de código e estão marcados como não validados em runtime quando é o caso.
   que falta é exercitar a sync de presença entre aparelhos reais da mesma conta.
 - Aplicativos: o que existe é a ponte local de bots (`/v1`, loopback, segredo no
   caminho, limites de corpo e taxa), sem sandbox de SO e sem API de apps de
-  terceiros. Chamadas: mesh puro, um `RTCPeerConnection` por peer, sem teto de
-  participantes; Adaptive Calls é só auto-downgrade por perda/jitter e objetos
-  colaborativos não existem.
+  terceiros. Chamadas: mesh puro, um `RTCPeerConnection` por peer, com teto
+  configurável de 16 e aviso de sobrecarga; Adaptive Calls é auto-downgrade por
+  perda/jitter. Objetos colaborativos existem no código, restritos ao ciclo da
+  chamada e sem nascer de mensagem.
 - Release/auto-update: o cliente compara o núcleo `N.N.N`, exige manifesto
   assinado 2-de-3 e trust root embutida. O fluxo manual está correto; o workflow
   de release do CI ainda não exige o manifesto.
@@ -489,11 +490,16 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | 2026-12-12 | `npm run test:unit` | 1090 passaram, 0 falharam |
 | 2026-12-12 | `npm run build` | passou |
 | 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou |
+| 2026-12-12 | `node --test tests/callCollab.test.ts tests/collabObjects.test.ts tests/collabBoardModel.test.ts` | 32 passaram (11 + 14 + 7), 0 falharam |
+| 2026-12-12 | `npm run typecheck` | passou após integrar objetos colaborativos ao `callManager` |
+| 2026-12-12 | `npm run lint` | passou |
+| 2026-12-12 | `npm run test:unit` | 1110 passaram, 0 falharam |
+| 2026-12-12 | `npm run build` | passou |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
-migração em dois aparelhos, build Linux/Android nem instalação de auto-update nesta
-etapa.
+migração em dois aparelhos, objetos colaborativos em chamada real, build
+Linux/Android nem instalação de auto-update nesta etapa.
 
 ## Matriz de funcionalidades (Partes 4–22 do DI)
 
@@ -530,12 +536,12 @@ etapa.
 | 15 | Presence Engine | Completa no código | TTL, `since`, sessão por aparelho com sync assinada, visibilidade e UI nos dois shells, 11 Rust + 3 TS | sync entre aparelhos reais da mesma conta não exercitada |
 | 16 | Apps P2P | Parcial | manifesto/assinatura/permissões/limites + 16 testes | sem sandbox de SO, runtime, distribuição, persistência e UI |
 | 17.1 | Chamadas adaptativas | Parcial | teto 16, topologia/aviso, 9 TS | teste real com peers e perda medida |
-| 17.2 | Objetos colaborativos | Parcial | `collabObjects.ts` + 24 testes | não integrado a chamadas ao vivo |
+| 17.2 | Objetos colaborativos | Completa no código; não validada em chamada real | `collabObjects.ts`, `callCollab.ts`, `CollabBoard.tsx` nos dois shells, transporte no `callManager`, 32 testes (14 + 11 + 7) | dois peers reais; autoria de quem já saiu não é reconstruída |
 | 18 | Updates Windows | Completa no código | manifesto 2-de-3, rollback, testes | auto-update real instalado |
 | 18 | Updates Linux/Android | Parcial | código de update/rollback, gate de manifesto, docs | build e instalação reais não executados |
 | 19 | Segurança contra abusos | Parcial | quotas, reputação, limites, integridade | TLS do relay e auditoria contínua |
-| 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença | grants de apps e distribuição sem UI |
-| 21 | Testes e validação | Parcial | 512 core + 107 Tauri + 1090 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
+| 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença/quadro colaborativo | grants de apps e distribuição sem UI |
+| 21 | Testes e validação | Parcial | 512 core + 107 Tauri + 1110 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
 | 22 | Implantação e distribuição | Parcial | workflows em `.local-ci/`, scripts de release | release 1.2.0 não gerada |
 | — | Release 1.2.0 + auto-update | Pendente | decisão do dono: `1.2.0-alpha` / `v1.2.0` | só depois de fechar as lacunas acima |
 
@@ -544,20 +550,19 @@ etapa.
 1. Fechar Apps P2P: persistência de instalação, UI de grants e verificação de
    distribuição, mantendo o contrato de capacidades e a recusa de executar
    código de app no processo principal.
-2. Integrar `collabObjects` ao estado de chamadas ao vivo (objeto, autoria,
-   permissões e reconciliação) e validar com dois peers.
-3. Ligar `replica_crypto` ao plano de dados de réplicas (gravar/abrir envelope
+2. Ligar `replica_crypto` ao plano de dados de réplicas (gravar/abrir envelope
    no fluxo de réplica), sem quebrar a verificação por hash.
-4. Decidir com o dono o caminho do relay: TLS/autenticação no MQTT ou broker
+3. Decidir com o dono o caminho do relay: TLS/autenticação no MQTT ou broker
    comunitário configurável; até lá, não declarar a rede “sem pontos únicos”.
-5. Validar nos dois shells Network Map, painel de armazenamento e Activity;
-   testar migração, transferência de propriedade, fan-out e Local Community
-   entre dispositivos reais; validar áudio/vídeo/tela e corrupção real.
-6. Rodar builds Linux/Android e a instalação do auto-update publicado.
-7. Só depois de fechar as lacunas acima: bump para `1.2.0-alpha`, notas
+4. Validar nos dois shells Network Map, painel de armazenamento e Activity;
+   testar migração, transferência de propriedade, fan-out, objetos
+   colaborativos e Local Community entre dispositivos reais; validar
+   áudio/vídeo/tela e corrupção real.
+5. Rodar builds Linux/Android e a instalação do auto-update publicado.
+6. Só depois de fechar as lacunas acima: bump para `1.2.0-alpha`, notas
    verificáveis, build local, manifesto assinado 2-de-3, `verify-release.mjs`
    = `PASS` e publicação autorizada.
-8. Manter este arquivo atualizado; não declarar teste não executado.
+7. Manter este arquivo atualizado; não declarar teste não executado.
 
 ## Bloqueios
 

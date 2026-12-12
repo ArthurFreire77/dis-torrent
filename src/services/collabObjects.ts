@@ -99,6 +99,40 @@ export function collabRoleOf(state: CollabState, fp: string): CollabRole {
   return state.roles[fp] ?? 'viewer'
 }
 
+/**
+ * Troca o dono sem refazer a história: o log é dobrado na base antes da troca,
+ * então decisões passadas do dono antigo (como apagar) continuam valendo.
+ */
+export function setCollabOwner(
+  state: CollabState,
+  ownerFp: string,
+  participants?: string[],
+): boolean {
+  if (!validId(ownerFp) || ownerFp === state.ownerFp) return false
+  compact(state)
+  const anterior = state.ownerFp
+  state.ownerFp = ownerFp
+  if (anterior && anterior !== ownerFp && state.roles[anterior] === 'owner') {
+    state.roles[anterior] = 'editor'
+  }
+  state.roles[ownerFp] = 'owner'
+  for (const fp of Array.isArray(participants) ? participants : []) {
+    if (!validId(fp) || fp === ownerFp) continue
+    if (!state.roles[fp]) state.roles[fp] = 'editor'
+  }
+  return true
+}
+
+/** IDs curtos e estáveis por autor; o prefixo evita colisão entre peers. */
+export function newCollabObjectId(author: string, seq: number, nowMs = Date.now()): string {
+  const prefixo = (typeof author === 'string' ? author : '')
+    .replace(/[^A-Za-z0-9_-]/g, '')
+    .slice(0, 8) || 'peer'
+  const n = Number.isInteger(seq) && seq > 0 ? seq : 1
+  const t = Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now()
+  return `o-${prefixo}-${t.toString(36)}-${n.toString(36)}`
+}
+
 export function setCollabRole(state: CollabState, byFp: string, fp: string, role: CollabRole): boolean {
   if (byFp !== state.ownerFp) return false
   if (role !== 'owner' && role !== 'editor' && role !== 'viewer') return false
