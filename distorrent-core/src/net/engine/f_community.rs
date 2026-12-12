@@ -21,6 +21,12 @@ pub(super) async fn handle_community(
                 .ok_or_else(|| DistorrentError::Protocol("comunidade inexistente".into()))?;
             // Servidor PÚBLICO: entrada livre, sem convite e sem aprovação. O rate limit é o que impede "qualquer um entra" virar flood.
             if token.trim().is_empty() {
+                // Só o host aceita entrada: um membro que aceitasse estaria inventando vínculo local sem autoridade do dono.
+                if comm.2 != engine.identity.fingerprint {
+                    return Err(DistorrentError::Protocol(
+                        "entrada pública só é aceita pelo host".into(),
+                    ));
+                }
                 if !engine.store.community_is_public(&community_id)? {
                     return Err(DistorrentError::Protocol(
                         "este servidor é privado — peça um convite".into(),
@@ -135,15 +141,10 @@ pub(super) async fn handle_community(
                     } else if peer_fp == owner_fp {
                         true
                     } else {
-                        engine
-                            .store
-                            .list_members(&community_id)
-                            .map(|members| {
-                                members.iter().any(|(fp, _, _)| {
-                                    fp == &peer_fp && fp != &engine.identity.fingerprint
-                                })
-                            })
-                            .unwrap_or(false)
+                        // Membro não dita estado: canais, cargos, bots e permissões só vêm do dono.
+                        // O sync de membro continua aceito como tráfego, mas não altera nada local.
+                        debug!(%peer_fp, %community_id, "CommunityState de membro ignorado");
+                        return Ok(());
                     }
                 }
                 None => {
@@ -250,17 +251,21 @@ pub(super) async fn handle_community(
 
         SecureFrame::CommunitySyncRequest { community_id } => {
             let is_member = engine.store.member_role(&community_id, peer_fp).is_some();
-            let is_owner = engine
+            let owner = engine
                 .store
                 .get_community(&community_id)
                 .ok()
                 .flatten()
-                .map(|(_, _, owner)| owner == peer_fp)
-                .unwrap_or(false);
+                .map(|(_, _, o)| o);
+            let is_owner = owner.as_deref() == Some(peer_fp);
             if !is_member && !is_owner {
                 return Err(DistorrentError::Protocol(
                     "CommunitySyncRequest de quem não é membro".into(),
                 ));
+            }
+            // Estado de membro não tem autoridade: só o dono responde ao sync.
+            if owner.as_deref() != Some(engine.identity.fingerprint.as_str()) {
+                return Ok(());
             }
             if let Ok(frame) = engine.community_state_payload(&community_id, Some(peer_fp)) {
                 engine

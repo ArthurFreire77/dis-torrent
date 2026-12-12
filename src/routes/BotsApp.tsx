@@ -257,7 +257,7 @@ export default function BotsApp() {
             title="Nenhum servidor seu"
             hint={
               me
-                ? 'Só o dono do servidor opera bots. Crie um servidor ou peça a transferência de posse para poder configurá-los aqui.'
+                ? 'Só o dono do servidor opera bots. Crie um servidor para poder configurá-los aqui; servidores de outras pessoas não aparecem nesta tela.'
                 : 'Não encontrei uma identidade neste perfil. Abra o app normalmente para criar ou desbloquear a sua.'
             }
           />

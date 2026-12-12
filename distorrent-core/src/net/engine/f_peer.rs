@@ -31,6 +31,11 @@ pub(super) async fn handle_peer(
         }
 
         SecureFrame::PeerExchange { peers } => {
+            // PEX é dado de contato social; sessão autenticada sem vínculo não injeta endereços.
+            if !engine.is_social_contact(peer_fp) {
+                debug!(%peer_fp, "PeerExchange de peer sem vínculo social ignorado");
+                return Ok(());
+            }
             for p in peers {
                 if p.fp == engine.identity.fingerprint {
                     continue;

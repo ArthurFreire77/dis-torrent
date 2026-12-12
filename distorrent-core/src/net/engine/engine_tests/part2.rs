@@ -1456,3 +1456,242 @@ async fn remocao_propaga_e_nao_deixa_amizade_unilateral() {
         );
     }
 }
+
+fn seed_community_for_state(
+    e: &Arc<NetworkEngine>,
+    cid: &str,
+    owner: &str,
+    members: &[&str],
+    is_public: bool,
+) {
+    let rows: Vec<(String, String, String)> = members
+        .iter()
+        .map(|fp| (fp.to_string(), format!("nick-{fp}"), "member".into()))
+        .collect();
+    e.store
+        .community_full_sync(
+            cid,
+            "Servidor de teste",
+            owner,
+            &[],
+            &[],
+            &[],
+            &[],
+            &rows,
+            &(String::new(), String::new(), String::new()),
+            is_public,
+        )
+        .unwrap();
+}
+
+fn malicious_state(owner: &str) -> SecureFrame {
+    SecureFrame::CommunityState {
+        community_id: "cid-estado".into(),
+        name: "Dominado".into(),
+        owner_fp: owner.into(),
+        channels: vec![crate::storage::ChannelMetaRow {
+            id: "ch-evil".into(),
+            name: "pwn".into(),
+            topic: String::new(),
+            category: "CANAIS DE TEXTO".into(),
+            kind: "text".into(),
+            position: 0,
+        }],
+        roles: vec![crate::storage::RoleRow {
+            id: "role-evil".into(),
+            community_id: "cid-estado".into(),
+            name: "Deus".into(),
+            color: "#ff0000".into(),
+            permissions: crate::moderation::PERM_BAN | crate::moderation::PERM_MUTE,
+            hoist: true,
+            mentionable: false,
+            position: 0,
+        }],
+        bots: vec![crate::storage::BotRow {
+            id: "bot-evil".into(),
+            community_id: "cid-estado".into(),
+            name: "bot".into(),
+            discriminator: "0001".into(),
+            avatar: String::new(),
+            role_id: None,
+            token: "token-roubado".into(),
+            online: true,
+            owner_fp: "atacante".into(),
+            created_at: 0,
+            config: String::new(),
+            perms: crate::moderation::PERM_ALL,
+            webhook_secret: "segredo".into(),
+        }],
+        member_roles: vec![("atacante".into(), vec!["role-evil".into()])],
+        members: vec![("atacante".into(), "Atacante".into(), "member".into())],
+        description: "invadido".into(),
+        category: "x".into(),
+        icon: "y".into(),
+        is_public: true,
+    }
+}
+
+#[tokio::test]
+async fn membro_nao_sobrescreve_estado_do_servidor() {
+    let (e, _dir) = mk_engine("EstadoVitima");
+    let me = e.identity.fingerprint.clone();
+    let owner = "owner-estado";
+    seed_community_for_state(&e, "cid-estado", owner, &[owner, &me, "atacante"], false);
+
+    frames::handle_frame(
+        &e,
+        "atacante",
+        "pk-atacante",
+        "Atacante",
+        malicious_state(owner),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        e.store.get_community("cid-estado").unwrap().unwrap().1,
+        "Servidor de teste",
+        "membro não renomeia o servidor"
+    );
+    assert!(!e.store.community_is_public("cid-estado").unwrap());
+    assert!(e.store.channel_rows("cid-estado").unwrap().is_empty());
+    assert!(e.store.roles_list("cid-estado").unwrap().is_empty());
+    assert!(e.store.bots_list("cid-estado").unwrap().is_empty());
+    assert!(e
+        .store
+        .member_roles_list("cid-estado", "atacante")
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn dono_continua_sincronizando_estado() {
+    let (e, _dir) = mk_engine("EstadoDono");
+    let owner = "owner-estado";
+    seed_community_for_state(&e, "cid-estado", owner, &[owner, "peer-membro"], false);
+
+    frames::handle_frame(&e, owner, "pk-dono", "Dono", malicious_state(owner))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        e.store.get_community("cid-estado").unwrap().unwrap().1,
+        "Dominado"
+    );
+    assert!(e.store.community_is_public("cid-estado").unwrap());
+    assert_eq!(e.store.channel_rows("cid-estado").unwrap().len(), 1);
+    assert_eq!(e.store.roles_list("cid-estado").unwrap().len(), 1);
+    assert_eq!(e.store.bots_list("cid-estado").unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn membro_nao_aceita_entrada_publica() {
+    let (e, _dir) = mk_engine("EntradaPublica");
+    let me = e.identity.fingerprint.clone();
+    let owner = "owner-publico";
+    seed_community_for_state(&e, "cid-pub", owner, &[owner, &me], true);
+    let mut cmds = e.cmd_rx.lock().unwrap().take().unwrap();
+
+    let r = frames::handle_frame(
+        &e,
+        "novato",
+        "pk-novato",
+        "Novato",
+        SecureFrame::JoinCommunity {
+            community_id: "cid-pub".into(),
+            token: String::new(),
+        },
+    )
+    .await;
+
+    assert!(r.is_err(), "membro não pode aceitar entrada pública");
+    assert!(e.store.member_role("cid-pub", "novato").is_none());
+    assert!(
+        cmds.try_recv().is_err(),
+        "entrada recusada não envia estado a ninguém"
+    );
+}
+
+#[tokio::test]
+async fn dono_aceita_entrada_publica() {
+    let (e, _dir) = mk_engine("HostPublico");
+    let me = e.identity.fingerprint.clone();
+    seed_community_for_state(&e, "cid-pub", &me, &[&me], true);
+
+    frames::handle_frame(
+        &e,
+        "novato",
+        "pk-novato",
+        "Novato",
+        SecureFrame::JoinCommunity {
+            community_id: "cid-pub".into(),
+            token: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        e.store.member_role("cid-pub", "novato").as_deref(),
+        Some("member")
+    );
+}
+
+#[tokio::test]
+async fn peer_exchange_sem_vinculo_nao_injeta_endereco() {
+    let (e, _dir) = mk_engine("PexGuard");
+    let mut cmds = e.cmd_rx.lock().unwrap().take().unwrap();
+    let kp = crate::identity::Keypair::generate();
+    let fp = kp.fingerprint();
+    let record = || crate::storage::PeerRecord {
+        fp: fp.clone(),
+        pubkey_hex: kp.public_hex(),
+        nickname: "Injetado".into(),
+        addr: Some("203.0.113.9:45901".into()),
+        last_seen: 0,
+        origin: "pex".into(),
+    };
+
+    frames::handle_frame(
+        &e,
+        "estranho",
+        "pk-estranho",
+        "Estranho",
+        SecureFrame::PeerExchange {
+            peers: vec![record()],
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        e.store.get_peer(&fp).unwrap().is_none(),
+        "sem vínculo social não grava peer"
+    );
+    while let Ok(cmd) = cmds.try_recv() {
+        assert!(
+            !matches!(cmd, EngineCmd::ConnectTo(..)),
+            "sem vínculo não disca endereço injetado"
+        );
+    }
+
+    e.store
+        .set_friend("estranho", "Estranho", "accepted")
+        .unwrap();
+    frames::handle_frame(
+        &e,
+        "estranho",
+        "pk-estranho",
+        "Estranho",
+        SecureFrame::PeerExchange {
+            peers: vec![record()],
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        e.store.get_peer(&fp).unwrap().is_some(),
+        "contato social pode trocar peers"
+    );
+}
