@@ -107,6 +107,13 @@ impl Store {
     /// Anúncio de arquivo (local ou recebido). O `created_at` só é renovado
     /// quando o `file_id` pertence ao mesmo dono; outro peer não sequestra a
     /// linha nem o nome. Devolve `true` se o anúncio é do dono e foi aceito.
+    ///
+    /// Storage Guard: anúncio remoto NOVO (file_id inexistente) que estourar a
+    /// quota por dono ou a global é recusado — primeiro o IMR tenta liberar
+    /// espaço com evicção segura; sem candidato, a aceitação é interrompida e
+    /// a falta de espaço é reportada (Parte 7.7). Renovação do mesmo file_id
+    /// não cria bytes novos e não passa pela quota. O arquivo do próprio
+    /// usuário nunca é recusado nem podado.
     pub fn announce_file(
         &self,
         file_id: &str,
@@ -117,6 +124,28 @@ impl Store {
         owner_fp: &str,
         local_fp: &str,
     ) -> Result<bool> {
+        if owner_fp != local_fp {
+            let novo: bool = self
+                .locked()
+                .query_row(
+                    "SELECT COUNT(*) FROM files WHERE file_id=?1",
+                    params![file_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|n| n == 0)
+                .unwrap_or(true);
+            if novo && !self.guard_admit_remote(owner_fp, local_fp, size) {
+                let _ = self.imr_evict_for_space(
+                    local_fp,
+                    size.max(0),
+                    crate::identity::now_ms(),
+                    &Default::default(),
+                );
+                if !self.guard_admit_remote(owner_fp, local_fp, size) {
+                    return Ok(false);
+                }
+            }
+        }
         let changed = self.locked().execute(
             "INSERT INTO files(file_id,name,size,chunks,hash,owner_fp,created_at)
              VALUES(?1,?2,?3,?4,?5,?6,?7)

@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { services } from '../services'
 import { diagnoseCallsSupport } from '../services/callManager'
 import { buildDiagReport, shortFp, stateLabel } from '../services/connectionDiagnostics'
-import type { NetworkState, PeerView, RelayLegStatus, NetDiag, FirewallStatus } from '../services/models'
+import { buildNetworkMap } from '../services/networkMap'
+import NetworkMap from './NetworkMap'
+import type { NetworkState, PeerView, RelayLegStatus, NetDiag, FirewallStatus, StorageReplicaReport } from '../services/models'
 
 import { themedPalette } from '../shared/theme'
 
@@ -30,6 +32,10 @@ export default function ConnectionDiagnostics({ onClose }: { onClose?: () => voi
   const [netDiag, setNetDiag] = useState<NetDiag | null>(null)
   const [fw, setFw] = useState<FirewallStatus | null>(null)
   const [fwBusy, setFwBusy] = useState(false)
+  const [showMap, setShowMap] = useState(false)
+  const [replicas, setReplicas] = useState<StorageReplicaReport | null>(null)
+  // Seed por montagem: labels do mapa não se correlacionam entre sessões.
+  const [mapSeed] = useState(() => Math.floor(Math.random() * 0x7fffffff) || 1)
 
   useEffect(() => {
     let alive = true
@@ -69,6 +75,12 @@ export default function ConnectionDiagnostics({ onClose }: { onClose?: () => voi
           setLegs([])
           setLegsError(e instanceof Error ? e.message : String(e ?? 'indisponível'))
         }
+        if (services.storageReplicaReport) {
+          services
+            .storageReplicaReport()
+            .then((r) => { if (alive) setReplicas(r) })
+            .catch(() => { if (alive) setReplicas(null) })
+        }
       } catch (e: unknown) {
         if (!alive) return
         setLoadError(e instanceof Error ? e.message : String(e ?? 'falha ao carregar'))
@@ -90,6 +102,20 @@ export default function ConnectionDiagnostics({ onClose }: { onClose?: () => voi
       return { hasRTC: false, hasGetUserMedia: false, isWebViewLike: false, level: 'none' as const, missing: ['diagnóstico indisponível'] }
     }
   }, [])
+
+  // Mapa reusa o estado já carregado; só as contagens de réplicas entram aqui.
+  const mapModel = useMemo(
+    () => buildNetworkMap({
+      peers,
+      legs,
+      legsError,
+      state,
+      netDiag,
+      sessionSeed: mapSeed,
+      replicas: replicas ? { scarce: replicas.escassos.length, records: replicas.distribuicao.length } : null,
+    }),
+    [peers, legs, legsError, state, netDiag, mapSeed, replicas],
+  )
   const uaLine = useMemo(() => {
     try { return String((navigator as any)?.userAgent ?? 'user-agent desconhecido') } catch { return 'user-agent desconhecido' }
   }, [])
@@ -157,10 +183,19 @@ export default function ConnectionDiagnostics({ onClose }: { onClose?: () => voi
     <div data-testid="diag-panel" style={{ fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif", color: t.text }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
         <h3 style={{ fontWeight: 900, color: t.heading, margin: 0, fontSize: 17, flex: 1 }}>Diagnóstico de conexão</h3>
+        <button
+          onClick={() => setShowMap((v) => !v)}
+          aria-label={showMap ? 'Ver relatório de diagnóstico' : 'Ver mapa da rede'}
+          style={{ background: showMap ? t.accent : 'transparent', color: showMap ? '#fff' : t.heading, border: `1px solid ${t.border}`, borderRadius: 8, padding: '6px 12px', fontWeight: 800, fontSize: 12, cursor: 'pointer' }}
+        >
+          {showMap ? 'Ver relatório' : 'Mapa da rede'}
+        </button>
         {onClose && (
           <button onClick={onClose} aria-label="Fechar diagnóstico" style={{ background: 'transparent', border: 'none', color: t.muted, cursor: 'pointer', fontSize: 16 }}>x</button>
         )}
       </div>
+
+      {showMap && <NetworkMap model={mapModel} />}
 
       {loading && <div style={{ fontSize: 12, color: t.muted }}>carregando diagnóstico…</div>}
       {loadError && <div style={{ fontSize: 12, color: '#ff9c9c', background: '#2a1518', border: `1px solid ${t.red}55`, borderRadius: 8, padding: '8px 12px', marginBottom: 12 }}>{loadError}</div>}

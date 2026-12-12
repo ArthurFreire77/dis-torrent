@@ -735,6 +735,32 @@ mod dial2;
 #[path = "engine/relay_loop.rs"]
 mod relay_loop;
 
+// Adaptive Delivery (DI 9.3). API pública do motor vive aqui dentro; o que o
+// app ainda não chama precisa do allow abaixo até a integração subir.
+#[allow(dead_code)]
+#[path = "engine/adaptive_route.rs"]
+mod adaptive_route;
+
+// Local Community Mode (DI 9.5): reconciliador puro pronto; a troca de filas
+// pelo motor (frame de protocolo) é integração pendente.
+#[allow(dead_code)]
+#[path = "engine/local_community.rs"]
+mod local_community;
+
+// Adaptive Resource Manager (DI 12): observação só por sensores reais.
+#[path = "engine/resource_manager.rs"]
+mod resource_manager;
+
+#[cfg(test)]
+#[path = "engine/adaptive_route_tests.rs"]
+mod adaptive_route_tests;
+#[cfg(test)]
+#[path = "engine/local_community_tests.rs"]
+mod local_community_tests;
+#[cfg(test)]
+#[path = "engine/resource_manager_tests.rs"]
+mod resource_manager_tests;
+
 #[cfg(test)]
 mod peer_liveness_tests;
 mod room_announce;
@@ -823,6 +849,8 @@ pub struct NetworkEngine {
     /// Transcript desta sessão, para assinar a própria atestação.
     attest_transcript: StdMutex<HashMap<String, String>>,
     pub(crate) netlimiter: Arc<NetLimiter>,
+    /// Orçamento de recursos observado (DI 12); sem sensor, política normal.
+    resources: StdMutex<resource_manager::ResourceManager>,
     #[cfg(target_os = "linux")]
     pub(super) voice: StdMutex<Option<Arc<VoiceMedia>>>,
     #[cfg(target_os = "linux")]
@@ -1268,7 +1296,7 @@ async fn resolve_and_connect(host: &str, port: u16) -> Result<TcpStream> {
     Err(last)
 }
 
-fn relay_allowed(engine: &Arc<NetworkEngine>) -> bool {
+fn relay_allowed(engine: &NetworkEngine) -> bool {
     if engine.relay_disabled.load(Ordering::Relaxed) {
         return false;
     }

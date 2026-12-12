@@ -69,6 +69,8 @@ import { ProfileModal } from '../components/social/socialProfile'
 import { GroupPanel } from '../components/social/GroupPanel'
 import { GroupLeaveDialog } from '../components/social/GroupLeaveDialog'
 import { OwnerTransferPrompt } from '../components/server/OwnerTransferPrompt'
+import { CommunityMemory } from '../components/server/CommunityMemory'
+import { ActivityStream } from '../components/server/ActivityStream'
 import { QuitDialog } from '../components/QuitDialog'
 import { resolveSessionStart } from '../services/appUptime'
 import { shouldNotify, usePrefs } from '../shared/prefs'
@@ -430,6 +432,8 @@ export default function MobileShell() {
   const [memberPairing, setMemberPairing] = useState<MemberPairing[]>([])
   const [channelListCache, setChannelListCache] = useState<ChannelMeta[]>([])
   const [showServerDetails, setShowServerDetails] = useState(false)
+  const [showServerMemory, setShowServerMemory] = useState(false)
+  const [showServerActivity, setShowServerActivity] = useState(false)
   const endRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -2934,6 +2938,36 @@ export default function MobileShell() {
                       canCreateInvite={activeComm.is_owner === true}
                       onError={(msg) => setError(msg)}
                     />
+
+                    <div className="m-sec">MEMÓRIA DA COMUNIDADE</div>
+                    <button
+                      type="button"
+                      onClick={() => setShowServerMemory((v) => !v)}
+                      aria-expanded={showServerMemory}
+                      style={{ width: '100%', padding: '10px 12px', background: t.input, border: `1px solid ${t.border}`, borderRadius: 8, color: t.text, cursor: 'pointer', textAlign: 'left', fontSize: 13, fontWeight: 700 }}
+                    >
+                      {showServerMemory ? 'Ocultar memória' : 'Abrir memória'}
+                    </button>
+                    {showServerMemory && (
+                      <div style={{ marginTop: 10 }}>
+                        <CommunityMemory communityId={activeComm.id} />
+                      </div>
+                    )}
+
+                    <div className="m-sec">ATIVIDADE</div>
+                    <button
+                      type="button"
+                      onClick={() => setShowServerActivity((v) => !v)}
+                      aria-expanded={showServerActivity}
+                      style={{ width: '100%', padding: '10px 12px', background: t.input, border: `1px solid ${t.border}`, borderRadius: 8, color: t.text, cursor: 'pointer', textAlign: 'left', fontSize: 13, fontWeight: 700 }}
+                    >
+                      {showServerActivity ? 'Ocultar histórico' : 'Abrir histórico'}
+                    </button>
+                    {showServerActivity && (
+                      <div style={{ marginTop: 10 }}>
+                        <ActivityStream communityId={activeComm.id} />
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

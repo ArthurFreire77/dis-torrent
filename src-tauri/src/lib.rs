@@ -13,8 +13,10 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod background;
+pub mod commands_apps;
 pub mod commands_bot;
 pub mod commands_files;
+pub mod commands_memory;
 pub mod commands_migration;
 pub mod commands_misc;
 pub mod commands_net;
@@ -22,6 +24,7 @@ pub mod commands_server;
 pub mod commands_social;
 pub mod commands_sound;
 pub mod commands_stickers;
+pub mod commands_storage;
 pub mod commands_voice;
 mod download_spool;
 mod download_target;
@@ -1245,6 +1248,22 @@ fn log_file_writer() -> Option<std::fs::File> {
         .ok()
 }
 
+/// Política de permissões da WebView: só mídia de chamada e captura de tela.
+/// O wry 0.57 no Windows não tem variante própria para screen capture do
+/// WebView2; ela chega como `Other`. Fora do Windows, `Other` é negado.
+fn permission_response(kind: tauri::webview::PermissionKind) -> tauri::webview::PermissionResponse {
+    use tauri::webview::{PermissionKind, PermissionResponse};
+    match kind {
+        PermissionKind::Microphone
+        | PermissionKind::Camera
+        | PermissionKind::DisplayCapture
+        | PermissionKind::Autoplay => PermissionResponse::Allow,
+        #[cfg(target_os = "windows")]
+        PermissionKind::Other => PermissionResponse::Allow,
+        _ => PermissionResponse::Deny,
+    }
+}
+
 fn main() {
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
@@ -1306,19 +1325,7 @@ fn main() {
         ));
     }
     builder
-        .on_permission_request(|_webview, kind| {
-            use tauri::webview::{PermissionKind, PermissionResponse};
-            match kind {
-                PermissionKind::Microphone
-                | PermissionKind::Camera
-                | PermissionKind::DisplayCapture => PermissionResponse::Allow,
-                PermissionKind::Autoplay => PermissionResponse::Allow,
-                // WebView2 mapeia screen capture como Other; sem isso getDisplayMedia falha.
-                // Mas não permitimos Other genericamente — só quando for captura de tela.
-                PermissionKind::Other => PermissionResponse::Allow,
-                _ => PermissionResponse::Deny,
-            }
-        })
+        .on_permission_request(|_webview, kind| permission_response(kind))
         .invoke_handler(tauri::generate_handler![
             commands_misc::get_app_version,
             commands_misc::hide_share_bar,
@@ -1326,6 +1333,7 @@ fn main() {
             updater::updater_checks::update_check,
             updater::updater_download::update_download,
             updater::updater_apply::update_apply,
+            updater::updater_apply::update_restore_previous,
             updater::update_verify_ready,
             updater::update_trust_info,
             updater::update_trust_apply,
@@ -1516,6 +1524,42 @@ fn main() {
             commands_server::server_rules_get,
             commands_server::server_rules_set,
             commands_server::audit_list,
+            commands_memory::community_memory_save,
+            commands_memory::community_memory_delete,
+            commands_memory::community_memory_list,
+            commands_memory::community_memory_get,
+            commands_memory::community_memory_history,
+            commands_memory::community_memory_categories,
+            commands_storage::storage_contribution_get,
+            commands_storage::storage_contribution_set,
+            commands_storage::storage_contribution_set_text,
+            commands_storage::storage_guard_status,
+            commands_storage::storage_replica_report,
+            commands_storage::storage_integrity_failures,
+            commands_apps::apps_manifest_verify,
+            commands_apps::apps_install,
+            commands_apps::apps_list,
+            commands_apps::apps_trust_publisher,
+            commands_apps::apps_untrust_publisher,
+            commands_apps::apps_grant,
+            commands_apps::apps_revoke,
+            commands_apps::apps_uninstall,
+            commands_apps::apps_authorize,
+            commands_apps::apps_check_file,
+            commands_apps::apps_consume_net,
+            commands_apps::apps_storage_delta,
+            commands_migration::commands_devices::devices_list,
+            commands_migration::commands_devices::device_revoke,
+            commands_migration::commands_devices::device_remove,
+            commands_migration::commands_devices::device_pairing_grant_create,
+            commands_migration::commands_devices::device_pairing_consume,
+            commands_migration::commands_devices::device_session_renew,
+            commands_migration::commands_devices::device_self_presence_update,
+            commands_migration::commands_devices::presence_aggregated,
+            commands_migration::commands_devices::devices_registry_export_signed,
+            commands_migration::commands_devices::devices_sync_apply,
+            commands_migration::commands_devices::devices_sync_outbox,
+            commands_migration::commands_devices::devices_sync_record_message,
             commands_server::reputation_get,
             commands_server::safety_number,
             commands_server::moderate,
@@ -1835,8 +1879,46 @@ fn isolate_fontconfig_cache(data_dir: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::decode_b64_batches;
+    use super::{decode_b64_batches, permission_response};
     use base64::{engine::general_purpose, Engine as _};
+
+    #[test]
+    fn allowlist_de_webview_libera_so_midia_e_nega_o_resto() {
+        use tauri::webview::{PermissionKind, PermissionResponse};
+        for kind in [
+            PermissionKind::Microphone,
+            PermissionKind::Camera,
+            PermissionKind::DisplayCapture,
+            PermissionKind::Autoplay,
+        ] {
+            assert_eq!(permission_response(kind), PermissionResponse::Allow);
+        }
+        for kind in [
+            PermissionKind::Geolocation,
+            PermissionKind::Notifications,
+            PermissionKind::ClipboardRead,
+            PermissionKind::Midi,
+            PermissionKind::Sensors,
+            PermissionKind::MediaKeySystemAccess,
+            PermissionKind::LocalFonts,
+            PermissionKind::WindowManagement,
+            PermissionKind::PointerLock,
+            PermissionKind::AutomaticDownloads,
+            PermissionKind::FileSystemAccess,
+        ] {
+            assert_eq!(permission_response(kind), PermissionResponse::Deny);
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn other_so_e_permitido_no_windows_para_screen_capture() {
+        use tauri::webview::{PermissionKind, PermissionResponse};
+        assert_eq!(
+            permission_response(PermissionKind::Other),
+            PermissionResponse::Deny
+        );
+    }
 
     #[test]
     fn decodifica_lotes_concatenados_com_padding_no_meio() {

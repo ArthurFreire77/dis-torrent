@@ -213,3 +213,456 @@ impl crate::storage::Store {
         Ok(())
     }
 }
+
+// ==================== Community Memory (DI Parte 13) ====================
+// Criação EXPLÍCITA: nada aqui deriva item de mensagem. O backend é a
+// autoridade de permissão; a UI só espelha o que o core recusar/aceitar.
+
+use crate::net::engine::NetworkEngine;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MemoryRevision {
+    pub version: u32,
+    pub title: String,
+    pub body: String,
+    pub category: String,
+    pub links: Vec<String>,
+    pub edited_by: String,
+    pub edited_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MemoryItem {
+    pub id: String,
+    pub community_id: String,
+    pub title: String,
+    pub body: String,
+    pub category: String,
+    pub links: Vec<String>,
+    pub author_fp: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub version: u32,
+    pub public: bool,
+    pub history: Vec<MemoryRevision>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MemoryPage {
+    pub items: Vec<MemoryItem>,
+    pub next_cursor_ts: Option<i64>,
+    pub next_cursor_id: String,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct MemoryDoc {
+    schema: u32,
+    items: Vec<MemoryItem>,
+}
+
+const MEMORY_KV_PREFIX: &str = "community_memory:";
+const MEMORY_SCHEMA: u32 = 1;
+const MEMORY_MAX_ITEMS: usize = 200;
+const MEMORY_MAX_TITLE: usize = 120;
+const MEMORY_MAX_BODY: usize = 8_000;
+const MEMORY_MAX_CATEGORY: usize = 40;
+const MEMORY_MAX_LINKS: usize = 16;
+const MEMORY_MAX_HISTORY: usize = 20;
+const MEMORY_MAX_DOC_BYTES: usize = 512 * 1024;
+const MEMORY_FORBIDDEN: [&str; 4] = ["<script", "</script", "<iframe", "javascript:"];
+
+/// Remove sequências executáveis (case-insensitive) sem alterar a caixa do resto.
+fn memory_strip_forbidden(raw: &str) -> String {
+    let mut s = raw.to_string();
+    loop {
+        let low = s.to_ascii_lowercase();
+        let mut hit: Option<(usize, usize)> = None;
+        for pat in MEMORY_FORBIDDEN {
+            if let Some(pos) = low.find(pat) {
+                let end = pos + pat.len();
+                if hit.map_or(true, |(a, _)| pos < a) {
+                    hit = Some((pos, end));
+                }
+            }
+        }
+        match hit {
+            Some((a, b)) => s.replace_range(a..b, ""),
+            None => return s,
+        }
+    }
+}
+
+fn memory_sanitize_multiline(raw: &str) -> String {
+    memory_strip_forbidden(raw)
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn memory_sanitize_line(raw: &str) -> String {
+    memory_strip_forbidden(raw)
+        .chars()
+        .filter(|c| !c.is_control() && *c != '<' && *c != '>')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn memory_new_id() -> String {
+    let mut buf = [0u8; 8];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut buf);
+    format!("mem_{}", hex::encode(buf))
+}
+
+impl NetworkEngine {
+    fn memory_key(community_id: &str) -> String {
+        format!("{MEMORY_KV_PREFIX}{community_id}")
+    }
+
+    /// KV corrompido entra como documento vazio: o app não derruba e a próxima
+    /// escrita válida substitui o lixo.
+    fn memory_doc_load(&self, community_id: &str) -> MemoryDoc {
+        let mut doc = match self.store.kv_get(&Self::memory_key(community_id)) {
+            Some(raw) => serde_json::from_str::<MemoryDoc>(&raw).unwrap_or_default(),
+            None => MemoryDoc::default(),
+        };
+        if doc.schema != MEMORY_SCHEMA {
+            doc = MemoryDoc::default();
+        }
+        doc.schema = MEMORY_SCHEMA;
+        doc.items
+            .retain(|it| Self::memory_shape_ok(community_id, it));
+        let ids: std::collections::HashSet<String> =
+            doc.items.iter().map(|i| i.id.clone()).collect();
+        let mut seen = std::collections::HashSet::new();
+        doc.items.retain(|it| seen.insert(it.id.clone()));
+        for it in &mut doc.items {
+            it.links.retain(|l| ids.contains(l) && l != &it.id);
+            it.links.dedup();
+            it.history.truncate(MEMORY_MAX_HISTORY);
+        }
+        doc
+    }
+
+    fn memory_shape_ok(community_id: &str, it: &MemoryItem) -> bool {
+        !it.id.is_empty()
+            && it.community_id == community_id
+            && !it.title.trim().is_empty()
+            && it.version >= 1
+            && it.title.chars().count() <= MEMORY_MAX_TITLE
+            && it.body.chars().count() <= MEMORY_MAX_BODY
+            && it.category.chars().count() <= MEMORY_MAX_CATEGORY
+    }
+
+    fn memory_doc_store(&self, community_id: &str, doc: &MemoryDoc) -> Result<(), String> {
+        let raw = serde_json::to_string(doc).map_err(|e| format!("serializar memória: {e}"))?;
+        if raw.len() > MEMORY_MAX_DOC_BYTES {
+            return Err("limite de memória da comunidade atingido".into());
+        }
+        self.store
+            .kv_set(&Self::memory_key(community_id), &raw)
+            .map_err(|e| e.to_string())
+    }
+
+    fn memory_can_manage(&self, community_id: &str, actor_fp: &str) -> bool {
+        match self.store.get_community(community_id) {
+            Ok(Some(comm)) => comm.2 == actor_fp || self.is_moderator(community_id, actor_fp),
+            _ => false,
+        }
+    }
+
+    fn memory_is_member(&self, community_id: &str, fp: &str) -> bool {
+        self.store
+            .list_members(community_id)
+            .map(|ms| ms.iter().any(|(m, _, _)| m == fp))
+            .unwrap_or(false)
+    }
+
+    fn memory_can_read(&self, community_id: &str, actor_fp: &str, it: &MemoryItem) -> bool {
+        if self.memory_can_manage(community_id, actor_fp) {
+            return true;
+        }
+        if !self.memory_is_member(community_id, actor_fp) {
+            return false;
+        }
+        it.public || it.author_fp == actor_fp
+    }
+
+    /// Cria (item_id vazio) ou edita explicitamente um item. Só dono/moderador.
+    #[allow(clippy::too_many_arguments)]
+    pub fn memory_item_save(
+        &self,
+        community_id: &str,
+        actor_fp: &str,
+        item_id: &str,
+        title: &str,
+        body: &str,
+        category: &str,
+        links: &[String],
+        is_public: bool,
+    ) -> Result<MemoryItem, String> {
+        if actor_fp.trim().is_empty() {
+            return Err("identidade necessária".into());
+        }
+        if !self
+            .store
+            .get_community(community_id)
+            .map(|c| c.is_some())
+            .unwrap_or(false)
+        {
+            return Err("comunidade não encontrada".into());
+        }
+        if !self.memory_can_manage(community_id, actor_fp) {
+            return Err("sem permissão para gerenciar a memória da comunidade".into());
+        }
+        let title = memory_sanitize_line(title);
+        let category = memory_sanitize_line(category);
+        let body = memory_sanitize_multiline(body);
+        if title.is_empty() {
+            return Err("título obrigatório".into());
+        }
+        if title.chars().count() > MEMORY_MAX_TITLE {
+            return Err(format!("título passa de {MEMORY_MAX_TITLE} caracteres"));
+        }
+        if body.chars().count() > MEMORY_MAX_BODY {
+            return Err(format!("corpo passa de {MEMORY_MAX_BODY} caracteres"));
+        }
+        if category.chars().count() > MEMORY_MAX_CATEGORY {
+            return Err(format!(
+                "categoria passa de {MEMORY_MAX_CATEGORY} caracteres"
+            ));
+        }
+        let mut doc = self.memory_doc_load(community_id);
+        let mut seen_link = std::collections::HashSet::new();
+        let links: Vec<String> = links
+            .iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && seen_link.insert(l.clone()))
+            .collect();
+        if links.len() > MEMORY_MAX_LINKS {
+            return Err(format!("máximo de {MEMORY_MAX_LINKS} links por item"));
+        }
+        let now = crate::identity::now_ms();
+        let creating = item_id.trim().is_empty();
+        let item = if creating {
+            if doc.items.len() >= MEMORY_MAX_ITEMS {
+                return Err(format!("limite de {MEMORY_MAX_ITEMS} itens por comunidade"));
+            }
+            let id = memory_new_id();
+            if links.iter().any(|l| l == &id) {
+                return Err("item não pode apontar para si mesmo".into());
+            }
+            for l in &links {
+                if !doc.items.iter().any(|i| &i.id == l) {
+                    return Err(format!("link para item inexistente: {l}"));
+                }
+            }
+            MemoryItem {
+                id,
+                community_id: community_id.to_string(),
+                title,
+                body,
+                category,
+                links,
+                author_fp: actor_fp.to_string(),
+                created_at: now,
+                updated_at: now,
+                version: 1,
+                public: is_public,
+                history: vec![],
+            }
+        } else {
+            let id = item_id.trim();
+            let pos = doc
+                .items
+                .iter()
+                .position(|i| i.id == id)
+                .ok_or_else(|| "item não encontrado".to_string())?;
+            if links.iter().any(|l| l == id) {
+                return Err("item não pode apontar para si mesmo".into());
+            }
+            for l in &links {
+                if !doc.items.iter().any(|i| &i.id == l) {
+                    return Err(format!("link para item inexistente: {l}"));
+                }
+            }
+            let mut it = doc.items.remove(pos);
+            let prev = MemoryRevision {
+                version: it.version,
+                title: std::mem::take(&mut it.title),
+                body: std::mem::take(&mut it.body),
+                category: std::mem::take(&mut it.category),
+                links: std::mem::take(&mut it.links),
+                edited_by: actor_fp.to_string(),
+                edited_at: it.updated_at,
+            };
+            it.title = title;
+            it.body = body;
+            it.category = category;
+            it.links = links;
+            it.updated_at = now;
+            it.version += 1;
+            it.public = is_public;
+            it.history.insert(0, prev);
+            it.history.truncate(MEMORY_MAX_HISTORY);
+            it
+        };
+        doc.items.push(item.clone());
+        doc.schema = MEMORY_SCHEMA;
+        self.memory_doc_store(community_id, &doc)?;
+        Ok(item)
+    }
+
+    pub fn memory_item_delete(
+        &self,
+        community_id: &str,
+        actor_fp: &str,
+        item_id: &str,
+    ) -> Result<(), String> {
+        if !self
+            .store
+            .get_community(community_id)
+            .map(|c| c.is_some())
+            .unwrap_or(false)
+        {
+            return Err("comunidade não encontrada".into());
+        }
+        if !self.memory_can_manage(community_id, actor_fp) {
+            return Err("sem permissão para gerenciar a memória da comunidade".into());
+        }
+        let mut doc = self.memory_doc_load(community_id);
+        let before = doc.items.len();
+        doc.items.retain(|i| i.id != item_id);
+        if doc.items.len() == before {
+            return Err("item não encontrado".into());
+        }
+        for it in &mut doc.items {
+            it.links.retain(|l| l != item_id);
+        }
+        doc.schema = MEMORY_SCHEMA;
+        self.memory_doc_store(community_id, &doc)
+    }
+
+    /// Lista com busca (título/corpo/categoria), filtro de categoria e cursor.
+    /// Membro comum vê só itens públicos (e os próprios privados).
+    #[allow(clippy::too_many_arguments)]
+    pub fn memory_list(
+        &self,
+        community_id: &str,
+        actor_fp: &str,
+        q: &str,
+        category: &str,
+        cursor_ts: Option<i64>,
+        cursor_id: &str,
+        limit: usize,
+    ) -> Result<MemoryPage, String> {
+        if !self
+            .store
+            .get_community(community_id)
+            .map(|c| c.is_some())
+            .unwrap_or(false)
+        {
+            return Err("comunidade não encontrada".into());
+        }
+        if !self.memory_is_member(community_id, actor_fp) {
+            return Err("sem permissão para ler a memória da comunidade".into());
+        }
+        let doc = self.memory_doc_load(community_id);
+        let can_manage = self.memory_can_manage(community_id, actor_fp);
+        let qn = memory_sanitize_line(q).to_lowercase();
+        let cat = memory_sanitize_line(category).to_lowercase();
+        let mut visible: Vec<MemoryItem> = doc
+            .items
+            .into_iter()
+            .filter(|it| it.public || can_manage || it.author_fp == actor_fp)
+            .filter(|it| {
+                qn.is_empty()
+                    || it.title.to_lowercase().contains(&qn)
+                    || it.body.to_lowercase().contains(&qn)
+                    || it.category.to_lowercase().contains(&qn)
+            })
+            .filter(|it| cat.is_empty() || it.category.to_lowercase() == cat)
+            .collect();
+        visible.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
+        let total = visible.len();
+        let limit = limit.clamp(1, MEMORY_MAX_ITEMS);
+        let start = match cursor_ts {
+            Some(ts) => visible
+                .iter()
+                .position(|it| {
+                    it.updated_at < ts || (it.updated_at == ts && it.id.as_str() < cursor_id)
+                })
+                .unwrap_or(total),
+            None => 0,
+        };
+        let end = (start + limit).min(total);
+        let page: Vec<MemoryItem> = visible[start..end].to_vec();
+        // Cursor só existe se sobrou item depois desta página.
+        let next = if end < total {
+            page.last().map(|it| (it.updated_at, it.id.clone()))
+        } else {
+            None
+        };
+        Ok(MemoryPage {
+            next_cursor_ts: next.as_ref().map(|(t, _)| *t),
+            next_cursor_id: next.map(|(_, i)| i).unwrap_or_default(),
+            items: page,
+            total,
+        })
+    }
+
+    pub fn memory_get(
+        &self,
+        community_id: &str,
+        actor_fp: &str,
+        item_id: &str,
+    ) -> Result<MemoryItem, String> {
+        if !self
+            .store
+            .get_community(community_id)
+            .map(|c| c.is_some())
+            .unwrap_or(false)
+        {
+            return Err("comunidade não encontrada".into());
+        }
+        let doc = self.memory_doc_load(community_id);
+        let it = doc
+            .items
+            .into_iter()
+            .find(|i| i.id == item_id)
+            .ok_or_else(|| "item não encontrado".to_string())?;
+        if !self.memory_can_read(community_id, actor_fp, &it) {
+            return Err("sem permissão para ler este item".into());
+        }
+        Ok(it)
+    }
+
+    pub fn memory_history(
+        &self,
+        community_id: &str,
+        actor_fp: &str,
+        item_id: &str,
+    ) -> Result<Vec<MemoryRevision>, String> {
+        Ok(self.memory_get(community_id, actor_fp, item_id)?.history)
+    }
+
+    /// Categorias visíveis com contagem, ordenadas alfabeticamente.
+    pub fn memory_categories(
+        &self,
+        community_id: &str,
+        actor_fp: &str,
+    ) -> Result<Vec<(String, usize)>, String> {
+        let page = self.memory_list(community_id, actor_fp, "", "", None, "", MEMORY_MAX_ITEMS)?;
+        let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+        for it in &page.items {
+            let c = it.category.trim();
+            if !c.is_empty() {
+                *counts.entry(c.to_string()).or_insert(0) += 1;
+            }
+        }
+        Ok(counts.into_iter().collect())
+    }
+}

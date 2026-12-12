@@ -128,12 +128,34 @@ impl NetworkEngine {
         Ok(())
     }
 
+    /// Histórico do servidor: só dono ou moderador listado em server_rules.
+    /// O backend é a autoridade; membro comum ou estranho não lê.
     pub fn audit_list(
         &self,
         community_id: &str,
         limit: i64,
+        before_created_at: Option<i64>,
+        before_id: Option<&str>,
     ) -> Result<Vec<crate::moderation::AuditEntry>> {
-        self.store.list_audit(community_id, limit)
+        let comm = self
+            .store
+            .get_community(community_id)?
+            .ok_or_else(|| DistorrentError::Protocol("comunidade inexistente".into()))?;
+        let me = &self.identity.fingerprint;
+        let autorizado = comm.2 == *me
+            || self
+                .store
+                .get_server_rules(community_id)?
+                .moderators
+                .iter()
+                .any(|m| m == me);
+        if !autorizado {
+            return Err(DistorrentError::Protocol(
+                "sem permissão para ver o histórico".into(),
+            ));
+        }
+        self.store
+            .list_audit_page(community_id, limit, before_created_at, before_id)
     }
 
     pub fn reputation_get(&self, fp: &str) -> Result<(String, i32, u32)> {

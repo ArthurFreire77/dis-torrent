@@ -1417,11 +1417,16 @@ export const browserServices: DisTorrentServices = {
     appendLocalAudit(rules.community_id, 'rules', '', 'regras atualizadas')
     return Promise.resolve()
   },
-  auditList: (cid, limit) => {
+  auditList: (cid, limit, beforeCreatedAt, beforeId) => {
     try {
       const raw = localStorage.getItem(`distorrent:audit:${cid}`)
       const list = raw ? (JSON.parse(raw) as AuditEntry[]) : []
-      return Promise.resolve(list.slice(-(limit ?? 100)).reverse())
+      const comCursor = beforeCreatedAt != null && beforeId != null
+        ? list.filter((e) => e.created_at < beforeCreatedAt! || (e.created_at === beforeCreatedAt && e.id < beforeId!))
+        : list
+      const ordenada = [...comCursor].sort((a, b) => (b.created_at - a.created_at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      const teto = Math.min(Math.max(limit ?? 100, 1), 500)
+      return Promise.resolve(ordenada.slice(0, teto))
     } catch { return Promise.resolve([]) }
   },
   reputationGet: (fp) => {

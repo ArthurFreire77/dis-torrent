@@ -112,6 +112,16 @@ impl NetworkEngine {
             Ok(_) => {}
             Err(e) => debug!(error = %e, "storage guard: poda falhou"),
         }
+        // IMR: só com contribuição configurada; evicta apenas candidatos com
+        // réplicas verificadas suficientes (nunca a última cópia).
+        match self
+            .store
+            .imr_prune_over_budget(me, crate::identity::now_ms(), &Default::default())
+        {
+            Ok(n) if n > 0 => debug!(evicted = n, "imr: evictou anúncios com réplicas sobrando"),
+            Ok(_) => {}
+            Err(e) => debug!(error = %e, "imr: evicção falhou"),
+        }
     }
 
     pub fn reannounce_files(&self) {

@@ -25,6 +25,15 @@ mod storage_groups;
 #[path = "storage_bots.rs"]
 mod storage_bots;
 
+#[path = "storage_guard.rs"]
+pub mod storage_guard;
+
+#[path = "replica.rs"]
+pub mod replica;
+
+#[path = "integrity.rs"]
+pub mod integrity;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::identity::Identity;
@@ -498,6 +507,28 @@ fn migrate(conn: &Connection) -> Result<()> {
         [],
     )?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+    // Registro de réplicas (Replica Intelligence) e de falhas de integridade
+    // (Data Integrity Guardian): tabelas novas, sempre criadas se ausentes.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS file_replicas (
+           content_id TEXT NOT NULL,
+           peer_fp TEXT NOT NULL,
+           verified_at INTEGER NOT NULL,
+           available INTEGER NOT NULL DEFAULT 1,
+           PRIMARY KEY(content_id, peer_fp)
+         );
+         CREATE INDEX IF NOT EXISTS idx_replicas_content ON file_replicas(content_id, verified_at);
+         CREATE INDEX IF NOT EXISTS idx_replicas_peer ON file_replicas(peer_fp);
+         CREATE TABLE IF NOT EXISTS integrity_failures (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           content_id TEXT NOT NULL,
+           peer_fp TEXT NOT NULL DEFAULT '',
+           kind TEXT NOT NULL,
+           detail TEXT NOT NULL DEFAULT '',
+           created_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_integrity_failures ON integrity_failures(content_id, created_at);",
+    )?;
     Ok(())
 }
 
@@ -705,6 +736,20 @@ impl Store {
     /// Anúncio sem renovação some em 30 dias; o spool de download incompleto
     /// continua com 7 dias, porque ali há bytes reais ocupando disco.
     pub const REMOTE_FILE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+    /// Contribuição de armazenamento (Parte 7.1): orçamento declarado pelo
+    /// usuário, entre 1 GB e 10 GB. É teto de aceitação, não alocação real.
+    pub const CONTRIBUTION_MIN_BYTES: i64 = 1_073_741_824;
+    pub const CONTRIBUTION_MAX_BYTES: i64 = 10 * 1_073_741_824;
+    pub const KV_STORAGE_CONTRIBUTION: &str = "storage.contribution_bytes";
+    /// Quota por dono configurável; o padrão é o teto legado de anúncios.
+    pub const KV_GUARD_OWNER_BYTES: &str = "storage.guard.owner_bytes";
+    /// Reserva declarada (bytes que o usuário tira da conta para outros usos).
+    pub const KV_GUARD_RESERVED_BYTES: &str = "storage.guard.reserved_bytes";
+    /// Alocação declarada por servidor: `storage.guard.server_alloc.<id>`.
+    pub const KV_GUARD_SERVER_ALLOC_PREFIX: &str = "storage.guard.server_alloc.";
+    /// Teto de registros no log de falhas de integridade.
+    pub const INTEGRITY_FAILURES_MAX: i64 = 1_000;
 }
 
 #[cfg(test)]

@@ -1,5 +1,9 @@
 // Comandos Tauri: migração de identidade por pareamento na LAN.
 // Irmão de lib.rs; o generate_handler! continua lá.
+// commands_devices fica aqui dentro para não mexer em lib.rs sem autorização.
+
+#[path = "commands_devices.rs"]
+pub mod commands_devices;
 
 use super::*;
 
@@ -249,13 +253,30 @@ pub(crate) async fn migration_source_send(
         .load_secret_hex()
         .filter(|blob| blob.len() >= 88)
         .ok_or("o cofre deste aparelho está vazio — não há chave para migrar")?;
+    // Autorização assinada pela identidade: precisa da chave em claro. Sem
+    // engine destravado nem keyring, a migração para com pedido honesto.
+    let secret_hex = match state
+        .engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        Some(eng) => eng.secret_hex(),
+        None => plaintext_secret(&store)
+            .ok_or("app bloqueado — desbloqueie com sua senha antes de autorizar a migração")?,
+    };
+    let kp = Keypair::from_secret_hex(&secret_hex).map_err(err)?;
+    if kp.fingerprint() != identity.fingerprint {
+        return Err("a chave destravada não corresponde à identidade deste aparelho".into());
+    }
     let payload = MigrationPayload {
         identity,
         vault_blob_hex,
         created_ms: now_ms(),
+        auth: None,
     };
     payload.validate().map_err(migration_msg)?;
-    let ack = migration::source_send(&parsed, &payload)
+    let ack = migration::source_send(&parsed, &payload, &kp)
         .await
         .map_err(migration_msg)?;
     tracing::info!(

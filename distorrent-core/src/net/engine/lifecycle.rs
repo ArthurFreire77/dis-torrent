@@ -90,6 +90,7 @@ impl NetworkEngine {
             attest_sent_at: StdMutex::new(HashMap::new()),
             attest_transcript: StdMutex::new(HashMap::new()),
             netlimiter: NetLimiter::from_env(),
+            resources: StdMutex::new(resource_manager::ResourceManager::default()),
             #[cfg(target_os = "linux")]
             voice: StdMutex::new(build_voice_media()),
             #[cfg(target_os = "linux")]
@@ -185,6 +186,7 @@ impl NetworkEngine {
             attest_sent_at: StdMutex::new(HashMap::new()),
             attest_transcript: StdMutex::new(HashMap::new()),
             netlimiter: NetLimiter::from_env(),
+            resources: StdMutex::new(resource_manager::ResourceManager::default()),
             #[cfg(target_os = "linux")]
             voice: StdMutex::new(build_voice_media()),
             #[cfg(target_os = "linux")]

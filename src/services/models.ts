@@ -146,6 +146,21 @@ export interface NetDiag {
   dht_ms: number
 }
 
+/** Linha de distribuição de réplicas (`replica.rs`, Parte 8). */
+export interface ReplicaDistributionRow {
+  content_id: string
+  peer_fp: string
+  verified_at: number
+  available: boolean
+}
+
+/** Relatório de réplicas do comando `storage_replica_report` (só app nativo). */
+export interface StorageReplicaReport {
+  /** [file_id, cópias verificadas] dos conteúdos com menos de 2 cópias. */
+  escassos: [string, number][]
+  distribuicao: ReplicaDistributionRow[]
+}
+
 export interface Conversation {
   id: string
   kind: 'dm' | 'group' | string
@@ -649,6 +664,8 @@ export interface DisTorrentServices {
   networkStatus(): Promise<NetworkStatusView>
   peersList(): Promise<PeerView[]>
   netDiag(): Promise<NetDiag>
+  /** Réplicas registradas (Parte 8); ausente fora do app nativo. */
+  storageReplicaReport?(): Promise<StorageReplicaReport>
   /** Estado real do firewall do Windows (só no app nativo). */
   firewallStatus(): Promise<FirewallStatus>
   /** Pede ao Windows para liberar o app; devolve o estado DEPOIS da tentativa. */
@@ -898,7 +915,7 @@ export interface DisTorrentServices {
 
   serverRulesGet(communityId: string): Promise<ServerRules>
   serverRulesSet(rules: ServerRules): Promise<void>
-  auditList(communityId: string, limit?: number): Promise<AuditEntry[]>
+  auditList(communityId: string, limit?: number, beforeCreatedAt?: number | null, beforeId?: string | null): Promise<AuditEntry[]>
   reputationGet(fp: string): Promise<ReputationView>
   safetyNumber(peerFp: string): Promise<string>
   moderate(communityId: string, action: ModerationAction, target: string, reason?: string): Promise<void>

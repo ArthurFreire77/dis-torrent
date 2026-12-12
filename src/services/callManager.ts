@@ -72,9 +72,11 @@ import {
   getStoredQuality,
   lowerQuality,
   isBadStatsSample,
+  buildCallTopologyAdvice,
   type CallQuality,
+  type CallTopologyAdvice,
 } from './callQuality'
-export type { CallQuality }
+export type { CallQuality, CallTopologyAdvice }
 export {
   TURN_URL_KEY,
   isValidTurnUrl,
@@ -2951,6 +2953,50 @@ export class CallManager {
       }
     } catch {  }
     return out
+  }
+
+  /** Topologia recomendada com métricas reais desta chamada; o app não tem SFU embutido. */
+  async getCallTopologyAdvice(): Promise<CallTopologyAdvice | null> {
+    try {
+      const info = this.activeCallInfo()
+      if (!info) return null
+      let worstLoss: number | null = null
+      let worstRtt: number | null = null
+      for (const [fp, pc] of this.pcs) {
+        try {
+          if ((pc as any).connectionState === 'closed') continue
+          const stats = this.lastStats.get(fp) ?? await pc.getStats()
+          if (stats) {
+            let pkts = 0
+            let lost = 0
+            stats.forEach((r: any) => {
+              try {
+                if (!r || r.type !== 'inbound-rtp') return
+                if (typeof r.packetsLost === 'number') lost += Math.max(0, r.packetsLost)
+                if (typeof r.packetsReceived === 'number') pkts += r.packetsReceived
+              } catch {  }
+            })
+            if (pkts + lost > 0) {
+              const pct = Math.round((lost / (pkts + lost)) * 1000) / 10
+              if (worstLoss === null || pct > worstLoss) worstLoss = pct
+            }
+          }
+        } catch {  }
+        const rep = this.iceReports.get(fp)
+        if (rep && typeof rep.rttMs === 'number' && rep.rttMs >= 0) {
+          if (worstRtt === null || rep.rttMs > worstRtt) worstRtt = rep.rttMs
+        }
+      }
+      // CPU/upload não são medidos aqui: ficam null (gap), nunca viram zero.
+      return buildCallTopologyAdvice({
+        participants: Math.max(1, info.participants.length),
+        latencyMs: worstRtt,
+        lossPct: worstLoss,
+        uploadKbps: null,
+        cpuLoad: null,
+        sfuAvailable: false,
+      })
+    } catch { return null }
   }
 
   canAccept(callId: string): string | null {

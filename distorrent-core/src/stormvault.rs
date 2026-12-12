@@ -792,6 +792,39 @@ pub fn prune_backup_files(
     Ok(removed)
 }
 
+/// Digest do arquivo de backup inteiro (blake3). Detecção incremental: dois
+/// cofres com o mesmo digest têm o MESMO conteúdo byte-a-byte — a criação de
+/// um novo backup pode pular a cópia sem reescrever o formato do container.
+pub fn backup_file_digest(path: &std::path::Path) -> Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(hex::encode(blake3::hash(&bytes).as_bytes()))
+}
+
+/// Procura um backup existente no diretório com o mesmo digest, ignorando o
+/// arquivo de origem. Devolve o nome do gêmeo, se houver.
+pub fn find_identical_backup(
+    dir: &std::path::Path,
+    digest: &str,
+    exclude_name: &str,
+) -> Option<String> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == exclude_name
+            || !name.starts_with("stormvault-")
+            || !name.ends_with(".stormvault")
+        {
+            continue;
+        }
+        if let Ok(d) = backup_file_digest(&entry.path()) {
+            if d.eq_ignore_ascii_case(digest) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1042,5 +1075,42 @@ mod tests {
     #[test]
     fn backup_file_name_formatavel() {
         assert!(backup_file_name(123).ends_with("123.stormvault"));
+    }
+
+    #[test]
+    fn digest_incremental_detecta_cofres_iguais_e_diferentes() {
+        let store = seeded_store();
+        let key = backup_key_for(&"cd".repeat(32));
+        let sealed = seal_with_key(&sample_data(&store), &key).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let a = backup_file_name(1_800_000_000_010);
+        let b = backup_file_name(1_800_000_000_011);
+        std::fs::write(dir.path().join(&a), &sealed).unwrap();
+        // Mesmo conteúdo com nome diferente: digest igual e gêmeo encontrado.
+        std::fs::write(dir.path().join(&b), &sealed).unwrap();
+        let digest = backup_file_digest(&dir.path().join(&a)).unwrap();
+        assert_eq!(
+            find_identical_backup(dir.path(), &digest, &a).as_deref(),
+            Some(b.as_str())
+        );
+        // Conteúdo alterado: nenhum gêmeo.
+        let mut tampered = sealed.clone();
+        let mid = tampered.len() / 2;
+        tampered[mid] ^= 0xFF;
+        let c = backup_file_name(1_800_000_000_012);
+        std::fs::write(dir.path().join(&c), &tampered).unwrap();
+        let digest_c = backup_file_digest(&dir.path().join(&c)).unwrap();
+        assert_ne!(digest_c, digest);
+        assert_eq!(find_identical_backup(dir.path(), &digest_c, &c), None);
+        // "a" é gêmeo legítimo de "b" (mesmo conteúdo); a exclusão de "b"
+        // não pode achar "b" a si mesmo, mas acha "a".
+        assert_eq!(
+            find_identical_backup(dir.path(), &digest, &b).as_deref(),
+            Some(a.as_str())
+        );
+        // Com só "a" no diretório e ele mesmo excluído, nada é achado.
+        std::fs::remove_file(dir.path().join(&b)).unwrap();
+        std::fs::remove_file(dir.path().join(&c)).unwrap();
+        assert_eq!(find_identical_backup(dir.path(), &digest, &a), None);
     }
 }

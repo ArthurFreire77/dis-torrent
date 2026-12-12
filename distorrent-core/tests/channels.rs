@@ -58,6 +58,7 @@ fn channel_create_exige_dono_e_comunidade_existente() {
         category,
         icon,
         is_public,
+        ..
     } = a.community_state_payload(&cid, None).unwrap()
     {
         store_b
@@ -284,6 +285,7 @@ fn community_full_sync_replica_estado_do_host() {
             category,
             icon,
             is_public,
+            ..
         } = a.community_state_payload(&cid, None).unwrap()
         {
             store_b
@@ -468,6 +470,7 @@ fn community_state_frame_serializa_com_campos_novos() {
         category: "jogos".into(),
         icon: "game".into(),
         is_public: true,
+        owner_transfer: None,
     };
     let json = serde_json::to_string(&frame).unwrap();
     let back: SecureFrame = serde_json::from_str(&json).unwrap();

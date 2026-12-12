@@ -4,6 +4,7 @@ import {
   probeVideoLimits,
   formatVideoLimits,
   type CallDiagnostics as PeerDiag,
+  type CallTopologyAdvice,
 } from '../services/callManager'
 
 import { themedPalette } from '../shared/theme'
@@ -24,6 +25,7 @@ export default function CallDiagnostics({ compact = false }: { compact?: boolean
   const [cause, setCause] = useState<string>('')
   const [rung, setRung] = useState<string>('n/d')
   const [limits, setLimits] = useState<string | null>(null)
+  const [topo, setTopo] = useState<CallTopologyAdvice | null>(null)
   const [tick, setTick] = useState(0)
 
   useEffect(() => {
@@ -36,6 +38,7 @@ export default function CallDiagnostics({ compact = false }: { compact?: boolean
         setRows(Array.isArray(d) ? d : [])
         try { setCause(callManager.getCallFailureReason()) } catch {  }
         try { setRung(callManager.getRungSummary()) } catch {  }
+        try { setTopo(await callManager.getCallTopologyAdvice().catch(() => null)) } catch {  }
         try {
           const anyMgr = callManager as any
           const stream: MediaStream | null = anyMgr?.localStream ?? null
@@ -102,7 +105,45 @@ export default function CallDiagnostics({ compact = false }: { compact?: boolean
           causa: {cause}
         </div>
       )}
+      <CallTopologyPanel topo={topo} />
       <ScreenShareDebug compact={compact} />
+    </div>
+  )
+}
+
+function topologyLabel(topology: CallTopologyAdvice['topology']): string {
+  if (topology === 'p2p') return 'P2P direto'
+  if (topology === 'mesh') return 'malha (mesh)'
+  if (topology === 'sfu') return 'SFU/relay'
+  return 'recusada'
+}
+
+function CallTopologyPanel({ topo }: { topo: CallTopologyAdvice | null }) {
+  if (!topo) return null
+  const color = topo.severity === 'ok' ? t.green : topo.severity === 'aviso' ? t.yellow : t.red
+  return (
+    <div
+      data-testid="call-topology"
+      role="status"
+      aria-live="polite"
+      style={{
+        marginTop: 6, borderRadius: 8, padding: '6px 10px',
+        border: `1px solid ${topo.severity === 'ok' ? t.border : color}55`,
+        background: topo.severity === 'aviso' ? '#2a1f0a' : topo.severity === 'bloqueio' ? '#3a1f22' : 'transparent',
+      }}
+    >
+      <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1, color: t.muted }}>TOPOLOGIA DA CHAMADA</div>
+      <div style={{ fontSize: 11, fontWeight: 800, color }}>
+        modo: {topologyLabel(topo.topology)}
+        {topo.meshOverloaded ? ' — malha acima do teto seguro' : ''}
+        {topo.severity === 'bloqueio' ? ' — entrada bloqueada' : ''}
+      </div>
+      <div style={{ fontSize: 11, color: t.muted }}>{topo.reason}</div>
+      {topo.gaps.length > 0 && (
+        <div style={{ fontSize: 10, color: t.muted }}>
+          métricas não medidas (não assumidas): {topo.gaps.join(', ')}
+        </div>
+      )}
     </div>
   )
 }

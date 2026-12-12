@@ -2,16 +2,104 @@
 
 use super::*;
 
+/// Teto de tentativas por janela (self-healing, DI 9.4): martelar um par
+/// morto para sempre não é recuperação, é flooding. Estourou o teto, espera
+/// a janela deslizar e volta — sem ciclo infinito de reconexão.
+pub(super) const SELFHEAL_MAX_ATTEMPTS: u32 = 30;
+pub(super) const SELFHEAL_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+pub(super) struct AttemptWindow {
+    stamps: VecDeque<i64>,
+    max: u32,
+    window_ms: i64,
+}
+
+impl AttemptWindow {
+    pub(super) fn new(max: u32, window_ms: i64) -> Self {
+        Self {
+            stamps: VecDeque::new(),
+            max,
+            window_ms,
+        }
+    }
+
+    fn poda(&mut self, now_ms: i64) {
+        while let Some(&t) = self.stamps.front() {
+            if now_ms.saturating_sub(t) < self.window_ms {
+                break;
+            }
+            self.stamps.pop_front();
+        }
+    }
+
+    /// Falha registrada conta como tentativa.
+    pub(super) fn record(&mut self, now_ms: i64) {
+        self.poda(now_ms);
+        self.stamps.push_back(now_ms);
+        if self.stamps.len() > self.max as usize * 2 {
+            self.stamps.clear();
+        }
+    }
+
+    pub(super) fn allowed(&mut self, now_ms: i64) -> bool {
+        self.poda(now_ms);
+        (self.stamps.len() as u32) < self.max
+    }
+
+    /// Quanto falta para a janela liberar; nada a esperar devolve zero.
+    pub(super) fn wait_ms(&self, now_ms: i64) -> i64 {
+        let Some(oldest) = self.stamps.front().copied() else {
+            return 0;
+        };
+        oldest + self.window_ms - now_ms
+    }
+
+    /// Sucesso limpa o orçamento: peer vivo não deve herdar punição.
+    pub(super) fn clear(&mut self) {
+        self.stamps.clear();
+    }
+}
+
+/// Backoff com teto e jitter: evita que todo par reconecte em sincronia.
+pub(super) fn backoff_with_jitter(base: Duration, cap: Duration) -> Duration {
+    let capped = base.min(cap);
+    let half = (capped / 2).max(Duration::from_millis(1));
+    use rand::Rng;
+    capped + Duration::from_millis(rand::thread_rng().gen_range(0..half.as_millis() as u64))
+}
+
+/// Espera honesta com orçamento esgotado: entre 15 s e 90 s por ciclo.
+pub(super) fn budget_wait(wait_ms: i64) -> Duration {
+    Duration::from_millis(wait_ms.clamp(15_000, 90_000) as u64)
+}
+
 pub(super) async fn connect_and_maintain(
     engine: Arc<NetworkEngine>,
     target: ConnTarget,
     expected_fp: Option<String>,
 ) {
     let mut backoff = Duration::from_secs(1);
+    let mut budget = AttemptWindow::new(SELFHEAL_MAX_ATTEMPTS, SELFHEAL_WINDOW_MS);
     let cancel = engine.cancel_tx.subscribe();
     loop {
         if cancelled(&cancel) {
             return;
+        }
+        let now_ms = crate::identity::now_ms();
+        if !budget.allowed(now_ms) {
+            // Estado honesto: orçamento esgotado não é "conectando", é espera.
+            if let Some(fp) = &expected_fp {
+                engine.diag_update(fp, |d| {
+                    d.last_direct_err = Some(format!(
+                        "orçamento de {} tentativas/10 min esgotado — aguardando janela",
+                        SELFHEAL_MAX_ATTEMPTS
+                    ));
+                });
+            }
+            let wait = budget_wait(budget.wait_ms(now_ms));
+            debug!(target = ?target, wait_ms = wait.as_millis() as u64, "self-healing: orçamento de dial esgotado — esperando");
+            sleep(wait).await;
+            continue;
         }
         let dial_slot = match engine.netlimiter.try_dial_slot() {
             Some(g) => g,
@@ -112,10 +200,12 @@ pub(super) async fn connect_and_maintain(
                     sleep(Duration::from_secs(3)).await;
                     continue;
                 }
+                budget.clear();
                 set_link_state(&engine, &fp, PeerLinkState::Reconnecting);
             }
             Err(e) => {
                 debug!(target = ?target, "conexão falhou: {e}");
+                budget.record(crate::identity::now_ms());
                 if let Some(fp) = &expected_fp {
                     engine.diag_record_direct_err(
                         fp,
@@ -175,7 +265,72 @@ pub(super) async fn connect_and_maintain(
             }
         }
         drop(dial_slot);
-        sleep(backoff).await;
+        sleep(backoff_with_jitter(backoff, RECONNECT_BACKOFF_MAX)).await;
         backoff = (backoff * 2).min(RECONNECT_BACKOFF_MAX);
+    }
+}
+
+#[cfg(test)]
+mod selfheal_tests {
+    use super::{
+        backoff_with_jitter, budget_wait, AttemptWindow, SELFHEAL_MAX_ATTEMPTS, SELFHEAL_WINDOW_MS,
+    };
+
+    #[test]
+    fn teto_de_tentativas_bloqueia_e_janela_libera_de_novo() {
+        let mut w = AttemptWindow::new(3, 10_000);
+        assert!(w.allowed(0));
+        for t in [1_000, 2_000, 3_000] {
+            w.record(t);
+        }
+        assert!(!w.allowed(4_000));
+        // Janela desliza: a primeira tentativa sai da conta.
+        assert!(w.allowed(11_001));
+        w.record(11_001);
+        assert!(!w.allowed(11_500));
+    }
+
+    #[test]
+    fn constante_de_fabrica_respeita_teto_por_janela() {
+        let mut w = AttemptWindow::new(SELFHEAL_MAX_ATTEMPTS, SELFHEAL_WINDOW_MS);
+        let base = crate::identity::now_ms();
+        for i in 0..SELFHEAL_MAX_ATTEMPTS {
+            assert!(w.allowed(base + i as i64 * 1000));
+            w.record(base + i as i64 * 1000);
+        }
+        assert!(!w.allowed(base + SELFHEAL_MAX_ATTEMPTS as i64 * 1000));
+    }
+
+    #[test]
+    fn sucesso_limpa_o_orcamento() {
+        let mut w = AttemptWindow::new(2, 10_000);
+        w.record(0);
+        w.record(100);
+        assert!(!w.allowed(200));
+        w.clear();
+        assert!(w.allowed(200));
+        assert_eq!(w.wait_ms(200), 0);
+    }
+
+    #[test]
+    fn espera_do_orcamento_fica_no_clamp() {
+        assert_eq!(budget_wait(0), std::time::Duration::from_millis(15_000));
+        assert_eq!(
+            budget_wait(500_000),
+            std::time::Duration::from_millis(90_000)
+        );
+        assert_eq!(
+            budget_wait(40_000),
+            std::time::Duration::from_millis(40_000)
+        );
+    }
+
+    #[test]
+    fn backoff_tem_teto_e_nunca_encolhe_abaixo_da_base() {
+        let cap = std::time::Duration::from_secs(15);
+        let d = backoff_with_jitter(std::time::Duration::from_secs(3600), cap);
+        assert!(d >= cap && d <= cap * 3 / 2);
+        let pequeno = backoff_with_jitter(std::time::Duration::from_secs(1), cap);
+        assert!(pequeno >= std::time::Duration::from_secs(1));
     }
 }

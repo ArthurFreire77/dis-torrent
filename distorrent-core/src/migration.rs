@@ -17,12 +17,16 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::identity::{fingerprint_matches, now_ms, Identity};
+use crate::identity::{fingerprint_matches, now_ms, Identity, Keypair};
 use crate::{DistorrentError, Result};
 
 pub const CODE_PREFIX: &str = "distorrent://migrate?code=";
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 pub const SESSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub const AUTH_NONCE_LEN: usize = 16;
+/// ACK significa "recebido e validado": a importação real depende da
+/// confirmação do usuário no aparelho novo (migration_host_confirm).
+pub const ACK_MEANING: &str = "recebido e validado (nao garante importacao)";
 
 const CODE_VERSION: &str = "DTMIG1";
 const CODE_MAX_LEN: usize = 1024;
@@ -350,10 +354,79 @@ pub struct MigrationPayload {
     pub identity: Identity,
     pub vault_blob_hex: String,
     pub created_ms: i64,
+    #[serde(default)]
+    pub auth: Option<MigrationAuthorization>,
+}
+
+pub const AUTH_DOMAIN: &[u8] = b"distorrent/migration/v1/authorize";
+
+/// Autorização explícita do dono: assinada pela chave da identidade que está
+/// sendo migrada, vinculada às duas chaves efêmeras da sessão. Um interceptador
+/// do código não consegue migrar identidade alheia sem a chave privada.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MigrationAuthorization {
+    pub host_eph_hex: String,
+    pub source_eph_hex: String,
+    pub nonce_hex: String,
+    pub sig_hex: String,
+}
+
+impl MigrationAuthorization {
+    fn message(&self, created_ms: i64) -> Result<Vec<u8>> {
+        let host = hex::decode(&self.host_eph_hex).map_err(|_| crypto_err("host eph inválido"))?;
+        let source =
+            hex::decode(&self.source_eph_hex).map_err(|_| crypto_err("source eph inválido"))?;
+        let nonce = hex::decode(&self.nonce_hex).map_err(|_| crypto_err("nonce inválido"))?;
+        if host.len() != 32 || source.len() != 32 || nonce.len() != AUTH_NONCE_LEN {
+            return Err(crypto_err("campos da autorização com tamanho errado"));
+        }
+        let mut msg = Vec::with_capacity(AUTH_DOMAIN.len() + 32 + 32 + AUTH_NONCE_LEN + 8);
+        msg.extend_from_slice(AUTH_DOMAIN);
+        msg.extend_from_slice(&host);
+        msg.extend_from_slice(&source);
+        msg.extend_from_slice(&nonce);
+        msg.extend_from_slice(&created_ms.to_be_bytes());
+        Ok(msg)
+    }
+
+    pub fn sign(
+        kp: &Keypair,
+        host_eph: &[u8; 32],
+        source_eph: &[u8; 32],
+        nonce: &[u8; AUTH_NONCE_LEN],
+        created_ms: i64,
+    ) -> Result<Self> {
+        let auth = Self {
+            host_eph_hex: hex::encode(host_eph),
+            source_eph_hex: hex::encode(source_eph),
+            nonce_hex: hex::encode(nonce),
+            sig_hex: String::new(),
+        };
+        let msg = auth.message(created_ms)?;
+        Ok(Self {
+            sig_hex: kp.sign(&msg),
+            ..auth
+        })
+    }
+
+    pub fn verify(&self, pubkey_hex: &str, created_ms: i64) -> Result<()> {
+        let msg = self.message(created_ms)?;
+        if !Keypair::verify(pubkey_hex, &msg, &self.sig_hex)? {
+            return Err(protocol_err(
+                "assinatura de autorização da migração não confere",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl MigrationPayload {
     pub fn validate(&self) -> Result<()> {
+        let auth = self
+            .auth
+            .as_ref()
+            .ok_or_else(|| protocol_err("migração sem autorização assinada da identidade"))?;
+        auth.verify(&self.identity.pubkey_hex, self.created_ms)?;
         if self.identity.fingerprint.is_empty() {
             return Err(protocol_err("identidade sem fingerprint"));
         }
@@ -443,6 +516,7 @@ impl HostSetup {
             listener,
             secret,
             host_eph,
+            host_pub,
             ..
         } = self;
         let (mut stream, _peer) = tokio::time::timeout(timeout, listener.accept())
@@ -477,6 +551,18 @@ impl HostSetup {
             let payload: MigrationPayload = serde_json::from_slice(&frame)
                 .map_err(|_| protocol_err("payload da migração ilegível"))?;
             payload.validate()?;
+            // A autorização tem que descrever ESTA sessão, não outra.
+            let auth = payload
+                .auth
+                .as_ref()
+                .ok_or_else(|| protocol_err("migração sem autorização assinada da identidade"))?;
+            if auth.host_eph_hex != hex::encode(host_pub)
+                || auth.source_eph_hex != hex::encode(peer_eph)
+            {
+                return Err(protocol_err(
+                    "autorização da migração não corresponde a esta sessão",
+                ));
+            }
             let ack = MigrationAck {
                 ok: true,
                 fingerprint: payload.identity.fingerprint.clone(),
@@ -494,8 +580,15 @@ impl HostSetup {
 }
 
 /// Lado antigo: conecta, faz o handshake e envia identidade + cofre. Só retorna
-/// depois do ACK cifrado do destino.
-pub async fn source_send(code: &PairingCode, payload: &MigrationPayload) -> Result<MigrationAck> {
+/// depois do ACK cifrado do destino — que significa "recebido e validado", não
+/// "importado": a gravação só acontece após a confirmação do usuário no destino.
+/// A autorização é assinada pela chave da identidade: prova de quem envia é o
+/// dono, sem transmitir a chave privada.
+pub async fn source_send(
+    code: &PairingCode,
+    payload: &MigrationPayload,
+    kp: &Keypair,
+) -> Result<MigrationAck> {
     payload.validate()?;
     if code.is_expired() {
         return Err(protocol_err("código de pareamento expirado"));
@@ -510,6 +603,17 @@ pub async fn source_send(code: &PairingCode, payload: &MigrationPayload) -> Resu
         stream.set_nodelay(true).ok();
         let (source_eph, source_pub) = ephemeral_keypair();
         let nonce_source = random_nonce();
+        // A mesma efêmera e o mesmo nonce que o hello anuncia entram na assinatura.
+        let auth = MigrationAuthorization::sign(
+            kp,
+            &host_pub,
+            &source_pub,
+            &nonce_source,
+            payload.created_ms,
+        )?;
+        let mut wire = payload.clone();
+        wire.auth = Some(auth);
+        wire.validate()?;
         let mut hello = [0u8; HANDSHAKE_LEN];
         hello[..32].copy_from_slice(&source_pub);
         hello[32..].copy_from_slice(&nonce_source);
@@ -528,7 +632,7 @@ pub async fn source_send(code: &PairingCode, payload: &MigrationPayload) -> Resu
             &nonce_host,
             SessionRole::Source,
         )?;
-        let body = serde_json::to_vec(payload)
+        let body = serde_json::to_vec(&wire)
             .map_err(|_| protocol_err("falha ao montar o payload da migração"))?;
         write_frame(&mut stream, &mut cipher, &body).await?;
         let ack_frame = read_frame(&mut stream, &mut cipher).await?;
@@ -556,13 +660,28 @@ mod tests {
     }
 
     fn sample_payload() -> MigrationPayload {
-        let kp = Keypair::generate();
+        sample_payload_with_kp(&Keypair::generate())
+    }
+
+    fn sample_payload_with_kp(kp: &Keypair) -> MigrationPayload {
         let blob = seal_secret(&kp.secret_hex(), "senha-migracao-123").unwrap();
-        MigrationPayload {
+        let mut payload = MigrationPayload {
             identity: kp.identity("aparelho-antigo"),
             vault_blob_hex: hex::encode(blob),
             created_ms: now_ms(),
-        }
+            auth: None,
+        };
+        payload.auth = Some(
+            MigrationAuthorization::sign(
+                kp,
+                &[1u8; 32],
+                &[2u8; 32],
+                &[3u8; AUTH_NONCE_LEN],
+                payload.created_ms,
+            )
+            .unwrap(),
+        );
+        payload
     }
 
     #[test]
@@ -792,13 +911,14 @@ mod tests {
             .await
             .unwrap();
         let code = setup.code.clone();
-        let expected = sample_payload();
+        let kp = Keypair::generate();
+        let expected = sample_payload_with_kp(&kp);
         let host = tokio::spawn(async move {
             let received = setup.accept_once(Duration::from_secs(10)).await?;
             let preview = MigrationPreview::from(&received);
             Ok::<_, DistorrentError>((preview, received))
         });
-        let ack = source_send(&code, &expected).await.unwrap();
+        let ack = source_send(&code, &expected, &kp).await.unwrap();
         assert_eq!(ack.fingerprint, expected.identity.fingerprint);
 
         let (preview, received) = host.await.unwrap().unwrap();
@@ -806,6 +926,108 @@ mod tests {
         assert_eq!(preview.fingerprint, expected.identity.fingerprint);
         assert_eq!(received.identity, expected.identity);
         assert_eq!(received.vault_blob_hex, expected.vault_blob_hex);
+        assert!(received.auth.is_some());
+    }
+
+    #[test]
+    fn payload_without_authorization_is_rejected() {
+        let kp = Keypair::generate();
+        let blob = seal_secret(&kp.secret_hex(), "senha-migracao-123").unwrap();
+        let payload = MigrationPayload {
+            identity: kp.identity("aparelho"),
+            vault_blob_hex: hex::encode(blob),
+            created_ms: now_ms(),
+            auth: None,
+        };
+        assert!(payload.validate().is_err());
+    }
+
+    #[test]
+    fn authorization_covers_identity_session_and_nonce() {
+        let kp = Keypair::generate();
+        let auth = MigrationAuthorization::sign(
+            &kp,
+            &[7u8; 32],
+            &[8u8; 32],
+            &[9u8; AUTH_NONCE_LEN],
+            12345,
+        )
+        .unwrap();
+        assert!(auth.verify(&kp.public_hex(), 12345).is_ok());
+        // Outro dono, outro nonce, outra sessão ou outro momento: tudo falha.
+        assert!(auth
+            .verify(&Keypair::generate().public_hex(), 12345)
+            .is_err());
+        let mut other_nonce = auth.clone();
+        other_nonce.nonce_hex = hex::encode([1u8; AUTH_NONCE_LEN]);
+        assert!(other_nonce.verify(&kp.public_hex(), 12345).is_err());
+        assert!(auth.verify(&kp.public_hex(), 12346).is_err());
+        let mut tampered = auth.clone();
+        let last = tampered.sig_hex.len() - 1;
+        tampered.sig_hex.replace_range(
+            last..,
+            if tampered.sig_hex.ends_with('0') {
+                "1"
+            } else {
+                "0"
+            },
+        );
+        assert!(tampered.verify(&kp.public_hex(), 12345).is_err());
+    }
+
+    #[tokio::test]
+    async fn host_rejects_authorization_bound_to_other_session() {
+        let setup = host_setup(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST)
+            .await
+            .unwrap();
+        let other_host_eph = host_setup(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST)
+            .await
+            .unwrap()
+            .host_pub;
+        let addr = setup.code.addr();
+        let host_pub = setup.host_pub;
+        let secret = setup.code.secret;
+        let kp = Keypair::generate();
+        let payload = sample_payload_with_kp(&kp);
+        let host = tokio::spawn(async move { setup.accept_once(Duration::from_secs(5)).await });
+        let (source_eph, source_pub) = ephemeral_keypair();
+        let nonce_source = random_nonce();
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut hello = [0u8; HANDSHAKE_LEN];
+        hello[..32].copy_from_slice(&source_pub);
+        hello[32..].copy_from_slice(&nonce_source);
+        stream.write_all(&hello).await.unwrap();
+        let mut nonce_host = [0u8; NONCE_LEN];
+        stream.read_exact(&mut nonce_host).await.unwrap();
+        let shared = source_eph.diffie_hellman(&x25519_dalek::PublicKey::from(host_pub));
+        assert!(shared.was_contributory());
+        let mut cipher = SessionCipher::derive(
+            &secret,
+            shared.as_bytes(),
+            &nonce_source,
+            &nonce_host,
+            SessionRole::Source,
+        )
+        .unwrap();
+        // Assinatura válida, mas para OUTRA sessão: o destino recusa.
+        let mut wire = payload.clone();
+        wire.auth = Some(
+            MigrationAuthorization::sign(
+                &kp,
+                &other_host_eph,
+                &source_pub,
+                &nonce_source,
+                payload.created_ms,
+            )
+            .unwrap(),
+        );
+        let body = serde_json::to_vec(&wire).unwrap();
+        let _ = write_frame(&mut stream, &mut cipher, &body).await;
+        let result = host.await.unwrap();
+        assert!(matches!(
+            result,
+            Err(DistorrentError::Protocol(m)) if m.contains("sessão")
+        ));
     }
 
     #[tokio::test]

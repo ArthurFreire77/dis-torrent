@@ -21,6 +21,12 @@ mod bots_url;
 #[allow(dead_code)]
 mod bots_parse;
 
+// Apps P2P: manifesto assinado, permissões e limites. Verificação apenas —
+// nada aqui executa código de app (não é sandbox de SO).
+#[path = "bots_apps.rs"]
+#[allow(dead_code)]
+mod apps;
+
 use bots_render::{render, RenderCtx};
 // Itens consumidos pelos testes deste módulo e pelo host (via `crate::bots`);
 // o `check --lib` sem cfg(test) não os vê.
@@ -31,6 +37,14 @@ pub use bots_render::normalize;
 use bots_url::url_ok;
 // Usado pelo host (src-tauri) para validar a URL antes de qualquer request.
 pub use bots_url::{host_allowed, is_private_host, url_allowed};
+// Apps: reexportado para o host e para os testes de integração.
+pub use apps::{
+    api_version_compatible, is_known_permission, permission_description, valid_rel_path,
+    verify_file, AppLimits, AppManifestBody, AppRegistry, InstalledApp, PublisherDirectory, SemVer,
+    SignedAppManifest, UsageLedger, VerifiedApp, APP_API_SUPPORTED, APP_FILE_BYTES_MAX, APP_FORMAT,
+    APP_MANIFEST_MAX, APP_NET_DAILY_MAX_BYTES, APP_NET_WINDOW_MS, APP_STORAGE_MAX_BYTES,
+    KNOWN_PERMISSIONS,
+};
 
 use unicode_normalization::UnicodeNormalization;
 

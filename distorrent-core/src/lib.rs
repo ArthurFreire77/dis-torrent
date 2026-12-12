@@ -2,6 +2,7 @@ pub mod antispam;
 pub mod authlimit;
 pub mod bots;
 pub mod cache;
+pub mod device_registry;
 pub mod group_trash;
 pub mod identity;
 pub mod media;

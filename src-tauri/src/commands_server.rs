@@ -467,10 +467,17 @@ pub(crate) fn server_rules_set(
 pub(crate) fn audit_list(
     community_id: String,
     limit: Option<i64>,
+    before_created_at: Option<i64>,
+    before_id: Option<String>,
     state: State<AppState>,
 ) -> Result<Vec<distorrent_core::moderation::AuditEntry>, String> {
     engine(&state)?
-        .audit_list(community_id.trim(), limit.unwrap_or(100))
+        .audit_list(
+            community_id.trim(),
+            limit.unwrap_or(100),
+            before_created_at,
+            before_id.as_deref(),
+        )
         .map_err(err)
 }
 

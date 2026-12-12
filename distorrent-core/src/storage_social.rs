@@ -247,23 +247,58 @@ impl Store {
         community_id: &str,
         limit: i64,
     ) -> Result<Vec<crate::moderation::AuditEntry>> {
+        self.list_audit_page(community_id, limit, None, None)
+    }
+
+    /// Página determinística por (created_at DESC, id DESC). O cursor é
+    /// exclusivo: entradas estritamente mais antigas que (before_created_at,
+    /// before_id). Ids são hex fixo de 32 chars, então a comparação textual
+    /// equivale à numérica.
+    pub fn list_audit_page(
+        &self,
+        community_id: &str,
+        limit: i64,
+        before_created_at: Option<i64>,
+        before_id: Option<&str>,
+    ) -> Result<Vec<crate::moderation::AuditEntry>> {
+        if before_created_at.is_some() != before_id.is_some() {
+            return Err(DistorrentError::Protocol(
+                "cursor de paginação incompleto".into(),
+            ));
+        }
+        if let Some(id) = before_id {
+            if id.is_empty() || id.len() > 64 {
+                return Err(DistorrentError::Protocol("cursor inválido".into()));
+            }
+        }
         let conn = self.locked();
-        let mut st = conn.prepare(
-            "SELECT id,community_id,actor_fp,action,target_fp,reason,created_at FROM audit_log WHERE community_id=?1 ORDER BY created_at DESC LIMIT ?2",
-        )?;
-        let rows = st
-            .query_map(params![community_id, limit.max(1).min(500)], |r| {
-                Ok(crate::moderation::AuditEntry {
-                    id: r.get(0)?,
-                    community_id: r.get(1)?,
-                    actor_fp: r.get(2)?,
-                    action: r.get(3)?,
-                    target_fp: r.get(4)?,
-                    reason: r.get(5)?,
-                    created_at: r.get(6)?,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let sql = match before_created_at {
+            Some(_) => "SELECT id,community_id,actor_fp,action,target_fp,reason,created_at FROM audit_log \
+                        WHERE community_id=?1 AND (created_at < ?2 OR (created_at = ?2 AND id < ?3)) \
+                        ORDER BY created_at DESC, id DESC LIMIT ?4",
+            None => "SELECT id,community_id,actor_fp,action,target_fp,reason,created_at FROM audit_log \
+                     WHERE community_id=?1 ORDER BY created_at DESC, id DESC LIMIT ?2",
+        };
+        let mut st = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row| {
+            Ok(crate::moderation::AuditEntry {
+                id: r.get(0)?,
+                community_id: r.get(1)?,
+                actor_fp: r.get(2)?,
+                action: r.get(3)?,
+                target_fp: r.get(4)?,
+                reason: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        };
+        let rows = match (before_created_at, before_id) {
+            (Some(ts), Some(id)) => st
+                .query_map(params![community_id, ts, id, limit.clamp(1, 500)], map_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            _ => st
+                .query_map(params![community_id, limit.clamp(1, 500)], map_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+        };
         Ok(rows)
     }
 

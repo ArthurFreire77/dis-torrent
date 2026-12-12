@@ -525,6 +525,10 @@ fn substituir_e_reiniciar(
 ) -> Result<bool, String> {
     use std::os::unix::fs::PermissionsExt as _;
 
+    // Marcador de rollback: o AppImage anterior fica guardado para restauração.
+    if let Err(e) = preservar_anterior(destino) {
+        eprintln!("update: não guardei o AppImage anterior ({e}) — seguindo sem backup");
+    }
     let temp = destino.with_file_name(format!(
         ".{}.novo-{}",
         destino

@@ -69,3 +69,168 @@ export function lowerQuality(q: CallQuality): CallQuality | null {
 export function isBadStatsSample(packetsLostDelta: number, jitter: number): boolean {
   return packetsLostDelta > 20 || jitter > 0.1
 }
+
+// --- Chamadas adaptativas (DI Parte 17.1) ---
+
+export type CallTopology = 'p2p' | 'mesh' | 'sfu' | 'refuse'
+
+export interface CallTopologyInput {
+  participants: number
+  latencyMs?: number | null
+  lossPct?: number | null
+  uploadKbps?: number | null
+  cpuLoad?: number | null
+  /** true só se houver SFU/relay comunitário REALMENTE anunciado; o app não tem SFU embutido. */
+  sfuAvailable?: boolean
+  /** true se a mídia não pode passar por terceiro (SFU/relay fora de questão). */
+  privacySensitive?: boolean
+}
+
+export interface CallTopologyDecision {
+  topology: CallTopology
+  reason: string
+  /** Métricas ausentes na decisão; desconhecido nunca vira zero. */
+  gaps: string[]
+}
+
+export const MESH_SAFE_MAX = 6
+export const MESH_STREAM_KBPS = 1200
+export const CALL_PARTICIPANT_HARD_MAX = 50
+
+const finite = (v: number | null | undefined): v is number =>
+  typeof v === 'number' && Number.isFinite(v)
+
+export function chooseCallTopology(input: CallTopologyInput): CallTopologyDecision {
+  const gaps: string[] = []
+  if (!finite(input.latencyMs)) gaps.push('latencyMs')
+  if (!finite(input.lossPct)) gaps.push('lossPct')
+  if (!finite(input.uploadKbps)) gaps.push('uploadKbps')
+  if (!finite(input.cpuLoad)) gaps.push('cpuLoad')
+
+  const n = input.participants
+  if (!Number.isInteger(n) || n < 1 || n > CALL_PARTICIPANT_HARD_MAX) {
+    return {
+      topology: 'refuse',
+      reason: 'quantidade de participantes inválida ou acima do limite testado',
+      gaps,
+    }
+  }
+  if (finite(input.lossPct) && (input.lossPct as number) > 25) {
+    return {
+      topology: 'refuse',
+      reason: 'perda de pacote acima de 25% inviabiliza mídia; recusando em vez de prometer qualidade',
+      gaps,
+    }
+  }
+  if (n === 1) return { topology: 'p2p', reason: 'sem outro participante', gaps }
+  if (n === 2) {
+    return {
+      topology: 'p2p',
+      reason: '1:1 é P2P direto: menor latência e sem terceiro no caminho',
+      gaps,
+    }
+  }
+
+  const cpu = finite(input.cpuLoad) ? (input.cpuLoad as number) : null
+  const cap = cpu !== null && cpu > 0.8 ? 4 : MESH_SAFE_MAX
+  const privacy = input.privacySensitive === true
+  const sfu = input.sfuAvailable === true && !privacy
+
+  if (n <= cap) {
+    if (finite(input.uploadKbps)) {
+      const upload = input.uploadKbps as number
+      const preciso = n * MESH_STREAM_KBPS
+      if (upload < preciso) {
+        if (sfu) {
+          return {
+            topology: 'sfu',
+            reason: `upload de ${Math.round(upload)} kbps não sustenta mesh de ${n}; usando SFU/relay comunitário anunciado`,
+            gaps,
+          }
+        }
+        return {
+          topology: 'refuse',
+          reason: `upload insuficiente para mesh de ${n} (~${preciso} kbps) e sem SFU/relay disponível`,
+          gaps,
+        }
+      }
+    }
+    return {
+      topology: 'mesh',
+      reason: `${n} participantes cabem na malha segura (teto ${cap})`,
+      gaps,
+    }
+  }
+
+  if (privacy) {
+    return {
+      topology: 'refuse',
+      reason: `acima de ${cap} participantes a malha sobrecarrega e a privacidade impede SFU/relay`,
+      gaps,
+    }
+  }
+  if (input.sfuAvailable === true) {
+    return {
+      topology: 'sfu',
+      reason: `${n} participantes excedem a malha segura (${cap}); encaminhando pelo SFU/relay comunitário`,
+      gaps,
+    }
+  }
+  return {
+    topology: 'refuse',
+    reason: `${n} participantes excedem a malha segura (${cap}) e não há SFU/relay comunitário anunciado`,
+    gaps,
+  }
+}
+
+export type CallTopologySeverity = 'ok' | 'aviso' | 'bloqueio'
+
+export interface CallTopologyAdvice {
+  /** Decisão efetiva: malha de 7..limite segue funcionando, com aviso em vez de recusa. */
+  topology: CallTopology
+  /** Decisão crua de chooseCallTopology, mantida para diagnóstico honesto. */
+  rawTopology: CallTopology
+  severity: CallTopologySeverity
+  /** true quando a malha recomendada excede o teto seguro sem SFU real. */
+  meshOverloaded: boolean
+  reason: string
+  gaps: string[]
+}
+
+export function buildCallTopologyAdvice(input: CallTopologyInput): CallTopologyAdvice {
+  const decision = chooseCallTopology(input)
+  const n = input.participants
+  const entradaInvalida = !Number.isInteger(n) || n < 1 || n > CALL_PARTICIPANT_HARD_MAX
+  const perdaAlta = finite(input.lossPct) && (input.lossPct as number) > 25
+  if (entradaInvalida || perdaAlta) {
+    return {
+      topology: decision.topology,
+      rawTopology: decision.topology,
+      severity: 'bloqueio',
+      meshOverloaded: false,
+      reason: decision.reason,
+      gaps: decision.gaps,
+    }
+  }
+  if (decision.topology === 'refuse') {
+    // Chamadas 7..16 sem SFU já funcionam hoje em malha: vira aviso, não bloqueio.
+    const cpu = finite(input.cpuLoad) ? (input.cpuLoad as number) : null
+    const cap = cpu !== null && cpu > 0.8 ? 4 : MESH_SAFE_MAX
+    return {
+      topology: 'mesh',
+      rawTopology: decision.topology,
+      severity: 'aviso',
+      meshOverloaded: n > cap,
+      reason: decision.reason,
+      gaps: decision.gaps,
+    }
+  }
+  return {
+    topology: decision.topology,
+    rawTopology: decision.topology,
+    severity: 'ok',
+    meshOverloaded: false,
+    reason: decision.reason,
+    gaps: decision.gaps,
+  }
+}

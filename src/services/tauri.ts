@@ -67,6 +67,7 @@ export const tauriServices: DisTorrentServices = {
   peersList: () => invoke<PeerView[]>('peers_list'),
 
   netDiag: () => invoke<import('./models').NetDiag>('net_diag'),
+  storageReplicaReport: () => invoke<import('./models').StorageReplicaReport>('storage_replica_report'),
   firewallStatus: () => invoke<import('./models').FirewallStatus>('network_firewall_status'),
   firewallAllow: () => invoke<import('./models').FirewallStatus>('network_firewall_allow'),
   openFirewallConsole: () => invoke<import('./models').FirewallStatus>('network_firmware_open_firewall'),
@@ -445,7 +446,7 @@ export const tauriServices: DisTorrentServices = {
 
   serverRulesGet: (cid) => invoke<ServerRules>('server_rules_get', { communityId: cid }),
   serverRulesSet: (rules) => invoke<void>('server_rules_set', { rules }),
-  auditList: (cid, limit) => invoke<AuditEntry[]>('audit_list', { communityId: cid, limit: limit ?? null }),
+  auditList: (cid, limit, beforeCreatedAt, beforeId) => invoke<AuditEntry[]>('audit_list', { communityId: cid, limit: limit ?? null, beforeCreatedAt: beforeCreatedAt ?? null, beforeId: beforeId ?? null }),
   reputationGet: (fp) => invoke<[string, number, number]>('reputation_get', { fp })
     .then(([trust, score, reports]) => ({ trust: trust as ReputationView['trust'], score, reports })),
   safetyNumber: (peerFp) => invoke<string>('safety_number', { peerFp }),

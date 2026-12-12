@@ -158,5 +158,26 @@ impl NetworkEngine {
             ));
         });
         self.tunnel_request(peer_fp);
+        // Adaptive Delivery: a rota alternativa só abre se a pontuação escolher
+        // relay e ainda não houver manutenção dele (dedup do relay_maintains).
+        if let Some((kind, score)) = self.adaptive_route_pick(peer_fp) {
+            if matches!(kind, adaptive_route::RouteKind::CommunityRelay) {
+                let ja_tem = self
+                    .relay_maintains
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(peer_fp);
+                if !ja_tem {
+                    info!(
+                        peer_fp,
+                        total = score.total,
+                        "adaptive delivery: abrindo rota alternativa por relay"
+                    );
+                    self.cmd_tx
+                        .send(EngineCmd::ConnectRelay(peer_fp.to_string()))
+                        .ok();
+                }
+            }
+        }
     }
 }

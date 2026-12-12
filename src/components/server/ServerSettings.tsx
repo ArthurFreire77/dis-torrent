@@ -18,6 +18,8 @@ import { BotManager } from './BotManager'
 import BotPanel from './BotPanel'
 import { MemberManager } from './MemberManager'
 import { OverviewSection } from './OverviewSection'
+import { CommunityMemory } from './CommunityMemory'
+import { ActivityStream } from './ActivityStream'
 
 export type ServerSection =
   | 'visao-geral'
@@ -25,6 +27,8 @@ export type ServerSection =
   | 'categorias'
   | 'cargos'
   | 'membros'
+  | 'memoria'
+  | 'atividade'
   | 'bots'
   | 'convites'
 
@@ -34,6 +38,8 @@ const SECTIONS: { key: ServerSection; label: string; icon: IconName; desc: strin
   { key: 'categorias', label: 'Categorias', icon: 'folder', desc: 'Agrupamento dos canais' },
   { key: 'cargos', label: 'Cargos', icon: 'crown', desc: 'Permissões e hierarquia' },
   { key: 'membros', label: 'Membros', icon: 'users', desc: 'Quem participa e com quais cargos' },
+  { key: 'memoria', label: 'Memória', icon: 'sparkle', desc: 'Conhecimento coletivo mantido pelo servidor' },
+  { key: 'atividade', label: 'Atividade', icon: 'history', desc: 'Histórico de ações da moderação e do servidor' },
   { key: 'bots', label: 'Bots', icon: 'bot', desc: 'Membros automatizados' },
   { key: 'convites', label: 'Convites', icon: 'link', desc: 'Como entrar neste servidor' },
 ]
@@ -320,7 +326,7 @@ export default function ServerSettings(props: ServerSettingsProps) {
               />
             )}
 
-            {!ehDono && section !== 'convites' && !botEmEdicao && (
+            {!ehDono && section !== 'convites' && section !== 'memoria' && section !== 'atividade' && !botEmEdicao && (
               <div style={{ marginBottom: ui.xl }}>
                 <Notice tone="info" icon="info">
                   Só o dono do servidor pode mudar estas configurações. Você pode
@@ -470,6 +476,14 @@ export default function ServerSettings(props: ServerSettingsProps) {
                 onKick={props.onMemberKick}
                 onTransferOwner={ehDono ? props.onMemberTransferOwner : undefined}
               />
+            )}
+
+            {section === 'memoria' && (
+              <CommunityMemory communityId={props.serverId} />
+            )}
+
+            {section === 'atividade' && (
+              <ActivityStream communityId={props.serverId} />
             )}
 
             {section === 'bots' && !botEmEdicao && (

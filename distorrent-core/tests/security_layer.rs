@@ -347,12 +347,14 @@ async fn e2e_mensagem_valida_entrega_e_flood_nao_mata_sessao() {
     .await;
     assert!(matches!(got, EngineEvent::MessageNew(_)));
 
-    for i in 0..15 {
+    // Amigos têm teto de 40/10s; estranhos, 10/10s. Passar do teto de amigo
+    // prova que o flood derruba reputação sem matar a sessão.
+    for i in 0..45 {
         let _ = a
             .send_dm(&conv.id, &format!("flood-msg-{i}-conteudo-unico-{i}"))
             .ok();
     }
-    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     let (_trust, score, _) = sb.get_reputation(&fpa).unwrap();
     assert!(score < 0, "flood deve derrubar reputação, score={score}");
 
@@ -382,4 +384,105 @@ async fn e2e_mensagem_valida_entrega_e_flood_nao_mata_sessao() {
     )
     .await;
     assert!(matches!(got3, EngineEvent::MessageNew(_)));
+}
+
+#[test]
+fn auditoria_exige_dono_ou_moderador_e_pagina_por_cursor() {
+    use std::sync::Arc as StdArc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = StdArc::new(Store::open(&dir.path().join("audit.db")).unwrap());
+    let owner = NetworkEngine::new(
+        store.clone(),
+        Keypair::generate(),
+        "dono".into(),
+        dir.path().to_path_buf(),
+    );
+    let cid = owner
+        .create_community("srv-auditoria", &["geral".into()])
+        .unwrap();
+
+    for i in 0..5 {
+        store
+            .append_audit(&moderation::AuditEntry::new(
+                &cid,
+                &owner.identity().fingerprint,
+                "ban",
+                &format!("alvo{i}"),
+                "spam",
+            ))
+            .unwrap();
+    }
+
+    // Dono lê com limite aplicado.
+    let p1 = owner.audit_list(&cid, 2, None, None).unwrap();
+    assert_eq!(p1.len(), 2);
+
+    // Ordenação determinística: created_at DESC, id DESC.
+    for w in p1.windows(2) {
+        assert!(
+            (w[0].created_at, &w[0].id) > (w[1].created_at, &w[1].id),
+            "ordem esperada created_at DESC, id DESC"
+        );
+    }
+
+    // Cursor exclusivo: paginar até o fim não pula nem duplica.
+    let full = owner.audit_list(&cid, 500, None, None).unwrap();
+    assert_eq!(full.len(), 5);
+    let mut seen: Vec<moderation::AuditEntry> = Vec::new();
+    let mut cursor: Option<(i64, String)> = None;
+    loop {
+        let page = match &cursor {
+            Some((ts, id)) => owner.audit_list(&cid, 2, Some(*ts), Some(id)).unwrap(),
+            None => owner.audit_list(&cid, 2, None, None).unwrap(),
+        };
+        let fim = page.len() < 2;
+        seen.extend(page);
+        if fim {
+            break;
+        }
+        let last = seen.last().unwrap().clone();
+        cursor = Some((last.created_at, last.id));
+    }
+    let ids_vistos: Vec<&str> = seen.iter().map(|e| e.id.as_str()).collect();
+    let ids_completos: Vec<&str> = full.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(
+        ids_vistos, ids_completos,
+        "paginação deve reproduzir a lista inteira"
+    );
+
+    // Cursor incompleto é recusado na fronteira de dados.
+    assert!(store.list_audit_page(&cid, 10, Some(1), None).is_err());
+
+    // Moderador listado em server_rules lê.
+    let dir_mod = tempfile::tempdir().unwrap();
+    let kp_mod = Keypair::generate();
+    let fp_mod = kp_mod.fingerprint();
+    let moderator = NetworkEngine::new(
+        store.clone(),
+        kp_mod,
+        "moderador".into(),
+        dir_mod.path().to_path_buf(),
+    );
+    let mut rules = owner.server_rules_get(&cid).unwrap();
+    rules.moderators.push(fp_mod);
+    owner.server_rules_set(rules).unwrap();
+    assert!(moderator.audit_list(&cid, 10, None, None).is_ok());
+
+    // Membro comum/estranho recebe erro honesto, mesmo com comunidade conhecida.
+    let dir_out = tempfile::tempdir().unwrap();
+    let outsider = NetworkEngine::new(
+        store,
+        Keypair::generate(),
+        "comum".into(),
+        dir_out.path().to_path_buf(),
+    );
+    let err = outsider.audit_list(&cid, 10, None, None).unwrap_err();
+    assert!(
+        err.to_string().contains("sem permissão"),
+        "erro real: {err}"
+    );
+    assert!(outsider
+        .audit_list("comunidade-inexistente", 10, None, None)
+        .is_err());
 }
