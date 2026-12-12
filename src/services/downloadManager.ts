@@ -34,6 +34,7 @@ class DownloadManager {
   private lastPersist = 0
   private listeners = new Set<(items: DownloadItem[]) => void>()
   private doneListeners = new Set<(item: DownloadItem) => void>()
+  private maxActiveTransfers = 4
 
   async load(): Promise<DownloadItem[]> {
     let raw: string | null = null
@@ -265,10 +266,32 @@ class DownloadManager {
     try { localStorage.setItem(LS_KEY, serializeQueue(this.list())) } catch {  }
   }
 
+  /** Teto real de transferências simultâneas vindo do Resource Manager (DI 12). */
+  setMaxTransfers(n: number): void {
+    const limit = Math.max(1, Math.min(16, Math.floor(Number.isFinite(n) ? n : 4)))
+    if (limit === this.maxActiveTransfers) return
+    this.maxActiveTransfers = limit
+    this.pump()
+  }
+
   private kick(fileId: string) {
     if (this.running.has(fileId)) return
+    if (this.running.size >= this.maxActiveTransfers) return
     this.running.add(fileId)
-    void this.runLoop(fileId).finally(() => { this.running.delete(fileId) })
+    void this.runLoop(fileId).finally(() => {
+      this.running.delete(fileId)
+      this.pump()
+    })
+  }
+
+  private pump() {
+    if (this.running.size >= this.maxActiveTransfers) return
+    for (const it of this.items.values()) {
+      if (this.running.size >= this.maxActiveTransfers) break
+      if (it.status !== 'queued' || this.running.has(it.file_id)) continue
+      if (this.pausedFps.has(it.file_id) || this.cancelled.has(it.file_id)) continue
+      this.kick(it.file_id)
+    }
   }
 
   /** Status em que o download deveria estar progredindo (tem laço vivo). */

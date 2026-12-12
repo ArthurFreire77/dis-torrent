@@ -119,9 +119,46 @@ pub struct SocksTunnel {
     pub local_addr: std::net::SocketAddr,
 }
 
+/// Formato aceito em `DISTORRENT_MQTT_BROKERS`:
+/// `[mqtts://][user:pass@]host[:porta]`. Sem esquema/porta, assume 1883 TCP;
+/// `mqtts://` assume 8883 e exige certificado válido.
+fn parse_broker_url(part: &str) -> Option<(String, u16, bool, Option<(String, String)>)> {
+    let part = part.trim().trim_matches('/');
+    if part.is_empty() {
+        return None;
+    }
+    let (scheme, rest) = match part.split_once("://") {
+        Some((s, r)) => (s.to_ascii_lowercase(), r),
+        None => (String::new(), part),
+    };
+    let tls = matches!(scheme.as_str(), "mqtts" | "ssl" | "tls");
+    let (creds, bare) = match rest.rsplit_once('@') {
+        Some((c, b)) => (Some(c), b),
+        None => (None, rest),
+    };
+    let (host, port) = match bare.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && !h.contains(':') => {
+            let port = p.parse::<u16>().ok()?;
+            (h.to_string(), port)
+        }
+        _ => (bare.to_string(), if tls { 8883 } else { 1883 }),
+    };
+    if host.is_empty() || host.contains(':') || host.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let creds = creds
+        .and_then(|c| c.split_once(':'))
+        .and_then(|(u, p)| (!u.is_empty()).then(|| (u.to_string(), p.to_string())));
+    Some((host, port, tls || port == 8883, creds))
+}
+
 pub struct MqttRelay {
     host: String,
     port: u16,
+    tls: bool,
+    proxy: Option<(String, u16)>,
+    username: Option<String>,
+    password: Option<String>,
     client_id: String,
     shared: Arc<StdMutex<MqttState>>,
     posts: Arc<AtomicU64>,
@@ -237,6 +274,15 @@ impl RelayBackend for MqttRelay {
     }
 }
 
+/// Brokers públicos usados só como fallback, sempre em TLS. Ordem por
+/// qualidade observada: HiveMQ e EMQX primeiro; os demais cobrem indisponibilidade.
+const PUBLIC_BROKERS: [(&str, u16); 4] = [
+    ("broker.hivemq.com", 8883),
+    ("broker.emqx.io", 8883),
+    ("test.mosquitto.org", 8883),
+    ("broker.mqttdashboard.com", 8883),
+];
+
 pub struct MultiRelay {
     legs: Vec<Arc<dyn RelayBackend>>,
 }
@@ -244,23 +290,21 @@ pub struct MultiRelay {
 impl MultiRelay {
     pub fn default_routes() -> Self {
         Self {
-            legs: vec![
-                Arc::new(MqttRelay::new("broker.emqx.io", 1883)),
-                Arc::new(MqttRelay::new("test.mosquitto.org", 1883)),
-                Arc::new(MqttRelay::new("broker.mqttdashboard.com", 1883)),
-                Arc::new(MqttRelay::new("broker.hivemq.com", 1883)),
-            ],
+            legs: PUBLIC_BROKERS
+                .iter()
+                .map(|(host, port)| Arc::new(MqttRelay::new(host, *port)) as Arc<dyn RelayBackend>)
+                .collect(),
         }
     }
 
     pub fn default_routes_with_fp(fp: &str) -> Self {
         Self {
-            legs: vec![
-                Arc::new(MqttRelay::new_with_fp("broker.emqx.io", 1883, fp)),
-                Arc::new(MqttRelay::new_with_fp("test.mosquitto.org", 1883, fp)),
-                Arc::new(MqttRelay::new_with_fp("broker.mqttdashboard.com", 1883, fp)),
-                Arc::new(MqttRelay::new_with_fp("broker.hivemq.com", 1883, fp)),
-            ],
+            legs: PUBLIC_BROKERS
+                .iter()
+                .map(|(host, port)| {
+                    Arc::new(MqttRelay::new_with_fp(host, *port, fp)) as Arc<dyn RelayBackend>
+                })
+                .collect(),
         }
     }
 
@@ -269,27 +313,7 @@ impl MultiRelay {
             .ok()
             .map(|v| {
                 v.split(',')
-                    .filter_map(|part| {
-                        let part = part.trim().trim_matches('/');
-                        if part.is_empty() {
-                            return None;
-                        }
-                        let bare = part
-                            .strip_prefix("mqtt://")
-                            .or_else(|| part.strip_prefix("tcp://"))
-                            .unwrap_or(part);
-                        let (host, port) = match bare.rsplit_once(':') {
-                            Some((h, p)) if !h.is_empty() => {
-                                let port = p.parse::<u16>().unwrap_or(1883);
-                                (h.to_string(), port)
-                            }
-                            _ => (bare.to_string(), 1883),
-                        };
-                        if host.is_empty() {
-                            return None;
-                        }
-                        Some((host, port))
-                    })
+                    .filter_map(parse_broker_url)
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -299,7 +323,7 @@ impl MultiRelay {
         tracing::info!(
             brokers = custom
                 .iter()
-                .map(|(h, p)| format!("{h}:{p}"))
+                .map(|(h, p, tls, _)| format!("{}{}:{p}", if *tls { "mqtts://" } else { "" }, h))
                 .collect::<Vec<_>>()
                 .join(","),
             "relay: brokers MQTT próprios via DISTORRENT_MQTT_BROKERS"
@@ -307,8 +331,15 @@ impl MultiRelay {
         Self {
             legs: custom
                 .into_iter()
-                .map(|(host, port)| {
-                    Arc::new(MqttRelay::new_with_fp(&host, port, fp)) as Arc<dyn RelayBackend>
+                .map(|(host, port, tls, creds)| {
+                    let mut relay = MqttRelay::new_with_fp(&host, port, fp);
+                    if tls {
+                        relay = relay.with_tls();
+                    }
+                    if let Some((user, pass)) = creds {
+                        relay = relay.with_credentials(user, pass);
+                    }
+                    Arc::new(relay) as Arc<dyn RelayBackend>
                 })
                 .collect(),
         }
@@ -324,42 +355,49 @@ impl MultiRelay {
 
     pub fn proxied_routes(proxy: &str) -> Result<Self> {
         let (_, _) = crate::net::socks5::split_host_port(proxy)?;
-        let mk = |host: &'static str, port: u16| {
-            let tun = SocksTunnel::spawn(proxy.to_string(), host.to_string(), port);
-            MqttRelay::new(&tun.local_addr.to_string(), tun.local_addr.port())
+        let connect = relay_socks::LocalConnectProxy::spawn(
+            proxy.to_string(),
+            PUBLIC_BROKERS
+                .iter()
+                .map(|(host, port)| (host.to_string(), *port))
+                .collect(),
+        )?;
+        let proxy_addr = connect.addr;
+        let mk = |host: &str, port: u16| {
+            MqttRelay::new(host, port).with_proxy(proxy_addr.ip().to_string(), proxy_addr.port())
         };
         Ok(Self {
-            legs: vec![
-                Arc::new(mk("broker.emqx.io", 1883)),
-                Arc::new(mk("test.mosquitto.org", 1883)),
-                Arc::new(mk("broker.mqttdashboard.com", 1883)),
-                Arc::new(mk("broker.hivemq.com", 1883)),
-            ],
+            legs: PUBLIC_BROKERS
+                .iter()
+                .map(|(host, port)| Arc::new(mk(host, *port)) as Arc<dyn RelayBackend>)
+                .collect(),
         })
     }
 
     pub fn proxied_routes_with_fp(proxy: &str, fp: &str) -> Result<Self> {
         let (_, _) = crate::net::socks5::split_host_port(proxy)?;
-        let mk = |host: &'static str, port: u16| {
-            let tun = SocksTunnel::spawn(proxy.to_string(), host.to_string(), port);
+        let connect = relay_socks::LocalConnectProxy::spawn(
+            proxy.to_string(),
+            PUBLIC_BROKERS
+                .iter()
+                .map(|(host, port)| (host.to_string(), *port))
+                .collect(),
+        )?;
+        let proxy_addr = connect.addr;
+        let mk = |host: &str, port: u16| {
             let fp12: String = fp.chars().take(12).collect();
             let short = sanitize_client_part(host)
                 .chars()
                 .take(16)
                 .collect::<String>();
-            MqttRelay::new_with_client_id(
-                &tun.local_addr.to_string(),
-                tun.local_addr.port(),
-                &format!("distorrent-{fp12}-{short}-px"),
-            )
+            MqttRelay::new_with_client_id(host, port, &format!("distorrent-{fp12}-{short}-px"))
+                .with_proxy(proxy_addr.ip().to_string(), proxy_addr.port())
         };
         Ok(Self {
-            legs: vec![
-                Arc::new(mk("broker.emqx.io", 1883)),
-                Arc::new(mk("test.mosquitto.org", 1883)),
-                Arc::new(mk("broker.mqttdashboard.com", 1883)),
-                Arc::new(mk("broker.hivemq.com", 1883)),
-            ],
+            legs: PUBLIC_BROKERS
+                .iter()
+                .map(|(host, port)| Arc::new(mk(host, *port)) as Arc<dyn RelayBackend>)
+                .collect(),
         })
     }
 }
@@ -811,6 +849,45 @@ mod tests {
     }
 
     #[test]
+    fn parse_broker_url_tls_e_credenciais() {
+        assert_eq!(
+            parse_broker_url("mqtts://user:pass@broker.exemplo"),
+            Some((
+                "broker.exemplo".to_string(),
+                8883,
+                true,
+                Some(("user".to_string(), "pass".to_string()))
+            ))
+        );
+        assert_eq!(
+            parse_broker_url("mqtt://a:1883"),
+            Some(("a".to_string(), 1883, false, None))
+        );
+        assert_eq!(
+            parse_broker_url("outro.lan"),
+            Some(("outro.lan".to_string(), 1883, false, None))
+        );
+        assert_eq!(
+            parse_broker_url("ssl://seguro:8884"),
+            Some(("seguro".to_string(), 8884, true, None))
+        );
+        assert_eq!(parse_broker_url("   "), None);
+        assert_eq!(parse_broker_url("mqtts://:8883"), None);
+        assert_eq!(parse_broker_url("host\nmal"), None);
+    }
+
+    #[test]
+    fn mqtt_relay_marca_tls_e_credenciais_explicitos() {
+        let t = MqttRelay::new("broker.exemplo", 8883);
+        assert!(t.tls, "porta 8883 usa TLS");
+        let p = MqttRelay::new("127.0.0.1", 40000).with_tls();
+        assert!(p.tls, "túnel local pode usar TLS explícito");
+        let c = MqttRelay::new("broker.exemplo", 1883).with_credentials("u".into(), "p".into());
+        assert_eq!(c.username.as_deref(), Some("u"));
+        assert_eq!(c.password.as_deref(), Some("p"));
+    }
+
+    #[test]
     fn chunk_reassemble_roundtrip() {
         let frame: Vec<u8> = (0..20000u32).map(|i| (i % 251) as u8).collect();
         let mut prefixed = (frame.len() as u32).to_be_bytes().to_vec();
@@ -903,6 +980,51 @@ mod tests {
         let mut buf = [0u8; 16];
         c.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"via-tunel-socks5");
+    }
+
+    #[tokio::test]
+    async fn proxy_connect_local_encaminha_pelo_socks5() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = echo.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = echo.accept().await else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 64];
+                    if let Ok(n) = s.read(&mut buf).await {
+                        let _ = s.write_all(&buf[..n]).await;
+                    }
+                });
+            }
+        });
+
+        let socks = crate::net::socks5::mock_server::spawn().await;
+        let local = relay_socks::LocalConnectProxy::spawn(
+            socks.to_string(),
+            vec![("127.0.0.1".to_string(), echo_addr.port())],
+        )
+        .unwrap();
+        let mut c = tokio::net::TcpStream::connect(local.addr).await.unwrap();
+        c.write_all(
+            format!(
+                "CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: broker\r\n\r\n",
+                echo_addr.port()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut resp = [0u8; 39];
+        c.read_exact(&mut resp).await.unwrap();
+        assert_eq!(&resp, b"HTTP/1.1 200 Connection Established\r\n\r\n");
+        c.write_all(b"via-connect").await.unwrap();
+        let mut buf = [0u8; 11];
+        c.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"via-connect");
     }
 
     #[tokio::test]

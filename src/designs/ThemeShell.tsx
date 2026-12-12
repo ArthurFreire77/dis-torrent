@@ -80,6 +80,7 @@ import { pastedImages } from '../shared/clipboardImage'
 import { mergeChannels, isCallableChannel } from '../app/channels'
 import CallPhaseBadge from '../components/CallPhaseBadge'
 import { downloadManager } from '../services/downloadManager'
+import { startResourceMonitor } from '../services/resourceMonitor'
 import { startDownload } from '../services/downloadAction'
 import { botRuntime, iniciarEntradaDeBotsNaCall } from '../services/botRuntime'
 import { StormVaultPanel } from '../components/vault/StormVaultPanel'
@@ -255,6 +256,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   const [showSettings, setShowSettings] = useState(false)
   const [showScreenPicker, setShowScreenPicker] = useState(false)
   const [showDiagnostics, setShowDiagnostics] = useState(false)
+  const [showDiagnosticsMap, setShowDiagnosticsMap] = useState(false)
   const [showPrivacyModal, setShowPrivacyModal] = useState(false)
   const [addrInput, setAddrInput] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -280,6 +282,45 @@ export default function ThemeShell({ designId }: {designId:string}){
   function closePrivacyModal() {
     setShowPrivacyModal(false)
     resetTransient()
+  }
+  async function exportIdentity() {
+    const copiar = async () => {
+      const data = await services.vaultExport()
+      const payload = JSON.stringify({ identity: data.identity, vault_blob: data.vault_blob })
+      await navigator.clipboard?.writeText?.(payload).catch(() => {})
+      alert('Identidade copiada! Cole no outro device em "Importar identidade".')
+    }
+    try {
+      await copiar()
+      return
+    } catch (e: any) {
+      const msg = String(e?.message ?? e)
+      if (!msg.includes('sem cofre cifrado')) {
+        alert('Erro ao exportar: ' + msg)
+        return
+      }
+    }
+    const pass = prompt(
+      'Sua conta ainda não tem senha de cofre.\n' +
+        'Crie uma senha (mínimo 8 caracteres) para exportar a identidade cifrada.\n\n' +
+        'Atenção: depois de definir, abrir o app vai exigir essa senha.',
+    )
+    if (pass == null) return
+    if (pass.length < 8) {
+      alert('A senha precisa de pelo menos 8 caracteres.')
+      return
+    }
+    const conf = prompt('Repita a senha do cofre:')
+    if (conf !== pass) {
+      alert('As senhas não coincidem.')
+      return
+    }
+    try {
+      await services.vaultSetup(pass)
+      await copiar()
+    } catch (e: any) {
+      alert('Erro ao criar senha do cofre: ' + String(e?.message ?? e))
+    }
   }
   const [friendFpInput, setFriendFpInput] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
@@ -585,6 +626,7 @@ export default function ThemeShell({ designId }: {designId:string}){
     try { stopBots = botRuntime.start() } catch {  }
     try { iniciarEntradaDeBotsNaCall() } catch {  }
     void downloadManager.load().catch(() => {  })
+    startResourceMonitor()
     let unCount = () => {}
     try {
       unCount = downloadManager.subscribe((items) => {
@@ -995,7 +1037,7 @@ export default function ThemeShell({ designId }: {designId:string}){
       }
     }
     if (ev.type === 'file_announce') {
-      const ok = fileSwarm.onAnnounce(ev.file_id, ev.name, ev.size, ev.chunks, ev.hash, ev.from_fp, ev.chunk_hashes ?? undefined)
+      const ok = fileSwarm.onAnnounce(ev.file_id, ev.name, ev.size, ev.chunks, ev.hash, ev.from_fp, ev.chunk_hashes ?? undefined, ev.community_id || undefined)
       if (!ok && fileSwarm.lastError) setError(fileSwarm.lastError)
       swarmNotifyRef.current()
     }
@@ -1718,13 +1760,13 @@ export default function ThemeShell({ designId }: {designId:string}){
 
   async function sendFileNow(f: File) {
     try {
-      const sf = await fileSwarm.shareFile(f)
+      const chCid = selCommunity && communities.some(c =>
+        c.id === selCommunity && c.channels.some(([cid]) => cid === selConv),
+      ) ? selCommunity : null
+      const sf = await fileSwarm.shareFile(f, chCid ?? undefined)
       setFileList([...fileSwarm.files.values()])
       if (selConv) {
         const body = encodeFileBody(sf)
-        const chCid = selCommunity && communities.some(c =>
-          c.id === selCommunity && c.channels.some(([cid]) => cid === selConv),
-        ) ? selCommunity : null
         try {
           const m = chCid
             ? await services.sendChannelMessage(chCid, selConv, body)
@@ -1744,8 +1786,11 @@ export default function ThemeShell({ designId }: {designId:string}){
     if (!selConv) throw new Error('abra uma conversa antes de enviar figurinha')
     const files = await stickerFiles(st)
     const embeddedAudio = await stickerEmbeddedAudio(st, files.image)
-    const imageSf = await fileSwarm.shareFile(files.image)
-    const audioSf = files.audio ? await fileSwarm.shareFile(files.audio) : null
+    const chCid = selCommunity && communities.some(c =>
+      c.id === selCommunity && c.channels.some(([cid]) => cid === selConv),
+    ) ? selCommunity : null
+    const imageSf = await fileSwarm.shareFile(files.image, chCid ?? undefined)
+    const audioSf = files.audio ? await fileSwarm.shareFile(files.audio, chCid ?? undefined) : null
     setFileList([...fileSwarm.files.values()])
     const body = encodeStickerBody({
       v: 1,
@@ -1755,9 +1800,6 @@ export default function ThemeShell({ designId }: {designId:string}){
       ...(audioSf ? { audio: sharedFileMeta(audioSf) } : {}),
       sound: !!audioSf || st.video_audio || embeddedAudio,
     })
-    const chCid = selCommunity && communities.some(c =>
-      c.id === selCommunity && c.channels.some(([cid]) => cid === selConv),
-    ) ? selCommunity : null
     const m = chCid
       ? await services.sendChannelMessage(chCid, selConv, body)
       : await services.messageSend(selConv, body)
@@ -4298,14 +4340,7 @@ export default function ThemeShell({ designId }: {designId:string}){
 
               <div style={{ marginTop: 20, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button onClick={async () => {
-                    try {
-                      const data = await services.vaultExport()
-                      const payload = JSON.stringify({ identity: data.identity, vault_blob: data.vault_blob })
-                      await navigator.clipboard?.writeText?.(payload).catch(() => {})
-                      alert('Identidade copiada! Cole no outro device em "Importar identidade".')
-                    } catch (e: any) { alert('Erro ao exportar: ' + String(e?.message ?? e)) }
-                  }} style={{ flex: 1, background: inputBg, color: text, border: `1px solid ${borderColor}`, padding: 10, borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 13 }}>Exportar identidade</button>
+                  <button onClick={() => { void exportIdentity() }} style={{ flex: 1, background: inputBg, color: text, border: `1px solid ${borderColor}`, padding: 10, borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 13 }}>Exportar identidade</button>
                   <button onClick={async () => {
                     const payload = prompt('Cole o código de identidade exportado:')
                     if (payload?.trim()) {
@@ -4317,6 +4352,13 @@ export default function ThemeShell({ designId }: {designId:string}){
                     }
                   }} style={{ flex: 1, background: inputBg, color: text, border: `1px solid ${borderColor}`, padding: 10, borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 13 }}>Importar identidade</button>
                 </div>
+                <button
+                  onClick={() => { setShowProfile(false); setShowDiagnosticsMap(true); setShowDiagnostics(true) }}
+                  style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, background: `${t.accent}18`, color: text, border: `1px solid ${t.accent}66`, padding: '10px 12px', borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 13 }}
+                >
+                  <span>Mapa de Rede</span>
+                  <span style={{ fontSize: 11, color: muted, fontWeight: 600 }}>veja suas conexões, sem IPs</span>
+                </button>
                 <div style={{ display: 'flex', gap: 8 }}>
                   {}
                   <button onClick={() => { setShowProfile(false); setProfileFp(identity?.fingerprint ?? '') }} style={{ flex: 1, background: t.accent, color: '#fff', border: 'none', padding: 10, borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 13 }}>Editar perfil</button>
@@ -4486,7 +4528,7 @@ export default function ThemeShell({ designId }: {designId:string}){
               <span style={{ color: muted }}>›</span>
             </div>
             <label style={{ display: 'block', fontSize: 11, fontWeight: 700, letterSpacing: 1, marginTop: 16, color: muted }}>DIAGNÓSTICO</label>
-            <button onClick={() => setShowDiagnostics(true)} style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, width: '100%', background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 10, padding: '12px 14px', cursor: 'pointer', textAlign: 'left' }}>
+            <button onClick={() => { setShowDiagnosticsMap(false); setShowDiagnostics(true) }} style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, width: '100%', background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 10, padding: '12px 14px', cursor: 'pointer', textAlign: 'left' }}>
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 700, fontSize: 13, color: text }}>Diagnóstico de conexão</div>
                 <div style={{ fontSize: 11, color: muted, marginTop: 2 }}>Versão, fingerprint, peers e relay — com relatório p/ suporte.</div>
@@ -4500,7 +4542,7 @@ export default function ThemeShell({ designId }: {designId:string}){
       {showDiagnostics && identity && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 85 }} onClick={() => setShowDiagnostics(false)}>
           <div style={{ background: t.panel, border: `1px solid ${borderColor}`, borderRadius: 16, padding: 24, width: 560, maxHeight: '85vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
-            <ConnectionDiagnostics onClose={() => setShowDiagnostics(false)} />
+            <ConnectionDiagnostics initialShowMap={showDiagnosticsMap} onClose={() => { setShowDiagnostics(false); setShowDiagnosticsMap(false) }} />
             <button onClick={() => setShowDiagnostics(false)} style={{ width: '100%', marginTop: 12, background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 8, padding: 10, color: muted, fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Fechar</button>
           </div>
         </div>

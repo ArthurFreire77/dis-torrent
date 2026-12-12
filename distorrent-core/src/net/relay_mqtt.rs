@@ -4,6 +4,24 @@
 use super::relay_diag::short_err;
 use super::*;
 
+/// Raízes públicas embutidas: Android não tem o store do sistema e um broker
+/// público sem verificação de certificado seria pior que não usar TLS.
+fn mqtt_tls_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            Arc::new(
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            )
+        })
+        .clone()
+}
+
 pub(crate) async fn mqtt_pump(
     mut eventloop: rumqttc::EventLoop,
     shared: Arc<StdMutex<MqttState>>,
@@ -153,6 +171,11 @@ impl MqttRelay {
         Self {
             host: host.to_string(),
             port,
+            // 8883 é a porta MQTT sobre TLS; brokers em 1883 seguem em TCP.
+            tls: port == 8883,
+            proxy: None,
+            username: None,
+            password: None,
             client_id: client_id.to_string(),
             shared: Arc::new(StdMutex::new(MqttState {
                 client: None,
@@ -178,6 +201,25 @@ impl MqttRelay {
         Self::new_with_client_id(host, port, &format!("distorrent-{fp12}-{short}"))
     }
 
+    /// TLS explícito para túneis locais (o host do túnel não está na 8883).
+    pub fn with_tls(mut self) -> Self {
+        self.tls = true;
+        self
+    }
+
+    /// Proxy CONNECT local; o broker continua sendo o hostname real.
+    pub fn with_proxy(mut self, addr: String, port: u16) -> Self {
+        self.proxy = Some((addr, port));
+        self
+    }
+
+    /// Credenciais do broker vêm da URL ou do ambiente; nunca há default.
+    pub fn with_credentials(mut self, username: String, password: String) -> Self {
+        self.username = Some(username);
+        self.password = Some(password);
+        self
+    }
+
     pub(super) fn ensure(&self) -> Option<rumqttc::AsyncClient> {
         let mut st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         if st.client.is_none() {
@@ -185,6 +227,32 @@ impl MqttRelay {
                 rumqttc::MqttOptions::new(self.client_id.clone(), self.host.clone(), self.port);
             opts.set_keep_alive(Duration::from_secs(10));
             opts.set_clean_session(false);
+            if let Some((addr, port)) = &self.proxy {
+                opts.set_proxy(rumqttc::Proxy {
+                    ty: rumqttc::ProxyType::Http,
+                    auth: rumqttc::ProxyAuth::None,
+                    addr: addr.clone(),
+                    port: *port,
+                });
+            }
+            if self.tls {
+                opts.set_transport(rumqttc::Transport::tls_with_config(
+                    rumqttc::TlsConfiguration::Rustls(mqtt_tls_config()),
+                ));
+            }
+            let user = self
+                .username
+                .clone()
+                .or_else(|| std::env::var("DISTORRENT_MQTT_USERNAME").ok());
+            let pass = self
+                .password
+                .clone()
+                .or_else(|| std::env::var("DISTORRENT_MQTT_PASSWORD").ok());
+            if let (Some(user), Some(pass)) = (user, pass) {
+                if !user.is_empty() {
+                    opts.set_credentials(user, pass);
+                }
+            }
             let (client, eventloop) = rumqttc::AsyncClient::new(opts, 64);
             st.client = Some(client);
             st.eventloop = Some(eventloop);

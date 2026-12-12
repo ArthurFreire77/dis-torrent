@@ -31,7 +31,9 @@ reqwest = { version = "0.12", features = ["json", "rustls-tls", "socks"], defaul
 # (rustls + rustls-webpki 0.102, vulnerável — GHSA do webpki) da árvore: o
 # relay fala TCP puro (nenhum Transport::tls() no código). Sem isso o
 # Dependabot conta alertas de um caminho inalcançável.
-rumqttc = { version = "0.25.1", default-features = false }
+rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider", "proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 mdns-sd = "0.21.1"
 
 mainline = "2"

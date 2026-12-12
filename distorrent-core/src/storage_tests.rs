@@ -676,3 +676,150 @@ fn audit_filters_cover_text_dates_and_categories_with_cursor() {
         .list_audit_filtered("c1", 50, None, None, "", 0, 0, "ação")
         .is_err());
 }
+
+#[test]
+fn retencao_por_servidor_override_encurta_e_zero_nunca_apaga() {
+    let store = Store::open_in_memory().unwrap();
+    let kp = crate::identity::Keypair::generate();
+    let me = kp.identity("me");
+    store
+        .create_community(
+            "srv-1",
+            "Servidor 1",
+            &me.fingerprint,
+            &[("canal-1", "geral")],
+        )
+        .unwrap();
+    store
+        .create_community(
+            "srv-2",
+            "Servidor 2",
+            &me.fingerprint,
+            &[("canal-2", "geral")],
+        )
+        .unwrap();
+    let now = crate::identity::now_ms();
+    const DAY: i64 = 86_400_000;
+    let antiga = |conv: &str, dias: i64| {
+        let mut env = MessageEnvelope::new(&kp, conv, "antiga");
+        env.ts = now - dias * DAY;
+        store.insert_message(&env, "out", "sent").unwrap();
+        env.id
+    };
+    let a10 = antiga("canal-1", 10);
+    let b10 = antiga("canal-2", 10);
+    let a100 = antiga("canal-1", 100);
+    let recente = antiga("canal-1", 1);
+    let overrides = vec![("srv-1".to_string(), 7_i64)];
+
+    let ids = store
+        .expired_message_ids_scoped(now, now - 30 * DAY, true, true, false, &overrides, 500)
+        .unwrap();
+    assert!(ids.contains(&a10), "override de 7 dias encurta o prazo");
+    assert!(!ids.contains(&b10), "sem override herda os 30 dias globais");
+    assert!(!ids.contains(&recente));
+
+    let zero = vec![("srv-1".to_string(), 0_i64)];
+    let ids = store
+        .expired_message_ids_scoped(now, now - 7 * DAY, true, true, false, &zero, 500)
+        .unwrap();
+    assert!(!ids.contains(&a10), "dias = 0 nunca apaga naquele servidor");
+    assert!(
+        ids.contains(&b10),
+        "os outros servidores seguem a regra global"
+    );
+
+    let ids = store
+        .expired_message_ids_scoped(now, i64::MIN, true, true, false, &overrides, 500)
+        .unwrap();
+    assert!(
+        ids.contains(&a10),
+        "global Nunca + override ainda limpa o servidor"
+    );
+    assert!(
+        !ids.contains(&b10),
+        "global Nunca preserva servidores sem override"
+    );
+
+    let longo = vec![("srv-1".to_string(), 90_i64)];
+    let ids = store
+        .expired_message_ids_scoped(now, now - 30 * DAY, true, true, false, &longo, 500)
+        .unwrap();
+    assert!(
+        ids.contains(&a100),
+        "override de 90 dias alcança mensagens antigas"
+    );
+    assert!(!ids.contains(&a10), "override de 90 dias preserva 10 dias");
+}
+
+#[test]
+fn quota_por_servidor_limita_anuncios_remotos() {
+    let store = Store::open_in_memory().unwrap();
+    let kp = crate::identity::Keypair::generate();
+    let me = kp.identity("me");
+    store
+        .create_community("srv-q", "Quota", &me.fingerprint, &[])
+        .unwrap();
+    store.server_allocation_set("srv-q", 1000).unwrap();
+    assert!(store
+        .announce_file_in_community(
+            "f1",
+            "a.bin",
+            600,
+            1,
+            "hash",
+            "peer-1",
+            &me.fingerprint,
+            "srv-q"
+        )
+        .unwrap());
+    assert!(
+        !store
+            .announce_file_in_community(
+                "f2",
+                "b.bin",
+                600,
+                1,
+                "hash",
+                "peer-1",
+                &me.fingerprint,
+                "srv-q"
+            )
+            .unwrap(),
+        "o segundo anúncio estoura a alocação do servidor"
+    );
+    let view = store.storage_guard_view(&me.fingerprint).unwrap();
+    let uso = view
+        .server_usage
+        .iter()
+        .find(|u| u.community_id == "srv-q")
+        .expect("uso do servidor precisa aparecer");
+    assert_eq!(uso.bytes, 600);
+    assert_eq!(uso.files, 1);
+    assert_eq!(uso.cap_bytes, Some(1000));
+
+    assert!(store
+        .announce_file_in_community("f3", "c.bin", 100, 1, "hash", "peer-1", &me.fingerprint, "")
+        .unwrap());
+    let view = store.storage_guard_view(&me.fingerprint).unwrap();
+    assert!(
+        view.server_usage.iter().all(|u| u.community_id != ""),
+        "anúncio fora de servidor não é atribuído a nenhum servidor"
+    );
+
+    assert!(
+        store
+            .announce_file_in_community(
+                "f4",
+                "d.bin",
+                10,
+                1,
+                "hash",
+                "peer-1",
+                &me.fingerprint,
+                "srv-fake"
+            )
+            .is_err(),
+        "servidor desconhecido não pode ser inventado pelo peer"
+    );
+}

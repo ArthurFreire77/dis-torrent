@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { services } from '../../services'
-import type { RetentionSettings } from '../../services/models'
+import type { CommunityView, RetentionServerOverride, RetentionSettings } from '../../services/models'
 
 const DIAS = [7, 30, 90, 180, 0] as const
 
@@ -22,17 +22,24 @@ export function MessageRetentionSettings({
   accent: string
 }) {
   const [cfg, setCfg] = useState<RetentionSettings>({ days: 30, servers: true, groups: true, dms: false })
+  const [servidores, setServidores] = useState<CommunityView[]>([])
+  const [overrides, setOverrides] = useState<RetentionServerOverride[]>([])
   const [carregado, setCarregado] = useState(false)
   const [aviso, setAviso] = useState<string | null>(null)
   const [erro, setErro] = useState<string | null>(null)
 
   useEffect(() => {
     let vivo = true
-    services
-      .retentionGet()
-      .then((r) => {
+    Promise.all([
+      services.retentionGet(),
+      services.retentionServerGet().catch(() => [] as RetentionServerOverride[]),
+      services.communitiesList().catch(() => [] as CommunityView[]),
+    ])
+      .then(([r, ov, cs]) => {
         if (!vivo) return
         setCfg(r)
+        setOverrides(ov)
+        setServidores(Array.isArray(cs) ? cs : [])
         setCarregado(true)
       })
       .catch((e: unknown) => {
@@ -65,6 +72,25 @@ export function MessageRetentionSettings({
             : escopo.length === 0
               ? 'Nenhum tipo de conversa selecionado — nada será apagado.'
               : `Mantendo ${rotuloDias(aplicado.days)} em ${escopo.join(', ')}.`,
+        )
+      })
+      .catch((e: unknown) => setErro(String((e as Error)?.message ?? e)))
+  }
+
+  const salvarServidor = (communityId: string, valor: string) => {
+    const days = valor === '' ? null : Number(valor)
+    setErro(null)
+    setAviso(null)
+    services
+      .retentionServerSet(communityId, days)
+      .then((lista) => {
+        setOverrides(lista)
+        setAviso(
+          days === null
+            ? 'Servidor voltou a herdar a política global.'
+            : days === 0
+              ? 'Este servidor nunca apaga o histórico.'
+              : `Este servidor mantém ${rotuloDias(days)} de histórico.`,
         )
       })
       .catch((e: unknown) => setErro(String((e as Error)?.message ?? e)))
@@ -155,6 +181,60 @@ export function MessageRetentionSettings({
           participantes e o histórico deles não muda. Mensagens apagadas não voltam quando a conexão é
           restabelecida.
         </div>
+
+        {servidores.length > 0 && (
+          <div style={{ marginTop: 14 }}>
+            <div style={{ ...head, marginBottom: 6 }}>POR SERVIDOR</div>
+            <div style={{ fontSize: 11, color: muted, marginBottom: 8, lineHeight: 1.5 }}>
+              Cada servidor pode herdar a regra acima, nunca apagar ou ter um prazo próprio.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {servidores.map((s) => {
+                const ov = overrides.find((o) => o.community_id === s.id)
+                return (
+                  <label
+                    key={s.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      background: ov ? `${accent}14` : 'transparent',
+                      border: `1px solid ${ov ? `${accent}66` : borderColor}`,
+                      borderRadius: 8,
+                      padding: '8px 10px',
+                    }}
+                  >
+                    <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 700, color: text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {s.name}
+                    </span>
+                    <select
+                      aria-label={`Retenção em ${s.name}`}
+                      value={ov ? String(ov.days) : ''}
+                      disabled={!carregado}
+                      onChange={(e) => salvarServidor(s.id, e.target.value)}
+                      style={{
+                        background: inputBg,
+                        color: text,
+                        border: `1px solid ${borderColor}`,
+                        borderRadius: 7,
+                        padding: '6px 8px',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        maxWidth: 170,
+                      }}
+                    >
+                      <option value="">Herdar ({cfg.days === 0 ? 'Nunca' : rotuloDias(cfg.days)})</option>
+                      <option value="0">Nunca apagar</option>
+                      {DIAS.filter((d) => d !== 0).map((d) => (
+                        <option key={d} value={String(d)}>{rotuloDias(d)}</option>
+                      ))}
+                    </select>
+                  </label>
+                )
+              })}
+            </div>
+          </div>
+        )}
 
         {aviso && (
           <div role="status" style={{ fontSize: 11, color: accent, marginTop: 8 }}>

@@ -1720,6 +1720,7 @@ async fn flood_de_file_announce_e_barrado_antes_de_gravar() {
                 chunks: 1,
                 hash: "h".into(),
                 chunk_hashes: None,
+                community_id: String::new(),
             },
         )
         .await;
@@ -1805,6 +1806,7 @@ async fn anuncio_de_file_id_alheio_nao_troca_dono_nem_emite_evento() {
             chunks: 1,
             hash: "h".into(),
             chunk_hashes: None,
+            community_id: String::new(),
         },
     )
     .await
@@ -1836,6 +1838,7 @@ async fn anuncio_vazio_nao_aceita_milhoes_de_blocos() {
             chunks: 2_000_000,
             hash: "h".into(),
             chunk_hashes: None,
+            community_id: String::new(),
         },
     )
     .await;

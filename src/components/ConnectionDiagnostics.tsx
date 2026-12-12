@@ -14,7 +14,7 @@ const t = themedPalette({
   red: '#f23f42', text: '#dbdee1', heading: '#f2f3f5', muted: '#949ba4',
 })
 
-export default function ConnectionDiagnostics({ onClose }: { onClose?: () => void }) {
+export default function ConnectionDiagnostics({ onClose, initialShowMap = false }: { onClose?: () => void; initialShowMap?: boolean }) {
   const [redactSensitive, setRedactSensitive] = useState(true)
   const [version, setVersion] = useState('')
   const [fp, setFp] = useState('')
@@ -32,7 +32,7 @@ export default function ConnectionDiagnostics({ onClose }: { onClose?: () => voi
   const [netDiag, setNetDiag] = useState<NetDiag | null>(null)
   const [fw, setFw] = useState<FirewallStatus | null>(null)
   const [fwBusy, setFwBusy] = useState(false)
-  const [showMap, setShowMap] = useState(false)
+  const [showMap, setShowMap] = useState(initialShowMap)
   const [replicas, setReplicas] = useState<StorageReplicaReport | null>(null)
   // Seed por montagem: labels do mapa não se correlacionam entre sessões.
   const [mapSeed] = useState(() => Math.floor(Math.random() * 0x7fffffff) || 1)

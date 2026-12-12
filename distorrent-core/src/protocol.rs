@@ -443,6 +443,10 @@ pub enum SecureFrame {
         chunks: u32,
         hash: String,
         chunk_hashes: Option<Vec<String>>,
+        /// Servidor dono do arquivo (DI 7.2), para quota por servidor. Vazio
+        /// em frames antigos e em arquivos fora de servidor.
+        #[serde(default)]
+        community_id: String,
     },
     FileChunkRequest {
         file_id: String,
@@ -456,6 +460,31 @@ pub enum SecureFrame {
     FileHave {
         file_id: String,
         indices: Vec<u32>,
+    },
+    /// Oferta de hospedagem de réplica cifrada (DI 7.5). O host recebe só
+    /// ciphertext + chave embrulhada; não consegue abrir o conteúdo.
+    ReplicaOffer {
+        transfer_id: String,
+        content_id: String,
+        key_id: String,
+        size: i64,
+        chunks: u32,
+        plaintext_hash: String,
+        nonce_b64: String,
+        wrapped: crate::storage::replica_crypto::WrappedReplicaKey,
+    },
+    ReplicaChunk {
+        transfer_id: String,
+        index: u32,
+        data_b64: String,
+    },
+    /// `stage = "offer"` aceita/recusa antes dos bytes; `stage = "final"`
+    /// confirma a gravação e destrava o remetente.
+    ReplicaAck {
+        transfer_id: String,
+        accepted: bool,
+        stage: String,
+        reason: String,
     },
     ProfileQuery {
         known_rev: i64,

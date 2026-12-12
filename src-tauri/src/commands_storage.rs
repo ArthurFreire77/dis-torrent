@@ -157,6 +157,40 @@ pub(crate) fn storage_replica_store_put_sealed(
     serde_json::to_value(meta).map_err(err)
 }
 
+/// Consentimento persistido para hospedar réplicas cifradas de outros perfis.
+#[tauri::command]
+pub(crate) fn storage_replica_transfer_accept_get(state: State<AppState>) -> Result<bool, String> {
+    Ok(open_store(&state)?.replica_transfer_accept_enabled())
+}
+
+#[tauri::command]
+pub(crate) fn storage_replica_transfer_accept_set(
+    enabled: bool,
+    state: State<AppState>,
+) -> Result<bool, String> {
+    let store = open_store(&state)?;
+    store.replica_transfer_accept_set(enabled).map_err(err)?;
+    Ok(store.replica_transfer_accept_enabled())
+}
+
+/// Envia uma réplica cifrada para um amigo aceito. O host recebe só
+/// ciphertext; a gravação é confirmada por evento/ack, não por presunção.
+#[tauri::command]
+pub(crate) fn storage_replica_transfer_send(
+    peer_fp: String,
+    content_id: String,
+    state: State<AppState>,
+) -> Result<String, String> {
+    let peer = peer_fp.trim();
+    if peer.is_empty() || peer.len() > 128 || peer.chars().any(|c| c.is_control()) {
+        return Err(err("peer_fp inválido para transferência de réplica"));
+    }
+    let id = replica_content_id(&content_id)?;
+    engine(&state)?
+        .replica_transfer_send(peer, &id)
+        .map_err(err)
+}
+
 #[tauri::command]
 pub(crate) fn storage_integrity_failures(
     state: State<AppState>,

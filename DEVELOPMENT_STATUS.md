@@ -6,13 +6,16 @@
 ## Versão e linha de base
 
 - Última release publicada: `1.1.82-pre-alpha` (tag `v1.1.82`).
-- `package.json`, `tauri.conf.json` e `Cargo.toml` (app) estavam em `1.1.82-pre-alpha`.
+- O código está em `1.2.0-alpha`; a tag alvo é `v1.2.0` e o bump já foi
+  commitado e enviado ao `origin/main` (`2bb5c17`). Assets, manifesto assinado
+  2-de-3, `verify-release.mjs = PASS` e publicação estão em execução nesta
+  etapa; a release só é declarada publicada depois desse pipeline.
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
-- Decisão do dono (2026-12-12): o marco DI será `1.2.0-alpha`, tag limpa
-  `v1.2.0`, com atualização automática. O bump e a publicação só acontecem
-  depois de todos os blocos validados; se o pipeline não fechar, nada é bumpado.
-- `origin/main` está em `43d5fb9`; o `main` local está 15 commits à frente,
-  ainda sem push.
+- Decisão do dono (2026-12-12): o marco DI é `1.2.0-alpha`, tag limpa
+  `v1.2.0`, com atualização automática. O bump e a publicação foram autorizados
+  depois de todos os blocos validados.
+- `origin/main` está em `2bb5c17`, igual ao `main` local antes deste bloco de
+  mudanças.
 - Commits locais relevantes:
   - `5e14b33` — privacidade de chamadas 1:1 no motor;
   - `3313def` — autorização de estado de comunidade e PEX;
@@ -70,8 +73,9 @@
 
 - `storage_guard.rs`: contribuição de 1–10 GB persistida em KV, quotas global e
   por dono, reserva, uso por servidor, taxa de utilização e alocação declarada
-  por servidor. A tabela `files` não tem `community_id`; a quota por servidor é
-  orçamento declarado, não enforcement por arquivo.
+  por servidor. A quota por servidor 7.2 passou a medir o uso real:
+  `FileAnnounce.community_id` é opcional, e o anúncio remoto novo é contabilizado
+  pelo `community_id` que o peer declarou.
 - `storage_peers.rs`: anúncio remoto novo acima da quota por dono/global é
   negado; antes da negação o IMR tenta evicção segura. Arquivo próprio e
   renovação do mesmo `file_id` nunca são bloqueados.
@@ -86,16 +90,21 @@
   rewrap e revogação. A chave X25519 de réplica é derivada da identidade por
   HKDF (mesmo perfil abre em outro aparelho); o host guarda ciphertext sem
   conseguir ler. 12 testes novos.
+- Transporte 7.5 (`replica_transfer.rs`, `f_replica.rs`): frames
+  `ReplicaOffer`/`ReplicaChunk`/`ReplicaAck`, chunks de 64 KiB, teto de 32 MiB,
+  TTL de 120 s, ack em duas fases e hash blake3 conferido antes da gravação. O
+  host recusa por consentimento, vínculo de amizade, quota e limites antes de
+  aceitar os bytes; o consentimento é persistido, desligado por padrão e exposto
+  no painel de recursos. Comandos Tauri e wrappers TS ligados.
 - `integrity.rs`: verificação blake3 de blobs/blocos, isolamento de réplica ruim,
   sugestão de outra réplica verificada, log de falhas com teto.
 - `stormvault.rs`: verificação de conteúdo na listagem/abertura e detecção de
   backup idêntico por digest, sem reescrever o formato.
 - Limitações: o Guardian ainda não grava `integrity_failures` no fluxo de
   download; o registro de réplicas ainda não é alimentado pelo fluxo de rede; o
-  IMR é conservador (fail-safe) sem esse registro; o transporte P2P que envia e
-  aceita envelopes de réplica ainda não está ligado ao motor, então o plano de
-  dados cifrado existe e é testado, mas nenhuma réplica remota é recebida
-  automaticamente.
+  IMR é conservador (fail-safe) sem esse registro. O transporte de réplica
+  existe e é testado, mas ainda não foi exercitado entre dois peers reais; o
+  host não abre o conteúdo e a aceitação é desligada por padrão.
 
 ### Rede, recursos e comunidade local
 
@@ -113,11 +122,16 @@
   sincronização, transferências simultâneas, descoberta e pausa de fundo.
   Sensores de CPU/RAM (Windows/Linux), disco livre (Windows/Unix), bateria
   (Windows/Linux ou WebView) e estado online; sensor ausente fica `None`.
-  Painel nos dois shells. A política é aplicada à descoberta/DHT; o agendador
-  de transferências ainda lê `max_transfers` só como teto de política.
+  Painel nos dois shells. A política é aplicada à descoberta/DHT e o
+  `downloadManager` recebe `max_transfers`; o monitor roda a cada 20 s.
 - `dht.rs`: precedência Env > Preferência > Default e `dht_set_preference`;
-  PEX respeita a política de recursos. O relay MQTT continua sem TLS/auth e
-  depende de decisão do dono.
+  PEX respeita a política de recursos.
+- Relay MQTT: brokers públicos consolidados em `PUBLIC_BROKERS` na porta 8883
+  com TLS (rustls + `webpki-roots`), credenciais só por URL/ambiente e dial
+  direto antes do relay, com upgrade por punch. A ordem é HiveMQ, EMQX,
+  Mosquitto e mqttdashboard; todos usam TLS. No modo anônimo, um proxy HTTP
+  CONNECT local encaminha pelo SOCKS5 mantendo o hostname real para SNI e
+  verificação do certificado.
 - Limitações: sensores de CPU/RAM não existem no Android; métricas de rota
   limitadas ao observado; sem teste de partição longa.
 
@@ -366,7 +380,7 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | Prioridade | Achado | Evidência | Estado |
 |---|---|---|---|
 | P0 | Injeção de comando em `open_release_page` no Windows (`cmd /C start` concatenava a URL) | `src-tauri/src/updater.rs:430` | **Corrigido nesta etapa**: allowlist de página e `ShellExecuteW`, com teste |
-| P0 | Relay MQTT público em porta 1883 sem TLS, com brokers fixos | `net/relay.rs`, `net/relay_mqtt.rs` | Aberto; exige decisão de TLS/autenticação ou broker próprio |
+| P0 | Relay MQTT público em porta 1883 sem TLS, com brokers fixos | `net/relay.rs`, `net/relay_mqtt.rs` | **Corrigido nesta etapa**: quatro brokers públicos em 8883/TLS, raízes `webpki-roots`, credenciais por URL/ambiente e dial direto antes do relay |
 | P0 | DHT “opt-in” na documentação, mas ligada pelo app antes de subir o motor | `src-tauri/src/lib.rs:1781,1786`, `host/src/main.rs:199` | Aberto; alinhar produto e consentimento |
 | P0 | Job `core-net` do CI com `continue-on-error` e suíte que engole falha | `.github/workflows/ci.yml:79,100-114` | Aberto; gate de rede não bloqueia regressão |
 | P0 (potencial) | Sem teto de participantes de chamada em mesh; autorização de frames `CallRoom` não confirmada | `callManager.ts`, `call_room.rs` | Validar antes de declarar seguro |
@@ -388,7 +402,8 @@ de código e estão marcados como não validados em runtime quando é o caso.
   nem proteção automática da última cópia. O catálogo de arquivos crescia sem teto
   e o KV de chunk hashes era peso morto. O Storage Guard desta etapa fechou o
   crescimento básico com teto por dono/global e retenção de 30 dias; contribuição
-  de 1–10 GB, quota por servidor, IMR e evicção inteligente continuam ausentes.
+  de 1–10 GB, quota por servidor, IMR e evicção inteligente foram implementados
+  nos blocos seguintes (7.1, 7.2, 7.7 e 8).
 - Prévia de imagem/vídeo disparava download automático ao renderizar o anexo, o
   que contraria a Parte 7.3. A correção exige ação explícita do usuário e está
   coberta por teste de regra.
@@ -401,9 +416,9 @@ de código e estão marcados como não validados em runtime quando é o caso.
 
 ### Rede P2P
 
-- O relay MQTT público é ponto único de falha e não usa TLS. Sem broker próprio,
-  metadados e frames de controle trafegam em claro; um broker hostil pode negar
-  serviço ou manipular entrega.
+- O relay MQTT público era ponto único de falha e não usava TLS. Nesta etapa os
+  brokers públicos migraram para 8883 com TLS, há quatro entradas com fallback,
+  credenciais opcionais por URL/ambiente e o dial direto vem antes do relay.
 - O core só liga o DHT com `DISTORRENT_DHT=1`, mas o app define a variável antes
   de subir o motor. A documentação diz “opt-in”; o produto liga por padrão.
 - O STUN cacheava falha por 60 s e o punch enviava sonda UDP para a porta TCP. As
@@ -528,6 +543,15 @@ de código e estão marcados como não validados em runtime quando é o caso.
 | 2026-12-12 | `cargo test --lib` (`src-tauri`) | 115 passaram, 0 falharam |
 | 2026-12-12 | `cargo fmt --check` (`distorrent-core`) | passou |
 | 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou |
+| 2026-12-12 | `cargo test --lib parse_broker_url_tls_e_credenciais` | 1 passou, 0 falharam |
+| 2026-12-12 | `cargo test --lib` (`distorrent-core`) | 539 passaram, 0 falharam |
+| 2026-12-12 | `cargo test --lib` (`src-tauri`) | 115 passaram, 0 falharam |
+| 2026-12-12 | `npm run typecheck` | passou após transporte 7.5, retenção por servidor e limites |
+| 2026-12-12 | `npm run lint` | passou |
+| 2026-12-12 | `npm run test:unit` | 1126 passaram, 0 falharam |
+| 2026-12-12 | `npm run build` | passou |
+| 2026-12-12 | `cargo fmt --check` (`distorrent-core`) | passou |
+| 2026-12-12 | `cargo fmt --check` (`src-tauri`) | passou |
 
 Não houve teste manual com dois peers reais, validação de câmera/microfone/tela,
 áudio do soundboard, transferência de propriedade entre dois clientes, pareamento da
@@ -548,22 +572,22 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 5 | Transferência de propriedade | Completa no código; sem teste em 2 peers | `e9ed97a`, `8ce65a7` + 7 testes Rust e 11 TS | teste real de oferta/aceite/offline |
 | 6 | StormVault | Completa no código | hash na listagem/abertura, digest incremental, testes | restauração real e compatibilidade de versões |
 | 7.1 | Contribuição 1–10 GB | Completa no código | core + 6 comandos Tauri + UI em Configurações + testes | persistência real entre reinícios |
-| 7.2 | Storage Guard | Parcial | quotas global/por dono aplicadas, reserva, taxa, UI de pressão | quota por servidor é declarativa (sem `community_id`) |
+| 7.2 | Storage Guard | Completa no código | quotas global/por dono aplicadas, reserva, taxa, `FileAnnounce.community_id` e quota por servidor medida em `files.community_id`, UI de pressão e teste `quota_por_servidor_limita_anuncios_remotos` | validação entre peers reais |
 | 7.3 | Regras de download | Completa | prévia só com clique; testes | validar nos dois shells em runtime |
 | 7.4 | Preservação da qualidade | Completa | hash blake3, sem transcodificação | vetor de arquivo grande real |
-| 7.5 | Criptografia de réplicas | Completa no código; transporte pendente | `replica_store.rs`: envelope em disco, chave embrulhada, hash na gravação/abertura, quota, rewrap/revogação, chave derivada da identidade, 12 + 8 testes | transporte P2P de réplica e UI de retenção não ligados |
-| 7.6 | Retenção | Parcial | 30 dias no catálogo, teto e renovação | políticas por servidor/categoria |
+| 7.5 | Criptografia e transporte de réplicas | Completa no código; não validada entre dois peers | `replica_store.rs` (envelope, chave embrulhada, hash, quota, rewrap/revogação) + `replica_transfer.rs`/`f_replica.rs` (chunks 64 KiB, teto 32 MiB, TTL 120 s, ack em duas fases, consentimento desligado por padrão) + comandos Tauri/TS + UI | aceitação e recuperação entre dois peers reais |
+| 7.6 | Retenção | Completa no código | 30 dias no catálogo, teto, renovação, overrides por servidor com `days = 0` = nunca apagar, UI “POR SERVIDOR” e testes | validar aplicação real em servidores distintos |
 | 7.7 | IMR | Completa no código | pontuação, evicção segura, última cópia, 18 testes; Guardian grava réplica no download real | validação entre peers reais |
 | 7.8 | Recuperação de mensagens antigas | Completa | plano por réplica verificada + cursor, registro de metadado e fontes online, 15 testes | histórico de texto continua local (recuperação cobre blocos de arquivo) |
 | 8 | Replica Intelligence | Completa no código | `replica.rs` + registro no spool/save_file_stream + plano de recuperação | distribuição automática entre dispositivos não medida |
-| 9.1 | Arquitetura P2P | Parcial | TCP/UDP, DHT, STUN, punch, relays existentes | relay MQTT frágil/sem TLS |
-| 9.2 | Pontos únicos de falha | Completa no código; TLS pendente | 4 brokers padrão + `DISTORRENT_MQTT_BROKERS` com múltiplas entradas, fallback por perna e proxy | brokers públicos sem TLS/auth; decisão do dono |
+| 9.1 | Arquitetura P2P | Completa no código | TCP/UDP, DHT, STUN, punch, relays, TLS nos brokers e dial direto antes do relay | teste real de NAT/broker e partição longa |
+| 9.2 | Pontos únicos de falha | Completa no código | 4 brokers TLS em 8883 + `DISTORRENT_MQTT_BROKERS`, fallback por perna, `webpki-roots` e credenciais por URL/ambiente | disponibilidade dos brokers públicos não medida |
 | 9.3 | Adaptive Delivery | Parcial | `adaptive_route.rs` + 7 testes, integração no pedido de caminho | métricas limitadas (RTT observado) |
 | 9.4 | Self-Healing | Completa no código | orçamento 30/10 min, backoff/jitter, 5 testes | partição longa real |
 | 9.5 | Local Community Mode | Completa no código | fila offline + reconciliador + frames LAN no motor + testes | teste em dois dispositivos reais |
 | 10 | Network Map | Completa no código | componente + modelo puro + 10 testes, sem IP/fingerprint | validar nos shells |
 | 11 | Data Integrity Guardian | Completa no código | `integrity.rs` + Guardian no download real + testes | corrupção real entre peers |
-| 12 | Adaptive Resource Manager | Parcial | `resource_manager.rs` + `resources.rs`: CPU/RAM/disco/bateria/online, limites persistidos, painel nos dois shells, 10 core + 1 Tauri + 6 TS | sem CPU/RAM no Android; política ligada à descoberta/DHT, não ao agendador de transferências |
+| 12 | Adaptive Resource Manager | Completa no código | `resource_manager.rs` + `resources.rs`: CPU/RAM/disco/bateria/online, limites persistidos, painel nos dois shells, monitor de 20 s, `setMaxTransfers` no download, 10 core + 1 Tauri + 7 TS | sem CPU/RAM no Android; validação em dispositivo real |
 | 13 | Community Memory | Completa no código | core + UI + 12 testes Rust + 7 TS + sync distribuída | teste multi-dispositivo real |
 | 14 | Universal Activity Stream | Completa no código | auditoria autorizada, cursor, filtros/pesquisa, UI + 8 TS | — |
 | 15 | Presence Engine | Completa no código | TTL, `since`, sessão por aparelho com sync assinada, visibilidade e UI nos dois shells, 11 Rust + 3 TS | sync entre aparelhos reais da mesma conta não exercitada |
@@ -572,31 +596,27 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 17.2 | Objetos colaborativos | Completa no código; não validada em chamada real | `collabObjects.ts`, `callCollab.ts`, `CollabBoard.tsx` nos dois shells, transporte no `callManager`, 32 testes (14 + 11 + 7) | dois peers reais; autoria de quem já saiu não é reconstruída |
 | 18 | Updates Windows | Completa no código | manifesto 2-de-3, rollback, testes | auto-update real instalado |
 | 18 | Updates Linux/Android | Parcial | código de update/rollback, gate de manifesto, docs | build e instalação reais não executados |
-| 19 | Segurança contra abusos | Parcial | quotas, reputação, limites, integridade | TLS do relay e auditoria contínua |
+| 19 | Segurança contra abusos | Completa no código | quotas, reputação, limites, integridade, TLS dos brokers e recusa de réplica por consentimento/quota | auditoria contínua e teste de abuso entre peers reais |
 | 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença/quadro colaborativo/apps | runtime de apps e validação em dispositivos reais |
-| 21 | Testes e validação | Parcial | 528 core + 115 Tauri + 1120 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
-| 22 | Implantação e distribuição | Parcial | workflows em `.local-ci/`, scripts de release | release 1.2.0 não gerada |
-| — | Release 1.2.0 + auto-update | Pendente | decisão do dono: `1.2.0-alpha` / `v1.2.0` | só depois de fechar as lacunas acima |
+| 21 | Testes e validação | Parcial | 539 core + 115 Tauri + 1126 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
+| 22 | Implantação e distribuição | Completa no código; release em execução | workflows em `.local-ci/`, scripts de release, nota `1.2.0`, bump enviado | assets, manifesto, `PASS` e publicação em execução nesta etapa |
+| — | Release 1.2.0 + auto-update | Em execução | tag alvo `v1.2.0`; pipeline exige os quatro assets e `verify-release.mjs = PASS` | validação do auto-update instalado |
 
 ## Próximas tarefas
 
 1. Definir e implementar o runtime isolado de apps (sandbox de SO ou WebView
    dedicado) antes de executar qualquer código; o contrato, a distribuição e as
    cotas já estão prontos e testados.
-2. Ligar o transporte P2P de réplica ao plano de dados: enviar/aceitar
-   envelope + chave embrulhada com quota e consentimento, e exercitar
-   aceitação/recuperação entre dois peers reais.
-3. Decidir com o dono o caminho do relay: TLS/autenticação no MQTT ou broker
-   comunitário configurável; até lá, não declarar a rede “sem pontos únicos”.
-4. Validar nos dois shells Network Map, painel de armazenamento e Activity;
-   testar migração, transferência de propriedade, fan-out, objetos
-   colaborativos e Local Community entre dispositivos reais; validar
-   áudio/vídeo/tela e corrupção real.
-5. Rodar builds Linux/Android e a instalação do auto-update publicado.
-6. Só depois de fechar as lacunas acima: bump para `1.2.0-alpha`, notas
-   verificáveis, build local, manifesto assinado 2-de-3, `verify-release.mjs`
-   = `PASS` e publicação autorizada.
-7. Manter este arquivo atualizado; não declarar teste não executado.
+2. Validar nos dois shells Network Map, painel de armazenamento, retenção por
+   servidor e Activity; testar migração, transferência de propriedade, fan-out,
+   objetos colaborativos, Local Community e réplica remota entre dispositivos
+   reais; validar áudio/vídeo/tela e corrupção real.
+3. Validar o relay TLS contra falha de broker e NAT restritivo, medindo
+   disponibilidade e tempo de upgrade para o caminho direto.
+4. Rodar builds Linux/Android e a instalação do auto-update publicado.
+5. Conferir os quatro assets, os hashes, o manifesto assinado, o resultado
+   `PASS` e a página da release `v1.2.0`.
+6. Manter este arquivo atualizado; não declarar teste não executado.
 
 ## Bloqueios
 
@@ -605,13 +625,10 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 - O pareamento da migração em dois aparelhos ainda não foi executado.
 - A transferência de propriedade ainda não foi exercitada com dois clientes reais.
 - O fan-out entre três dispositivos tem simulação/teste, mas não execução real.
-- O relay MQTT sem TLS/auth exige decisão do dono; não é seguro declarar a rede
-  sem pontos únicos antes disso.
-- O plano de dados de réplicas criptografadas (Parte 7.5) não existe; apenas o
-  catálogo, quotas, IMR e integridade foram implementados.
-- Apps P2P não têm runtime isolado, distribuição, persistência ou UI de grants.
-- Local Community Mode tem reconciliador testado, mas não transporte LAN.
-- Builds Linux/Android e instalação real de update não foram executados nesta
-  etapa.
-- A publicação da release não foi autorizada nesta etapa; a decisão do dono é
-  `1.2.0-alpha`, mas o bump só ocorre com o programa DI fechado.
+- A réplica remota tem transporte e testes unitários, mas não foi exercitada
+  entre dois peers reais.
+- Apps P2P não têm runtime isolado; nenhum código de app é executado.
+- Builds Linux/Android e instalação real de update devem ser confirmados nesta
+  etapa antes de declarar a release publicada.
+- Os brokers públicos em TLS reduzem exposição, mas a disponibilidade e a
+  resistência a bloqueio de rede não foram medidas.

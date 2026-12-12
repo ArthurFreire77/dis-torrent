@@ -35,10 +35,10 @@ pub struct StorageGuardView {
     /// Taxa de uso do orçamento (0.0–1.0+); sem orçamento configurado, é -1.
     pub utilization: f64,
     pub per_owner: Vec<OwnerUsage>,
-    /// Alocação declarada por servidor. A associação arquivo→servidor AINDA
-    /// NÃO EXISTE (a tabela `files` não tem `community_id`): este valor é um
-    /// orçamento declarado, não uso medido por servidor.
+    /// Alocação declarada por servidor.
     pub server_allocations: Vec<(String, i64)>,
+    /// Uso remoto medido por servidor, a partir de `files.community_id`.
+    pub server_usage: Vec<ServerUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -46,6 +46,15 @@ pub struct OwnerUsage {
     pub owner_fp: String,
     pub bytes: i64,
     pub files: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ServerUsage {
+    pub community_id: String,
+    pub bytes: i64,
+    pub files: i64,
+    /// Teto declarado, quando houver. `None` = só a quota global se aplica.
+    pub cap_bytes: Option<i64>,
 }
 
 /// Configuração da pontuação de evicção do IMR. Tudo configurável porque a
@@ -232,10 +241,25 @@ impl Store {
     /// O anúncio remoto cabe na quota por dono e na global? O arquivo do
     /// próprio usuário nunca passa por aqui (nunca é recusado nem podado).
     /// As quotas são lidas ANTES do lock: kv_get travaria o Mutex de novo.
-    pub(crate) fn guard_admit_remote(&self, owner_fp: &str, local_fp: &str, size: i64) -> bool {
+    pub(crate) fn guard_admit_remote(
+        &self,
+        owner_fp: &str,
+        local_fp: &str,
+        size: i64,
+        community_id: &str,
+    ) -> bool {
         let size = size.max(0);
         let owner_cap = self.storage_quota_owner_bytes();
         let global_cap = self.storage_quota_global_bytes();
+        let community = community_id.trim();
+        let server_cap = if community.is_empty() {
+            None
+        } else {
+            self.server_allocations()
+                .ok()
+                .and_then(|a| a.into_iter().find(|(id, _)| id == community))
+                .map(|(_, bytes)| bytes)
+        };
         let conn = self.locked();
         let owner_used: i64 = conn
             .query_row(
@@ -251,8 +275,23 @@ impl Store {
                 |r| r.get(0),
             )
             .unwrap_or(0);
+        let server_used: i64 = if server_cap.is_some() {
+            conn.query_row(
+                "SELECT COALESCE(SUM(MAX(size,0)),0) FROM files
+                  WHERE community_id=?1 AND owner_fp<>?2",
+                params![community, local_fp],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+        } else {
+            0
+        };
         drop(conn);
-        owner_used + size <= owner_cap && global_used + size <= global_cap
+        owner_used + size <= owner_cap
+            && global_used + size <= global_cap
+            && server_cap
+                .map(|cap| server_used + size <= cap)
+                .unwrap_or(true)
     }
 
     pub fn storage_guard_view(&self, local_fp: &str) -> Result<StorageGuardView> {
@@ -278,7 +317,35 @@ impl Store {
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         per_owner.retain(|u| !u.owner_fp.is_empty() && u.owner_fp != local_fp);
+        let usage_rows = conn
+            .prepare(
+                "SELECT community_id, COALESCE(SUM(MAX(size,0)),0), COUNT(*)
+                   FROM files
+                  WHERE owner_fp<>?1 AND community_id<>''
+                  GROUP BY community_id ORDER BY 2 DESC LIMIT 256",
+            )?
+            .query_map(params![local_fp], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         drop(conn);
+        let allocations = self.server_allocations()?;
+        let server_usage = usage_rows
+            .into_iter()
+            .map(|(community_id, bytes, files)| ServerUsage {
+                cap_bytes: allocations
+                    .iter()
+                    .find(|(id, _)| id == &community_id)
+                    .map(|(_, b)| *b),
+                community_id,
+                bytes,
+                files,
+            })
+            .collect();
         let remote_only: i64 = per_owner.iter().map(|u| u.bytes).sum();
         let contribution = self.storage_contribution();
         let cap = if contribution.configured {
@@ -312,17 +379,15 @@ impl Store {
             free_bytes: free,
             utilization,
             per_owner,
-            server_allocations: self.server_allocations()?,
+            server_allocations: allocations,
+            server_usage,
         })
     }
 
     // -------------------- alocação por servidor (Parte 7.1) --------------------
 
-    /// GAP EXPLÍCITO: a tabela `files` NÃO tem `community_id`, então não há
-    /// como atribuir um arquivo a um servidor. A alocação por servidor é um
-    /// ORÇAMENTO declarado (divisão da contribuição), não uso medido por
-    /// arquivo. Quando a associação arquivo→servidor existir, este modelo
-    /// passa a ser enforcement real.
+    /// Alocação por servidor é um teto real: anúncios remotos com
+    /// `community_id` são medidos em `files` e recusados ao ultrapassar.
     pub fn server_allocation_set(&self, community_id: &str, bytes: i64) -> Result<i64> {
         let id = community_id.trim();
         if id.is_empty() || id.len() > 128 {

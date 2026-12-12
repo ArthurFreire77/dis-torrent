@@ -124,6 +124,35 @@ impl Store {
         owner_fp: &str,
         local_fp: &str,
     ) -> Result<bool> {
+        self.announce_file_in_community(file_id, name, size, chunks, hash, owner_fp, local_fp, "")
+    }
+
+    /// Anúncio com servidor de origem (DI 7.2). O `community_id` só é aceito
+    /// se o servidor for conhecido localmente; um peer não inventa um id para
+    /// escapar da quota global nem para criar linhas de catálogo sem contexto.
+    #[allow(clippy::too_many_arguments)]
+    pub fn announce_file_in_community(
+        &self,
+        file_id: &str,
+        name: &str,
+        size: i64,
+        chunks: i64,
+        hash: &str,
+        owner_fp: &str,
+        local_fp: &str,
+        community_id: &str,
+    ) -> Result<bool> {
+        let community = community_id.trim();
+        if community.len() > 128 || community.chars().any(|c| c.is_control()) {
+            return Err(DistorrentError::Protocol(
+                "anúncio com servidor inválido".into(),
+            ));
+        }
+        if !community.is_empty() && self.get_community(community)?.is_none() {
+            return Err(DistorrentError::Protocol(
+                "anúncio para servidor desconhecido".into(),
+            ));
+        }
         if owner_fp != local_fp {
             let novo: bool = self
                 .locked()
@@ -134,21 +163,21 @@ impl Store {
                 )
                 .map(|n| n == 0)
                 .unwrap_or(true);
-            if novo && !self.guard_admit_remote(owner_fp, local_fp, size) {
+            if novo && !self.guard_admit_remote(owner_fp, local_fp, size, community) {
                 let _ = self.imr_evict_for_space(
                     local_fp,
                     size.max(0),
                     crate::identity::now_ms(),
                     &Default::default(),
                 );
-                if !self.guard_admit_remote(owner_fp, local_fp, size) {
+                if !self.guard_admit_remote(owner_fp, local_fp, size, community) {
                     return Ok(false);
                 }
             }
         }
         let changed = self.locked().execute(
-            "INSERT INTO files(file_id,name,size,chunks,hash,owner_fp,created_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7)
+            "INSERT INTO files(file_id,name,size,chunks,hash,owner_fp,created_at,community_id)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
              ON CONFLICT(file_id) DO UPDATE SET created_at=excluded.created_at
              WHERE files.owner_fp=excluded.owner_fp",
             params![
@@ -158,7 +187,8 @@ impl Store {
                 chunks,
                 hash,
                 owner_fp,
-                crate::identity::now_ms()
+                crate::identity::now_ms(),
+                community
             ],
         )?;
         if changed > 0 && owner_fp != local_fp {
@@ -300,10 +330,10 @@ impl Store {
         owner_fp: &str,
         limit: i64,
         seeded_before_ms: i64,
-    ) -> Result<Vec<(String, String, i64, i64, String, i64)>> {
+    ) -> Result<Vec<(String, String, i64, i64, String, i64, String)>> {
         let conn = self.locked();
         let mut st = conn.prepare(
-            "SELECT file_id,name,size,chunks,hash,seeded_at FROM files
+            "SELECT file_id,name,size,chunks,hash,seeded_at,community_id FROM files
              WHERE owner_fp=?1 AND (seeded_at=0 OR seeded_at<=?2)
              ORDER BY seeded_at ASC, rowid ASC LIMIT ?3",
         )?;
@@ -316,6 +346,7 @@ impl Store {
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;

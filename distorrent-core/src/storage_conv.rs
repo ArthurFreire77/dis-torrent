@@ -296,6 +296,84 @@ impl Store {
         Ok(rows)
     }
 
+    /// Retenção com política por servidor (DI 7.6). `overrides` traz
+    /// `(community_id, dias)`; `dias = 0` significa "nunca apagar" naquele
+    /// servidor. Servidores sem override seguem a política global. A limpeza é
+    /// local (marca `local_hidden`), então a última cópia conhecida nunca é
+    /// destruída nos outros dispositivos.
+    #[allow(clippy::too_many_arguments)]
+    pub fn expired_message_ids_scoped(
+        &self,
+        now_ms: i64,
+        global_cutoff_ms: i64,
+        servers: bool,
+        groups: bool,
+        dms: bool,
+        overrides: &[(String, i64)],
+        limit: i64,
+    ) -> Result<Vec<String>> {
+        if !(servers || groups || dms) && overrides.is_empty() {
+            return Ok(Vec::new());
+        }
+        const DAY_MS: i64 = 86_400_000;
+        let mut max_cutoff = if servers || groups || dms {
+            global_cutoff_ms
+        } else {
+            i64::MIN
+        };
+        for (_, days) in overrides {
+            if *days > 0 {
+                max_cutoff = max_cutoff.max(now_ms.saturating_sub(days.saturating_mul(DAY_MS)));
+            }
+        }
+        if max_cutoff == i64::MIN {
+            return Ok(Vec::new());
+        }
+        let by_server: std::collections::HashMap<&str, i64> = overrides
+            .iter()
+            .map(|(id, days)| (id.as_str(), *days))
+            .collect();
+        let conn = self.locked();
+        let mut st = conn.prepare(
+            "SELECT m.id, m.ts, c.kind, ch.community_id
+               FROM messages m
+               LEFT JOIN conversations c ON c.id = m.conv_id
+               LEFT JOIN channels ch ON ch.id = m.conv_id
+               LEFT JOIN local_hidden h ON h.msg_id = m.id
+              WHERE m.ts < ?1 AND h.msg_id IS NULL
+              ORDER BY m.ts ASC LIMIT ?2",
+        )?;
+        let rows = st
+            .query_map(params![max_cutoff, limit.clamp(1, 100_000)], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut out = Vec::new();
+        for (id, ts, kind, community) in rows {
+            let cutoff = match kind.as_deref() {
+                Some("dm") => dms.then_some(global_cutoff_ms),
+                Some("group") => groups.then_some(global_cutoff_ms),
+                _ => match community.as_deref() {
+                    Some(cid) => match by_server.get(cid) {
+                        Some(0) => None,
+                        Some(days) => Some(now_ms.saturating_sub(days.saturating_mul(DAY_MS))),
+                        None => servers.then_some(global_cutoff_ms),
+                    },
+                    None => servers.then_some(global_cutoff_ms),
+                },
+            };
+            if cutoff.map(|c| ts < c).unwrap_or(false) {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn set_message_status(&self, msg_id: &str, status: &str) -> Result<()> {
         self.locked().execute(
             "UPDATE messages SET status=?2 WHERE id=?1",

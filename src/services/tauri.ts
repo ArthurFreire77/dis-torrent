@@ -76,6 +76,12 @@ export const tauriServices: DisTorrentServices = {
     invoke<import('./models').StorageContributionView>('storage_contribution_set', { gb }),
   storageGuardStatus: () =>
     invoke<import('./models').StorageGuardView>('storage_guard_status'),
+  storageReplicaTransferAcceptGet: () =>
+    invoke<boolean>('storage_replica_transfer_accept_get'),
+  storageReplicaTransferAcceptSet: (enabled) =>
+    invoke<boolean>('storage_replica_transfer_accept_set', { enabled }),
+  storageReplicaTransferSend: (peerFp, contentId) =>
+    invoke<string>('storage_replica_transfer_send', { peerFp, contentId }),
   resourceStatus: () =>
     invoke<import('./models').ResourceStatus>('resource_status'),
   resourceProbe: (input) =>
@@ -178,6 +184,7 @@ export const tauriServices: DisTorrentServices = {
   callsFromStrangersSet: (allowed) => invoke<void>('calls_from_strangers_set', { allowed }),
 
   vaultChange: (oldPass, newPass) => invoke<void>('vault_change', { old: oldPass, new: newPass }),
+  vaultSetup: (newPass) => invoke<void>('vault_setup', { new: newPass }),
 
   communitiesList: () => invoke<import('./models').CommunityView[]>('communities_list'),
 
@@ -469,7 +476,7 @@ export const tauriServices: DisTorrentServices = {
   voiceLeave: (cid, ch) => invoke<void>('voice_leave', { communityId: cid, channelId: ch }),
   voiceState: (cid,ch,muted,deafened) => invoke<void>('voice_state', { communityId: cid, channelId: ch, muted, deafened }),
   voiceStates: (cid,ch) => invoke<[string,boolean,boolean][]>('voice_states', { communityId: cid, channelId: ch }).catch(()=>[]),
-  fileAnnounce: (fid, name, size, chunks, hash, chunkHashes?: string[]) => invoke<void>('file_announce', { fileId: fid, name, size, chunks, hash, chunkHashes: chunkHashes ?? null }),
+  fileAnnounce: (fid, name, size, chunks, hash, chunkHashes?: string[], communityId?: string) => invoke<void>('file_announce', { fileId: fid, name, size, chunks, hash, chunkHashes: chunkHashes ?? null, communityId: communityId ?? null }),
   fileRequestChunk: (fid,idx,holder) => invoke<void>('file_request_chunk', { fileId: fid, index: idx, holderFp: holder }),
   fileSendChunk: (target,fid,idx,b64) => invoke<void>('file_send_chunk', { targetFp: target, fileId: fid, index: idx, dataB64: b64 }),
   fileRecoveryRegister: (fid, name, size, chunks, hash, ownerFp) =>
@@ -560,6 +567,13 @@ export const tauriServices: DisTorrentServices = {
       dms,
     }),
   retentionRun: () => invoke<number>('retention_run'),
+  retentionServerGet: () =>
+    invoke<import('./models').RetentionServerOverride[]>('retention_server_get'),
+  retentionServerSet: (communityId, days) =>
+    invoke<import('./models').RetentionServerOverride[]>('retention_server_set', {
+      communityId,
+      days,
+    }),
 
   voiceMediaAvailable: () => invoke<boolean>('voice_media_available'),
   voiceMediaStats: (callId) => invoke<VoiceMediaStats | null>('voice_media_stats', { callId }),

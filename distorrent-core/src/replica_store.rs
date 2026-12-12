@@ -20,6 +20,7 @@ use super::Store;
 use crate::{DistorrentError, Result};
 
 const KV_REPLICA_SECRET: &str = "replica.secret.hex";
+const KV_REPLICA_ACCEPT: &str = "replica.accept.enabled";
 const REPLICA_BLOB_DIR: &str = "replicas";
 const REPLICA_HASH_HEX_LEN: usize = 64;
 
@@ -31,6 +32,16 @@ pub struct StoredReplica {
     pub size: i64,
     pub plaintext_hash: String,
     pub stored_at: i64,
+}
+
+/// Réplica pronta para transporte: o destinatário recebe o ciphertext e a
+/// chave embrulhada, mas não consegue abrir sem o segredo do dono.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplicaExport {
+    pub envelope: ReplicaEnvelope,
+    pub wrapped: WrappedReplicaKey,
+    pub size: i64,
+    pub plaintext_hash: String,
 }
 
 /// Uso do plano de dados de réplicas dentro do orçamento do Storage Guard.
@@ -139,6 +150,37 @@ impl Store {
             bytes,
             configured,
             budget_bytes: budget,
+        })
+    }
+
+    /// Consentimento para hospedar réplicas de outros perfis. Desligado por
+    /// padrão: nada remoto entra sem escolha explícita do dono do aparelho.
+    pub fn replica_transfer_accept_enabled(&self) -> bool {
+        self.kv_get(KV_REPLICA_ACCEPT).as_deref() == Some("1")
+    }
+
+    pub fn replica_transfer_accept_set(&self, enabled: bool) -> Result<()> {
+        self.kv_set(KV_REPLICA_ACCEPT, if enabled { "1" } else { "0" })
+    }
+
+    /// Lê o envelope e a chave embrulhada para enviar a outro aparelho/peer.
+    /// Não abre o conteúdo: só quem tem o segredo de réplica consegue.
+    pub fn replica_store_export(&self, content_id: &str) -> Result<ReplicaExport> {
+        let (meta, blob_name, wrapped_json) = self.replica_store_row(content_id)?;
+        let dir = self.replica_blob_dir()?;
+        let raw = std::fs::read(dir.join(&blob_name)).map_err(|e| {
+            DistorrentError::Protocol(format!("envelope de réplica ausente no disco: {e}"))
+        })?;
+        let envelope: ReplicaEnvelope = serde_json::from_slice(&raw)
+            .map_err(|_| DistorrentError::Protocol("envelope de réplica inválido".into()))?;
+        let wrapped: WrappedReplicaKey = serde_json::from_str(&wrapped_json)
+            .map_err(|_| DistorrentError::Protocol("chave embrulhada inválida".into()))?;
+        validate_sealed(&envelope, &wrapped)?;
+        Ok(ReplicaExport {
+            envelope,
+            wrapped,
+            size: meta.size,
+            plaintext_hash: meta.plaintext_hash,
         })
     }
 
@@ -457,6 +499,51 @@ mod tests {
             plaintext.len() as i64,
             blake3::hash(plaintext).to_hex().to_string(),
         )
+    }
+
+    #[test]
+    fn exporta_para_transporte_e_hospeda_sem_a_chave_do_dono() {
+        let (_dir_owner, owner) = temp_store("replica-export-owner");
+        let (_dir_host, host) = temp_store("replica-export-host");
+        owner
+            .replica_store_put("file-exp", b"conteudo transportado", None)
+            .unwrap();
+        let export = owner.replica_store_export("file-exp").unwrap();
+        assert_eq!(export.size, b"conteudo transportado".len() as i64);
+        assert_eq!(export.envelope.content_id, "file-exp");
+        assert_eq!(export.wrapped.content_id, "file-exp");
+        let meta = host
+            .replica_store_put_sealed(
+                &export.envelope,
+                &export.wrapped,
+                export.size,
+                &export.plaintext_hash,
+            )
+            .unwrap();
+        assert_eq!(meta.content_id, "file-exp");
+        // O host não abre com a própria chave; o dono abre com a dele.
+        assert!(host.replica_store_open("file-exp").is_err());
+        let segredo = owner.replica_store_secret().unwrap();
+        assert_eq!(
+            host.replica_store_open_with(&segredo, "file-exp").unwrap(),
+            b"conteudo transportado".to_vec()
+        );
+    }
+
+    #[test]
+    fn consentimento_de_hospedagem_e_desligado_por_padrao() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("consent.db");
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(!store.replica_transfer_accept_enabled());
+            store.replica_transfer_accept_set(true).unwrap();
+            assert!(store.replica_transfer_accept_enabled());
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(store.replica_transfer_accept_enabled());
+        store.replica_transfer_accept_set(false).unwrap();
+        assert!(!store.replica_transfer_accept_enabled());
     }
 
     #[test]

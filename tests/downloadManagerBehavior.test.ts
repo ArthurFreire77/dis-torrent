@@ -236,6 +236,17 @@ test('re-download grande sem os bytes no spool reinicia a transferência em vez 
   await flushPromises()
 })
 
+test('limite de transferências simultâneas é aplicado e fica entre 1 e 16', async () => {
+  const { swarm } = makeSwarm(makeFile(new Uint8Array([1])))
+  const manager = await loadManager(swarm, fakeStorage())
+  manager.setMaxTransfers(99)
+  assert.equal(manager.maxActiveTransfers, 16)
+  manager.setMaxTransfers(0)
+  assert.equal(manager.maxActiveTransfers, 1)
+  manager.setMaxTransfers(4)
+  assert.equal(manager.maxActiveTransfers, 4)
+})
+
 test('re-download pequeno com bytes disponíveis continua salvando outra cópia', async () => {
   const bytes = new Uint8Array([10, 11, 12])
   const sf = makeFile(bytes)

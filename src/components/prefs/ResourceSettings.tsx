@@ -2,6 +2,7 @@
 // vêm do host e bateria/online da WebView quando existem.
 import { useCallback, useEffect, useState } from 'react'
 import { services } from '../../services'
+import { applyResourcePolicy } from '../../services/resourceMonitor'
 import type { ResourceStatus } from '../../services/models'
 import {
   MAX_OPS_OPTIONS,
@@ -50,6 +51,7 @@ export function ResourceSettings({
   const [erro, setErro] = useState<string | null>(null)
   const [aviso, setAviso] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [hospedarReplicas, setHospedarReplicas] = useState<boolean | null>(null)
 
   const sondar = useCallback(async () => {
     if (!services.resourceProbe) {
@@ -62,6 +64,9 @@ export function ResourceSettings({
         online: typeof navigator.onLine === 'boolean' ? navigator.onLine : null,
         ...bat,
       })
+      if (services.storageReplicaTransferAcceptGet) {
+        setHospedarReplicas(await services.storageReplicaTransferAcceptGet())
+      }
       setStatus(s)
       setErro(null)
       setDisponivel(true)
@@ -84,7 +89,23 @@ export function ResourceSettings({
     try {
       const s = await services.resourceSetLimits(maxOps, pause)
       setStatus(s)
+      applyResourcePolicy(s.policy)
       setAviso('Limites aplicados.')
+    } catch (e) {
+      setErro(String((e as Error)?.message ?? e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const aplicarHospedagem = async (enabled: boolean) => {
+    if (!services.storageReplicaTransferAcceptSet) return
+    setBusy(true)
+    setErro(null)
+    setAviso(null)
+    try {
+      setHospedarReplicas(await services.storageReplicaTransferAcceptSet(enabled))
+      setAviso(enabled ? 'Hospedagem de réplicas cifradas ativada.' : 'Hospedagem de réplicas desativada.')
     } catch (e) {
       setErro(String((e as Error)?.message ?? e))
     } finally {
@@ -191,6 +212,24 @@ export function ResourceSettings({
         </label>
         <div style={{ fontSize: 11, color: muted, marginTop: 8 }}>
           A consistência dos dados continua; só o trabalho em segundo plano desacelera.
+        </div>
+      </div>
+      <div style={card}>
+        <div style={{ fontSize: 12, fontWeight: 800, color: text, marginBottom: 8 }}>
+          Hospedagem de réplicas
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: text }}>
+          <input
+            type="checkbox"
+            checked={hospedarReplicas === true}
+            disabled={busy || hospedarReplicas === null}
+            onChange={(e) => void aplicarHospedagem(e.target.checked)}
+          />
+          Hospedar réplicas cifradas de amigos aceitos
+        </label>
+        <div style={{ fontSize: 11, color: muted, marginTop: 8 }}>
+          O aparelho guarda só ciphertext e não consegue abrir o conteúdo. A hospedagem
+          respeita o orçamento do Storage Guard e fica desligada por padrão.
         </div>
       </div>
       {erro && <div style={{ fontSize: 11, color: '#ff9c9c' }}>{erro}</div>}

@@ -1195,6 +1195,63 @@ impl Default for RetentionSettings {
     }
 }
 
+/// Override de retenção por servidor (DI 7.6). `days = 0` = nunca apagar.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub(crate) struct RetentionServerOverride {
+    pub community_id: String,
+    pub days: u32,
+}
+
+const RETENTION_SERVER_PREFIX: &str = "privacy.retention_server.";
+
+fn retention_server_overrides(store: &Store) -> Vec<RetentionServerOverride> {
+    store
+        .kv_list_prefix(RETENTION_SERVER_PREFIX)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let community_id = key
+                .strip_prefix(RETENTION_SERVER_PREFIX)?
+                .trim()
+                .to_string();
+            if community_id.is_empty() || community_id.len() > 128 {
+                return None;
+            }
+            let days = value.trim().parse::<u32>().ok()?.min(3650);
+            Some(RetentionServerOverride { community_id, days })
+        })
+        .collect()
+}
+
+fn retention_server_override_set(
+    store: &Store,
+    community_id: &str,
+    days: Option<u32>,
+) -> Result<Vec<RetentionServerOverride>, String> {
+    let id = community_id.trim();
+    if id.is_empty() || id.len() > 128 || id.chars().any(|c| c.is_control()) {
+        return Err("servidor inválido para retenção".into());
+    }
+    if store.get_community(id).map_err(err)?.is_none() {
+        return Err("servidor não encontrado".into());
+    }
+    let key = format!("{RETENTION_SERVER_PREFIX}{id}");
+    match days {
+        None => {
+            store.kv_delete(&key).map_err(err)?;
+        }
+        Some(0) => {
+            store.kv_set(&key, "0").map_err(err)?;
+        }
+        Some(d) => {
+            store
+                .kv_set(&key, &d.clamp(1, 3650).to_string())
+                .map_err(err)?;
+        }
+    }
+    Ok(retention_server_overrides(store))
+}
+
 fn retention_read(store: &Store) -> RetentionSettings {
     let mut s = RetentionSettings::default();
     if let Some(v) = store.kv_get("privacy.retention_days") {
@@ -1215,14 +1272,24 @@ fn retention_read(store: &Store) -> RetentionSettings {
 
 fn retention_apply(store: &Store) -> Result<usize, String> {
     let s = retention_read(store);
-    if s.days == 0 || !(s.servers || s.groups || s.dms) {
+    let overrides: Vec<(String, i64)> = retention_server_overrides(store)
+        .into_iter()
+        .map(|o| (o.community_id, o.days as i64))
+        .collect();
+    if (s.days == 0 || !(s.servers || s.groups || s.dms)) && overrides.is_empty() {
         return Ok(0);
     }
-    let cutoff = distorrent_core::identity::now_ms() - (s.days as i64) * 86_400_000;
+    let now = distorrent_core::identity::now_ms();
+    // `days = 0` desliga a política global; overrides explícitos ainda valem.
+    let cutoff = if s.days == 0 {
+        i64::MIN
+    } else {
+        now - (s.days as i64) * 86_400_000
+    };
     let mut total = 0usize;
     loop {
         let ids = store
-            .expired_message_ids(cutoff, s.servers, s.groups, s.dms, 500)
+            .expired_message_ids_scoped(now, cutoff, s.servers, s.groups, s.dms, &overrides, 500)
             .map_err(err)?;
         if ids.is_empty() {
             break;
@@ -1361,6 +1428,7 @@ fn main() {
             commands_files::vault_status,
             commands_files::vault_unlock,
             commands_files::vault_change,
+            commands_files::vault_setup,
             commands_misc::local_addresses,
             commands_misc::communities_list,
             commands_server::community_members,
@@ -1451,6 +1519,8 @@ fn main() {
             commands_files::retention_get,
             commands_files::retention_set,
             commands_files::retention_run,
+            commands_files::retention_server_get,
+            commands_files::retention_server_set,
             resources::resource_status,
             resources::resource_probe,
             resources::resource_set_limits,
@@ -1552,6 +1622,9 @@ fn main() {
             commands_storage::storage_replica_store_open,
             commands_storage::storage_replica_store_remove,
             commands_storage::storage_replica_store_put_sealed,
+            commands_storage::storage_replica_transfer_accept_get,
+            commands_storage::storage_replica_transfer_accept_set,
+            commands_storage::storage_replica_transfer_send,
             commands_storage::storage_integrity_failures,
             commands_storage::storage_integrity_report,
             commands_storage::storage_replica_verified,

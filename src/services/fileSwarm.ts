@@ -102,6 +102,8 @@ export interface SwarmFile {
   blockSources?: Map<number, string>
   /** Fontes do plano de recuperação: pedidos passam pela validação do core. */
   recoverySources?: Set<string>
+  /** Servidor onde o arquivo foi compartilhado (quota por servidor, DI 7.2). */
+  communityId?: string
 }
 
 function b64(bytes: Uint8Array): string {
@@ -183,7 +185,7 @@ export class FileSwarm {
   /** Arquivos grandes semeados por CAMINHO: sobrevivem a fechar e reabrir o app. */
   private seededPaths = new Set<string>()
 
-  async shareFile(file: File): Promise<SwarmFile> {
+  async shareFile(file: File, communityId?: string): Promise<SwarmFile> {
     if (file.size === 0) throw new Error('arquivo vazio')
     const sizeErr = validateAnnounce(file.size, Math.max(1, Math.ceil(file.size / CHUNK)))
     if (sizeErr) throw new Error(sizeErr)
@@ -208,9 +210,10 @@ export class FileSwarm {
         lastSeen: new Map(),
         onDisk: true,
       }
+      sf.communityId = communityId?.trim() || undefined
       this.sourceFiles.set(file_id, file)
       this.files.set(file_id, sf)
-      await this.announceWithHashes(file_id, safeName, file.size, chunks, hash, [])
+      await this.announceWithHashes(file_id, safeName, file.size, chunks, hash, [], communityId)
       this.rememberInIndex(file_id, safeName, file.size, chunks, hash)
       this.onChange?.()
       return sf
@@ -234,8 +237,9 @@ export class FileSwarm {
     for (let i = 0; i < chunks; i++) {
       sf.data.set(i, buf.slice(i * CHUNK, (i + 1) * CHUNK))
     }
+    sf.communityId = communityId?.trim() || undefined
     this.files.set(file_id, sf)
-    await this.announceWithHashes(file_id, safeName, buf.length, chunks, hash, chunkHashes)
+    await this.announceWithHashes(file_id, safeName, buf.length, chunks, hash, chunkHashes, communityId)
     this.rememberInIndex(file_id, safeName, buf.length, chunks, hash)
     try { localStorage.setItem(`distorrent:filemeta:${file_id}`, JSON.stringify({ name: safeName, size: buf.length, chunks, hash, chunkHashes })) } catch {  }
     this.onChange?.()
@@ -310,12 +314,14 @@ export class FileSwarm {
     chunks: number,
     hash: string,
     chunkHashes: string[],
+    communityId?: string,
   ): Promise<void> {
     const comHashes = chunkHashesForAnnounce(chunks) && chunkHashes.length === chunks
+    const cid = communityId?.trim() || undefined
     try {
-      await services.fileAnnounce(file_id, name, size, chunks, hash, comHashes ? chunkHashes : undefined)
+      await services.fileAnnounce(file_id, name, size, chunks, hash, comHashes ? chunkHashes : undefined, cid)
     } catch {
-      await services.fileAnnounce(file_id, name, size, chunks, hash).catch(() => {  })
+      await services.fileAnnounce(file_id, name, size, chunks, hash, undefined, cid).catch(() => {  })
     }
   }
 
@@ -424,7 +430,7 @@ export class FileSwarm {
     }
   }
 
-  onAnnounce(file_id: string, name: string, size: number, chunks: number, hash: string, from_fp: string, chunkHashes?: string[]): boolean {
+  onAnnounce(file_id: string, name: string, size: number, chunks: number, hash: string, from_fp: string, chunkHashes?: string[], communityId?: string): boolean {
     this.lastError = null
     const verr = validateAnnounce(size, chunks)
     if (verr) {
@@ -440,6 +446,7 @@ export class FileSwarm {
       }
       if (!existing.owner_fp) existing.owner_fp = from_fp
       existing.seeders.add(from_fp)
+      if (!existing.communityId && communityId) existing.communityId = communityId
       existing.lastSeen.set(from_fp, Date.now())
       if (!existing.chunkHashes && this.validChunkHashes(chunkHashes, chunks)) existing.chunkHashes = chunkHashes
       this.onChange?.()
@@ -455,7 +462,7 @@ export class FileSwarm {
       return false
     }
     const ch = this.validChunkHashes(chunkHashes, chunks) ? chunkHashes : this.chunkHashesFromStore(file_id, chunks)
-    const sf: SwarmFile = { file_id, name: safeName, size, chunks, hash, chunkHashes: ch, have: new ChunkSet(chunks), data: new Map(), seeders: new Set([from_fp]), owner_fp: from_fp, lastSeen: new Map([[from_fp, Date.now()]]) }
+    const sf: SwarmFile = { file_id, name: safeName, size, chunks, hash, chunkHashes: ch, have: new ChunkSet(chunks), data: new Map(), seeders: new Set([from_fp]), owner_fp: from_fp, lastSeen: new Map([[from_fp, Date.now()]]), communityId: communityId?.trim() || undefined }
     this.files.set(file_id, sf)
     try { localStorage.setItem(`distorrent:filemeta:${file_id}`, JSON.stringify({ name: safeName, size, chunks, hash, chunkHashes: ch })) } catch {  }
     this.onChange?.()

@@ -17,13 +17,19 @@ pub(super) async fn handle_files(
             chunks,
             hash,
             chunk_hashes,
+            community_id,
         } => {
             if engine.netlimiter.allow_file_announce(peer_fp) == Decision::Blocked {
                 return Err(DistorrentError::Protocol(
                     "FileAnnounce descartado (rate limit)".into(),
                 ));
             }
-            if file_id.len() > 128 || name.len() > 255 || hash.len() > 128 {
+            if file_id.len() > 128
+                || name.len() > 255
+                || hash.len() > 128
+                || community_id.len() > 128
+                || community_id.chars().any(|c| c.is_control())
+            {
                 return Err(DistorrentError::Protocol(
                     "FileAnnounce com campos gigantes".into(),
                 ));
@@ -66,7 +72,7 @@ pub(super) async fn handle_files(
             let name = cap_str(&name, 255);
             let accepted = engine
                 .store
-                .announce_file(
+                .announce_file_in_community(
                     &file_id,
                     &name,
                     size as i64,
@@ -74,6 +80,7 @@ pub(super) async fn handle_files(
                     &hash,
                     peer_fp,
                     &engine.identity.fingerprint,
+                    &community_id,
                 )
                 .unwrap_or(false);
             if !accepted {
@@ -91,6 +98,7 @@ pub(super) async fn handle_files(
                 hash: hash.clone(),
                 from_fp: peer_fp.into(),
                 chunk_hashes: chunk_hashes.clone().unwrap_or_default(),
+                community_id: community_id.clone(),
             });
         }
 

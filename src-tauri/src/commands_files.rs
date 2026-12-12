@@ -125,6 +125,30 @@ pub(crate) fn vault_change(old: String, new: String, state: State<AppState>) -> 
     Ok(())
 }
 
+/// Cria a senha do cofre numa conta que ainda usa o keyring. Depois disso o
+/// app só abre com essa senha; o texto claro no keyring é apagado.
+#[tauri::command]
+pub(crate) fn vault_setup(new: String, state: State<AppState>) -> Result<(), String> {
+    let store = open_store(&state)?;
+    if store.kv_get("vault.on").as_deref() == Some("1") {
+        return Err("o cofre já tem senha — use trocar senha".into());
+    }
+    let key = auth_key(&store, "change");
+    auth_guard(&state, &key)?;
+    let secret = plaintext_secret(&store).ok_or(
+        "segredo da identidade indisponível — importe o .stormvault da conta para criar a senha",
+    )?;
+    let blob = distorrent_core::vault::seal_secret(&secret, &new).map_err(|e| e.to_string())?;
+    store.save_secret_blob(&hex::encode(&blob)).map_err(err)?;
+    store.kv_set("vault.on", "1").map_err(err)?;
+    #[cfg(not(target_os = "android"))]
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+        let _ = entry.delete_password();
+    }
+    auth_ok(&state, &key);
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) fn vault_export(state: State<AppState>) -> Result<VaultExport, String> {
     let store = open_store(&state)?;
@@ -380,14 +404,18 @@ pub(crate) fn file_announce(
     hash: String,
     state: State<AppState>,
     chunk_hashes: Option<Vec<String>>,
+    community_id: Option<String>,
 ) -> Result<(), String> {
+    let community = community_id.unwrap_or_default();
     if let Some(hs) = chunk_hashes {
         engine(&state)?
-            .file_announce_with_chunks(&file_id, &name, size, chunks, &hash, hs)
+            .file_announce_in_community_with_chunks(
+                &file_id, &name, size, chunks, &hash, hs, &community,
+            )
             .map_err(err)
     } else {
         engine(&state)?
-            .file_announce(&file_id, &name, size, chunks, &hash)
+            .file_announce_in_community(&file_id, &name, size, chunks, &hash, &community)
             .map_err(err)
     }
 }
@@ -1084,6 +1112,25 @@ pub(crate) fn retention_set(
 #[tauri::command]
 pub(crate) fn retention_run(state: State<AppState>) -> Result<usize, String> {
     retention_apply(&open_store(&state)?)
+}
+
+#[tauri::command]
+pub(crate) fn retention_server_get(
+    state: State<AppState>,
+) -> Result<Vec<RetentionServerOverride>, String> {
+    Ok(retention_server_overrides(&open_store(&state)?))
+}
+
+#[tauri::command]
+pub(crate) fn retention_server_set(
+    community_id: String,
+    days: Option<u32>,
+    state: State<AppState>,
+) -> Result<Vec<RetentionServerOverride>, String> {
+    let store = open_store(&state)?;
+    let overrides = retention_server_override_set(&store, &community_id, days)?;
+    retention_apply(&store)?;
+    Ok(overrides)
 }
 
 #[cfg(test)]

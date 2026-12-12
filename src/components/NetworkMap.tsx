@@ -54,7 +54,7 @@ export default function NetworkMap({ model }: { model: NetworkMapModel }) {
   return (
     <div data-testid="network-map" style={{ background: t.input, border: `1px solid ${t.border}`, borderRadius: 10, padding: '12px 14px', marginBottom: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
-        <h4 style={{ margin: 0, fontSize: 13, fontWeight: 900, color: t.heading, flex: 1 }}>Mapa da rede</h4>
+        <h4 style={{ margin: 0, fontSize: 13, fontWeight: 900, color: t.heading, flex: 1 }}>Mapa de Rede</h4>
         <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, color: t.heading, background: `${HEALTH_COLORS[model.health]}33`, border: `1px solid ${HEALTH_COLORS[model.health]}88`, borderRadius: 99, padding: '3px 10px' }}>
           saúde: {HEALTH_LABELS[model.health]}
         </span>
@@ -64,8 +64,16 @@ export default function NetworkMap({ model }: { model: NetworkMapModel }) {
           </span>
         )}
       </div>
+      <p style={{ margin: '0 0 8px', fontSize: 11, color: t.muted, lineHeight: 1.5 }}>
+        Você fica à esquerda, os relays no meio e as conexões à direita. Linha verde é conexão
+        direta; linha tracejada passa por relay. Os nomes são temporários e mudam a cada sessão.
+      </p>
+      <div role="status" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
+        {model.counts.peers} conexões, {model.counts.direct} diretas e {model.counts.relay} via relay.
+        Saúde da rede: {HEALTH_LABELS[model.health]}.
+      </div>
 
-      <svg viewBox="0 0 720 340" width="100%" role="img" aria-label="Mapa visual da rede" style={{ display: 'block', maxHeight: 340 }}>
+      <svg viewBox="0 0 720 340" width="100%" role="img" aria-label="Mapa visual da rede: você, relays e conexões" style={{ display: 'block', maxHeight: 340 }}>
         {model.edges.map((e) => {
           const a = pos.get(e.from)
           const b = pos.get(e.to)
@@ -112,12 +120,12 @@ export default function NetworkMap({ model }: { model: NetworkMapModel }) {
       </div>
 
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 8, fontSize: 10.5, color: t.muted }}>
-        <span><span style={{ color: t.green }}>●</span> online</span>
+        <span><span style={{ color: t.green }}>●</span> conexão online</span>
         <span><span style={{ color: t.yellow }}>●</span> conectando</span>
         <span><span style={{ color: '#80848e' }}>●</span> offline</span>
-        <span><span style={{ color: t.green }}>—</span> conexão direta</span>
-        <span><span style={{ color: t.accent }}>--</span> via relay</span>
-        <span style={{ fontStyle: 'italic' }}>identificadores temporários — sem IPs, fingerprints ou apelidos</span>
+        <span><span style={{ color: t.green }}>—</span> rota direta</span>
+        <span><span style={{ color: t.accent }}>--</span> rota via relay</span>
+        <span style={{ fontStyle: 'italic' }}>sem IP, fingerprint, apelido ou identificador fixo</span>
       </div>
     </div>
   )

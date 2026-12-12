@@ -199,6 +199,61 @@ pub fn replica_secret_from_identity(
     Ok(StaticSecret::from(out))
 }
 
+/// Valida a oferta de transporte antes de aceitar chunks: o ciphertext chega
+/// depois, então o host confere ids, nonce e chave embrulhada sem alocar bytes.
+pub fn validate_replica_offer(
+    content_id: &str,
+    key_id: &str,
+    nonce_b64: &str,
+    wrapped: &WrappedReplicaKey,
+) -> Result<(), DistorrentError> {
+    let content_id = valid_content_id(content_id)?;
+    if wrapped.version != REPLICA_ENVELOPE_VERSION {
+        return Err(DistorrentError::Protocol(
+            "versão de réplica cifrada não suportada".into(),
+        ));
+    }
+    if key_id.len() != 16 || !key_id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(DistorrentError::Protocol(
+            "key_id de réplica inválido".into(),
+        ));
+    }
+    if wrapped.content_id != content_id || wrapped.key_id != key_id {
+        return Err(DistorrentError::Protocol(
+            "chave embrulhada não corresponde à oferta".into(),
+        ));
+    }
+    let nonce = URL_SAFE_NO_PAD
+        .decode(nonce_b64)
+        .map_err(|_| DistorrentError::Protocol("nonce de réplica inválido".into()))?;
+    if nonce.len() != NONCE_LEN {
+        return Err(DistorrentError::Protocol(
+            "nonce de réplica inválido".into(),
+        ));
+    }
+    let ephemeral = URL_SAFE_NO_PAD
+        .decode(&wrapped.ephemeral_public_b64)
+        .map_err(|_| DistorrentError::Protocol("chave efêmera inválida".into()))?;
+    if ephemeral.len() != 32 {
+        return Err(DistorrentError::Protocol("chave efêmera inválida".into()));
+    }
+    let wrap_nonce = URL_SAFE_NO_PAD
+        .decode(&wrapped.nonce_b64)
+        .map_err(|_| DistorrentError::Protocol("nonce de chave inválido".into()))?;
+    if wrap_nonce.len() != NONCE_LEN {
+        return Err(DistorrentError::Protocol("nonce de chave inválido".into()));
+    }
+    let wrapped_key = URL_SAFE_NO_PAD
+        .decode(&wrapped.ciphertext_b64)
+        .map_err(|_| DistorrentError::Protocol("chave embrulhada inválida".into()))?;
+    if wrapped_key.len() != REPLICA_KEY_LEN + 16 {
+        return Err(DistorrentError::Protocol(
+            "chave embrulhada com tamanho errado".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Confere a forma do envelope e da chave embrulhada sem ter a chave. É o que
 /// o host pode validar ao aceitar uma réplica de outra conta: ele guarda o
 /// ciphertext e a chave embrulhada, mas não consegue abrir o conteúdo.
@@ -485,6 +540,43 @@ mod tests {
         assert_ne!(a.to_bytes(), outra.to_bytes());
         assert!(replica_secret_from_identity("xyz").is_err());
         assert!(replica_secret_from_identity(&"11".repeat(31)).is_err());
+    }
+
+    #[test]
+    fn oferta_de_transporte_recusa_id_nonce_e_chave_trocados() {
+        let (_, recipient) = keypair();
+        let key = random_content_key();
+        let envelope = seal_replica(&key, "file-offer", b"conteudo").unwrap();
+        let wrapped = wrap_content_key(&recipient, &key, "file-offer").unwrap();
+        assert!(validate_replica_offer(
+            &envelope.content_id,
+            &envelope.key_id,
+            &envelope.nonce_b64,
+            &wrapped
+        )
+        .is_ok());
+
+        assert!(validate_replica_offer(
+            "file-offer",
+            &envelope.key_id,
+            &URL_SAFE_NO_PAD.encode([0u8; 23]),
+            &wrapped
+        )
+        .is_err());
+        assert!(validate_replica_offer(
+            "file-offer",
+            &random_content_key().key_id(),
+            &envelope.nonce_b64,
+            &wrapped
+        )
+        .is_err());
+        assert!(validate_replica_offer(
+            "outro-id",
+            &envelope.key_id,
+            &envelope.nonce_b64,
+            &wrapped
+        )
+        .is_err());
     }
 
     #[test]

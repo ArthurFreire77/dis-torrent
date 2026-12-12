@@ -259,6 +259,7 @@ export interface StorageGuardView {
   utilization: number
   per_owner: Array<{ owner_fp: string; bytes: number; files: number }>
   server_allocations: Array<[string, number]>
+  server_usage: Array<{ community_id: string; bytes: number; files: number; cap_bytes: number | null }>
 }
 
 /** Leitura observada do dispositivo (Parte 12). `null` = sensor ausente. */
@@ -388,7 +389,7 @@ export type EngineEvent =
   | { type: 'voice_left'; community_id: string; channel_id: string; fp: string }
   | { type: 'voice_state_changed'; community_id: string; channel_id: string; fp: string; muted: boolean; deafened: boolean }
   | { type: 'call_room'; call_id: string; conv_id: string; kind: string; state: 'open' | 'closed'; participants: string[]; host_fp: string }
-  | { type: 'file_announce'; file_id: string; name: string; size: number; chunks: number; hash: string; from_fp: string; chunk_hashes?: string[] }
+  | { type: 'file_announce'; file_id: string; name: string; size: number; chunks: number; hash: string; from_fp: string; chunk_hashes?: string[]; community_id?: string }
   | { type: 'file_chunk_request'; file_id: string; index: number; from_fp: string }
   | { type: 'file_chunk_data'; file_id: string; index: number; data_b64: string; from_fp: string }
   | { type: 'sound_share_offer'; call_id: string; transfer_id: string; name: string; ext: string; size: number; seconds: number; hash: string; chunks: number; from_fp: string; target_fp?: string }
@@ -838,6 +839,11 @@ export interface DisTorrentServices {
   storageContributionSet?(gb: number): Promise<StorageContributionView>
   /** Quotas, uso observado e alocação declarada por servidor. */
   storageGuardStatus?(): Promise<StorageGuardView>
+  /** Consentimento persistido para hospedar réplicas cifradas (Parte 7.5). */
+  storageReplicaTransferAcceptGet?(): Promise<boolean>
+  storageReplicaTransferAcceptSet?(enabled: boolean): Promise<boolean>
+  /** Envia uma réplica cifrada para um amigo aceito; devolve o transfer_id. */
+  storageReplicaTransferSend?(peerFp: string, contentId: string): Promise<string>
   /** Recursos do dispositivo (Parte 12); sensores reais no app nativo. */
   resourceStatus?(): Promise<ResourceStatus>
   resourceProbe?(input: {
@@ -914,6 +920,7 @@ export interface DisTorrentServices {
   callsFromStrangersAllowed(): Promise<boolean>
   callsFromStrangersSet(allowed: boolean): Promise<void>
   vaultChange(oldPass: string, newPass: string): Promise<void>
+  vaultSetup(newPass: string): Promise<void>
   communitiesList(): Promise<CommunityView[]>
   communityMembers(communityId: string): Promise<MemberPairing[]>
   createCommunity(name: string, channels: string[], opts?: CreateCommunityOptions): Promise<string>
@@ -1091,7 +1098,7 @@ export interface DisTorrentServices {
   voiceState(communityId: string, channelId: string, muted: boolean, deafened: boolean): Promise<void>
   voiceStates(communityId: string, channelId: string): Promise<[string,boolean,boolean][]>
 
-  fileAnnounce(fileId: string, fileName: string, size: number, chunks: number, hash: string, chunkHashes?: string[]): Promise<void>
+  fileAnnounce(fileId: string, fileName: string, size: number, chunks: number, hash: string, chunkHashes?: string[], communityId?: string): Promise<void>
   fileRequestChunk(fileId: string, index: number, holderFp: string): Promise<void>
   fileSendChunk(targetFp: string, fileId: string, index: number, dataB64: string): Promise<void>
 
@@ -1155,6 +1162,8 @@ export interface DisTorrentServices {
   retentionGet(): Promise<import('./models').RetentionSettings>
   retentionSet(days: number, servers: boolean, groups: boolean, dms: boolean): Promise<import('./models').RetentionSettings>
   retentionRun(): Promise<number>
+  retentionServerGet(): Promise<RetentionServerOverride[]>
+  retentionServerSet(communityId: string, days: number | null): Promise<RetentionServerOverride[]>
 
   voiceMediaAvailable(): Promise<boolean>
   voiceMediaStats(callId: string): Promise<VoiceMediaStats | null>
@@ -1379,6 +1388,12 @@ export interface RetentionSettings {
   servers: boolean
   groups: boolean
   dms: boolean
+}
+
+/** Override de retenção por servidor; `days = 0` significa nunca apagar. */
+export interface RetentionServerOverride {
+  community_id: string
+  days: number
 }
 
 export type SpamLevel = 'low' | 'medium' | 'high'

@@ -273,6 +273,8 @@ pub enum EngineEvent {
         from_fp: String,
         #[serde(default)]
         chunk_hashes: Vec<String>,
+        #[serde(default)]
+        community_id: String,
     },
     FileChunkRequestEv {
         file_id: String,
@@ -418,6 +420,21 @@ pub enum EngineEvent {
     BotCreated {
         community_id: String,
         bot_id: String,
+    },
+    /// Host gravou uma réplica cifrada vinda de outro perfil (DI 7.5).
+    ReplicaStored {
+        transfer_id: String,
+        content_id: String,
+        from_fp: String,
+        size: i64,
+    },
+    /// Resultado da hospedagem para o dono que enviou a réplica.
+    ReplicaTransferAck {
+        transfer_id: String,
+        content_id: String,
+        peer_fp: String,
+        stored: bool,
+        reason: String,
     },
     Error {
         context: String,
@@ -574,6 +591,9 @@ pub fn frame_class(frame: &SecureFrame) -> u8 {
         | FileChunkRequest { .. }
         | FileChunkData { .. }
         | FileHave { .. }
+        | ReplicaOffer { .. }
+        | ReplicaChunk { .. }
+        | ReplicaAck { .. }
         | TunnelData { .. }
         | CommunityState { .. }
         | CommunityMemorySync { .. } => 3,
@@ -729,6 +749,12 @@ mod f_voice;
 #[path = "engine/f_files.rs"]
 mod f_files;
 
+#[path = "engine/replica_transfer.rs"]
+mod replica_transfer;
+
+#[path = "engine/f_replica.rs"]
+mod f_replica;
+
 #[path = "engine/f_attest.rs"]
 mod f_attest;
 
@@ -881,6 +907,9 @@ pub struct NetworkEngine {
     pub(crate) netlimiter: Arc<NetLimiter>,
     /// Orçamento de recursos observado (DI 12); sem sensor, política normal.
     resources: StdMutex<resource_manager::ResourceManager>,
+    /// Ofertas/chunks de réplica em andamento neste aparelho (DI 7.5).
+    replica_in: StdMutex<HashMap<String, replica_transfer::IncomingReplica>>,
+    replica_out: StdMutex<HashMap<String, replica_transfer::OutgoingReplica>>,
     #[cfg(target_os = "linux")]
     pub(super) voice: StdMutex<Option<Arc<VoiceMedia>>>,
     #[cfg(target_os = "linux")]

@@ -291,7 +291,8 @@ fn migrate(conn: &Connection) -> Result<()> {
                chunks INTEGER NOT NULL,
                hash TEXT NOT NULL,
                owner_fp TEXT NOT NULL,
-               created_at INTEGER NOT NULL
+               created_at INTEGER NOT NULL,
+               community_id TEXT NOT NULL DEFAULT ''
              );
              CREATE TABLE IF NOT EXISTS voice_states (
                community_id TEXT NOT NULL,
@@ -441,6 +442,12 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     if !column_exists(conn, "files", "seeded_at") {
         conn.execute_batch("ALTER TABLE files ADD COLUMN seeded_at INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !column_exists(conn, "files", "community_id") {
+        conn.execute_batch(
+            "ALTER TABLE files ADD COLUMN community_id TEXT NOT NULL DEFAULT '';
+             CREATE INDEX IF NOT EXISTS idx_files_community ON files(community_id);",
+        )?;
     }
     if !column_exists(conn, "voice_states", "announced_at") {
         conn.execute_batch(
@@ -744,11 +751,13 @@ CREATE TABLE IF NOT EXISTS files (
   hash TEXT NOT NULL,
   owner_fp TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  seeded_at INTEGER NOT NULL DEFAULT 0
+  seeded_at INTEGER NOT NULL DEFAULT 0,
+  community_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner_fp, created_at);
 CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at);
 CREATE INDEX IF NOT EXISTS idx_files_seeded ON files(owner_fp, seeded_at);
+CREATE INDEX IF NOT EXISTS idx_files_community ON files(community_id);
 CREATE TABLE IF NOT EXISTS voice_states (
   community_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,

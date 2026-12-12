@@ -32,31 +32,7 @@ impl NetworkEngine {
         chunks: u32,
         hash: &str,
     ) -> Result<()> {
-        self.store.announce_file(
-            file_id,
-            name,
-            size as i64,
-            chunks as i64,
-            hash,
-            &self.identity.fingerprint,
-            &self.identity.fingerprint,
-        )?;
-        let frame = SecureFrame::FileAnnounce {
-            file_id: file_id.into(),
-            name: name.into(),
-            size,
-            chunks,
-            hash: hash.into(),
-            chunk_hashes: None,
-        };
-        if self.queue_announce(&self.online_peer_fps(), &frame) {
-            let _ = self.store.touch_file_seeded(
-                file_id,
-                &self.identity.fingerprint,
-                crate::identity::now_ms(),
-            );
-        }
-        Ok(())
+        self.file_announce_scoped(file_id, name, size, chunks, hash, None, "")
     }
 
     pub fn file_announce_with_chunks(
@@ -68,7 +44,56 @@ impl NetworkEngine {
         hash: &str,
         chunk_hashes: Vec<String>,
     ) -> Result<()> {
-        self.store.announce_file(
+        self.file_announce_scoped(file_id, name, size, chunks, hash, Some(chunk_hashes), "")
+    }
+
+    /// Anúncio dentro de um servidor, para o Storage Guard medir a quota por
+    /// servidor (DI 7.2). Fora de servidor, `community_id` fica vazio.
+    pub fn file_announce_in_community(
+        &self,
+        file_id: &str,
+        name: &str,
+        size: u64,
+        chunks: u32,
+        hash: &str,
+        community_id: &str,
+    ) -> Result<()> {
+        self.file_announce_scoped(file_id, name, size, chunks, hash, None, community_id)
+    }
+
+    pub fn file_announce_in_community_with_chunks(
+        &self,
+        file_id: &str,
+        name: &str,
+        size: u64,
+        chunks: u32,
+        hash: &str,
+        chunk_hashes: Vec<String>,
+        community_id: &str,
+    ) -> Result<()> {
+        self.file_announce_scoped(
+            file_id,
+            name,
+            size,
+            chunks,
+            hash,
+            Some(chunk_hashes),
+            community_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn file_announce_scoped(
+        &self,
+        file_id: &str,
+        name: &str,
+        size: u64,
+        chunks: u32,
+        hash: &str,
+        chunk_hashes: Option<Vec<String>>,
+        community_id: &str,
+    ) -> Result<()> {
+        self.store.announce_file_in_community(
             file_id,
             name,
             size as i64,
@@ -76,6 +101,7 @@ impl NetworkEngine {
             hash,
             &self.identity.fingerprint,
             &self.identity.fingerprint,
+            community_id,
         )?;
         let frame = SecureFrame::FileAnnounce {
             file_id: file_id.into(),
@@ -83,7 +109,8 @@ impl NetworkEngine {
             size,
             chunks,
             hash: hash.into(),
-            chunk_hashes: Some(chunk_hashes),
+            chunk_hashes,
+            community_id: community_id.trim().into(),
         };
         if self.queue_announce(&self.online_peer_fps(), &frame) {
             let _ = self.store.touch_file_seeded(
@@ -143,7 +170,7 @@ impl NetworkEngine {
         if online.is_empty() {
             return;
         }
-        for (file_id, name, size, chunks, hash, _) in arquivos {
+        for (file_id, name, size, chunks, hash, _, community_id) in arquivos {
             let frame = SecureFrame::FileAnnounce {
                 file_id: file_id.clone(),
                 name,
@@ -151,6 +178,7 @@ impl NetworkEngine {
                 chunks: chunks.max(0) as u32,
                 hash,
                 chunk_hashes: None,
+                community_id,
             };
             if self.queue_announce(&online, &frame) {
                 let _ = self.store.touch_file_seeded(&file_id, &me, now);
@@ -167,7 +195,7 @@ impl NetworkEngine {
         else {
             return;
         };
-        for (file_id, name, size, chunks, hash, _) in arquivos {
+        for (file_id, name, size, chunks, hash, _, community_id) in arquivos {
             let frame = SecureFrame::FileAnnounce {
                 file_id: file_id.clone(),
                 name,
@@ -175,6 +203,7 @@ impl NetworkEngine {
                 chunks: chunks.max(0) as u32,
                 hash,
                 chunk_hashes: None,
+                community_id,
             };
             if self
                 .cmd_tx

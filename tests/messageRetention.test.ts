@@ -89,6 +89,18 @@ test('a UI existe no desktop e no celular', () => {
   assert.match(mobile, /<MessageRetentionSettings/)
 })
 
+test('retenção por servidor tem override explícito e zero nunca apaga', () => {
+  const bloco = storage.slice(storage.indexOf('pub fn expired_message_ids_scoped'))
+  assert.match(bloco.slice(0, 3200), /by_server/)
+  assert.match(bloco.slice(0, 3200), /Some\(0\) => None/, '0 no servidor desliga a limpeza dele')
+  assert.match(bloco.slice(0, 3200), /None => servers\.then_some/, 'sem override herda a política global')
+  assert.match(lib, /fn retention_server_get\(/)
+  assert.match(lib, /fn retention_server_set\(/)
+  assert.match(ui, /POR SERVIDOR/)
+  assert.match(ui, /Nunca apagar/)
+  assert.match(tauri, /retentionServerGet|retentionServerSet/)
+})
+
 test('mensagem presa em "sending" volta para a fila no boot', () => {
   assert.match(lib, /revert_all_sending_to_pending/, 'recuperação na abertura')
   assert.match(storage, /pub fn revert_all_sending_to_pending/)

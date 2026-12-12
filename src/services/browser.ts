@@ -619,6 +619,7 @@ export const browserServices: DisTorrentServices = {
 
   vaultChange: () =>
     Promise.reject(new Error('cofre disponível no app nativo')),
+  vaultSetup: () => Promise.reject(new Error('cofre disponível no app nativo')),
 
   communitiesList: () => {
     return Promise.resolve(readList<import('./models').CommunityView>(WEB_KEYS.communities))
@@ -1341,14 +1342,14 @@ export const browserServices: DisTorrentServices = {
     try { const v = localStorage.getItem(`distorrent:voice:${cid}:${ch}`); if (v) return Promise.resolve(JSON.parse(v)) } catch {  }
     return Promise.resolve([])
   },
-  fileAnnounce: (fid, name, size, chunks, hash, chunkHashes?: string[]) => {
+  fileAnnounce: (fid, name, size, chunks, hash, chunkHashes?: string[], communityId?: string) => {
     try {
       if (chunkHashes?.length) {
         try { localStorage.setItem(`distorrent:file:chunk_hashes:${fid}`, JSON.stringify(chunkHashes)) } catch {  }
         try { localStorage.setItem(`distorrent:filemeta:${fid}`, JSON.stringify({ name, size, chunks, hash, chunkHashes })) } catch {  }
       }
       localStorage.setItem(`distorrent:file:${fid}`, JSON.stringify({ name, size, chunks, hash, chunk_hashes: chunkHashes ?? null, at: Date.now(), from: store.load()?.fingerprint ?? 'local' }))
-      const ev: any = { type: 'file_announce', file_id: fid, name, size, chunks, hash, chunk_hashes: chunkHashes ?? null, from_fp: store.load()?.fingerprint ?? 'local' }
+      const ev: any = { type: 'file_announce', file_id: fid, name, size, chunks, hash, chunk_hashes: chunkHashes ?? null, from_fp: store.load()?.fingerprint ?? 'local', community_id: communityId ?? '' }
       emit(ev)
       try { bc?.postMessage(ev) } catch {  }
       window.dispatchEvent(new CustomEvent('distorrent:file_announce', { detail: { file_id: fid, name, size, chunks, hash } }))
@@ -1603,6 +1604,54 @@ export const browserServices: DisTorrentServices = {
     return Promise.resolve({ days, servers, groups, dms })
   },
   retentionRun: () => Promise.resolve(0),
+  retentionServerGet: () => {
+    try {
+      const raw = localStorage.getItem('distorrent:retention:servers_overrides')
+      const parsed = raw ? (JSON.parse(raw) as Array<{ community_id: string; days: number }>) : []
+      return Promise.resolve(
+        Array.isArray(parsed)
+          ? parsed.filter(
+              (o) =>
+                typeof o?.community_id === 'string' &&
+                o.community_id.length > 0 &&
+                Number.isFinite(o.days) &&
+                o.days >= 0,
+            )
+          : [],
+      )
+    } catch {
+      return Promise.resolve([])
+    }
+  },
+  retentionServerSet: (communityId, days) => {
+    const list = readList<import('./models').CommunityView>(WEB_KEYS.communities)
+    if (!list.some((c) => c.id === communityId)) {
+      return Promise.reject(new Error('servidor não encontrado'))
+    }
+    let atuais: Array<{ community_id: string; days: number }> = []
+    try {
+      const raw = localStorage.getItem('distorrent:retention:servers_overrides')
+      const parsed = raw ? (JSON.parse(raw) as unknown) : []
+      if (Array.isArray(parsed)) {
+        atuais = parsed.filter(
+          (o): o is { community_id: string; days: number } =>
+            !!o &&
+            typeof o === 'object' &&
+            typeof (o as { community_id?: unknown }).community_id === 'string' &&
+            Number.isFinite((o as { days?: unknown }).days),
+        )
+      }
+    } catch {}
+    const proximos = atuais.filter((o) => o.community_id !== communityId)
+    if (days !== null) {
+      const d = Math.max(0, Math.min(3650, Math.floor(days)))
+      proximos.push({ community_id: communityId, days: d })
+    }
+    try {
+      localStorage.setItem('distorrent:retention:servers_overrides', JSON.stringify(proximos))
+    } catch {}
+    return Promise.resolve(proximos)
+  },
   voiceMediaAvailable: () => Promise.resolve(false),
   voiceMediaStats: () => Promise.resolve(null),
   voiceSetMuted: () => Promise.resolve(),

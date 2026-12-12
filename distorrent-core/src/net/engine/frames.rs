@@ -173,6 +173,11 @@ pub(super) async fn handle_frame(
         | SecureFrame::FileHave { .. } => {
             return f_files::handle_files(engine, peer_fp, peer_pubkey, peer_nick, frame).await;
         }
+        SecureFrame::ReplicaOffer { .. }
+        | SecureFrame::ReplicaChunk { .. }
+        | SecureFrame::ReplicaAck { .. } => {
+            return f_replica::handle_replica(engine, peer_fp, peer_pubkey, peer_nick, frame).await;
+        }
         SecureFrame::BuildChallenge { .. }
         | SecureFrame::BuildAttestResponse { .. }
         | SecureFrame::BuildManifestPush { .. }

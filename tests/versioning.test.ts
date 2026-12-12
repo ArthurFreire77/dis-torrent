@@ -17,7 +17,7 @@ const packageVersion = JSON.parse(ler('package.json')).version as string
 test('package.json tem versão semver parseável', () => {
   const p = parseVersion(packageVersion)
   assert.equal(p.nums.length >= 3, true, `versão sem 3 componentes: ${packageVersion}`)
-  assert.equal(p.nums.slice(0, 3).every((n) => Number.isInteger(n) && n > 0), true)
+  assert.equal(p.nums.slice(0, 3).every((n) => Number.isInteger(n) && n >= 0), true)
 })
 
 test('tauri.conf.json usa a MESMA versão do package.json', () => {

@@ -22,6 +22,7 @@ import CallPhaseBadge from '../components/CallPhaseBadge'
 import { UpdateOverlay, useUpdateGate } from '../components/UpdateGate'
 import { UpdateBootScreen } from '../components/UpdateBootScreen'
 import { downloadManager } from '../services/downloadManager'
+import { startResourceMonitor } from '../services/resourceMonitor'
 import { startDownload } from '../services/downloadAction'
 import { botRuntime } from '../services/botRuntime'
 import { StormVaultPanel } from '../components/vault/StormVaultPanel'
@@ -352,6 +353,7 @@ export default function MobileShell() {
   const [showPrivacy, setShowPrivacy] = useState(false)
   const [showScreenPicker, setShowScreenPicker] = useState(false)
   const [showDiagnostics, setShowDiagnostics] = useState(false)
+  const [showDiagnosticsMap, setShowDiagnosticsMap] = useState(false)
   const privacy = usePrivacySettings(setError)
   const {
     mode: privacyMode,
@@ -552,6 +554,7 @@ export default function MobileShell() {
     let stopBots: (() => void) | undefined
     try { stopBots = botRuntime.start() } catch {  }
     void downloadManager.load().catch(() => {  })
+    startResourceMonitor()
     let unCount = () => {}
     try {
       unCount = downloadManager.subscribe((items) => {
@@ -896,7 +899,7 @@ export default function MobileShell() {
       endCallNotice(ev.call_id)
     }
     if (ev.type === 'file_announce') {
-      const ok = fileSwarm.onAnnounce(ev.file_id, ev.name, ev.size, ev.chunks, ev.hash, ev.from_fp, (ev as any).chunk_hashes ?? undefined)
+      const ok = fileSwarm.onAnnounce(ev.file_id, ev.name, ev.size, ev.chunks, ev.hash, ev.from_fp, (ev as any).chunk_hashes ?? undefined, ev.community_id || undefined)
       if (!ok && fileSwarm.lastError) setError(fileSwarm.lastError)
       swarmNotifyRef.current()
     }
@@ -1344,7 +1347,10 @@ export default function MobileShell() {
 
   async function sendFileNow(f: File) {
     try {
-      const sf = await fileSwarm.shareFile(f)
+      const chCid = activeComm && activeComm.channels.some(([cid]) => cid === selConv)
+        ? activeComm.id
+        : null
+      const sf = await fileSwarm.shareFile(f, chCid ?? undefined)
       setFileList([...fileSwarm.files.values()])
       if (selConv) {
         const body = encodeFileBody(sf)
@@ -1357,8 +1363,11 @@ export default function MobileShell() {
     if (!selConv) throw new Error('abra uma conversa antes de enviar figurinha')
     const files = await stickerFiles(st)
     const embeddedAudio = await stickerEmbeddedAudio(st, files.image)
-    const imageSf = await fileSwarm.shareFile(files.image)
-    const audioSf = files.audio ? await fileSwarm.shareFile(files.audio) : null
+    const chCid = activeComm && activeComm.channels.some(([cid]) => cid === selConv)
+      ? activeComm.id
+      : null
+    const imageSf = await fileSwarm.shareFile(files.image, chCid ?? undefined)
+    const audioSf = files.audio ? await fileSwarm.shareFile(files.audio, chCid ?? undefined) : null
     setFileList([...fileSwarm.files.values()])
     const meta = (sf: { file_id: string; name: string; size: number; chunks: number; hash: string }) => ({
       file_id: sf.file_id, name: sf.name, size: sf.size, chunks: sf.chunks, hash: sf.hash,
@@ -3175,7 +3184,12 @@ export default function MobileShell() {
               Privacidade
               <span style={{ marginLeft: 'auto', fontSize: 11, color: t.muted }}>{privacyLabel}</span>
             </button>
-            <button className="nav-row" onClick={() => setShowDiagnostics(true)}>
+            <button className="nav-row" onClick={() => { setShowDiagnosticsMap(true); setShowDiagnostics(true) }}>
+              <span style={{ display: 'flex', flexShrink: 0 }}><Icon d={Icons.search} size={17} /></span>
+              Mapa de Rede
+              <span style={{ marginLeft: 'auto', fontSize: 11, color: t.muted }}>conexões sem IPs</span>
+            </button>
+            <button className="nav-row" onClick={() => { setShowDiagnosticsMap(false); setShowDiagnostics(true) }}>
               <span style={{ display: 'flex', flexShrink: 0 }}><Icon d={Icons.search} size={17} /></span>
               Diagnóstico de conexão
               <span style={{ marginLeft: 'auto', fontSize: 11, color: t.muted }}>relay • peers • relatório</span>
@@ -3267,8 +3281,8 @@ export default function MobileShell() {
         <div style={{ position: 'fixed', inset: 0, zIndex: 40, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }} onClick={() => setShowDiagnostics(false)}>
           <div style={{ width: '100%', maxWidth: 460, maxHeight: '88dvh', overflowY: 'auto', background: t.sidebar, borderTop: `1px solid ${t.border}`, borderRadius: '12px 12px 0 0', padding: '12px 14px calc(16px + env(safe-area-inset-bottom))' }} onClick={e => e.stopPropagation()}>
             <div style={{ width: 36, height: 4, borderRadius: 99, background: t.border, margin: '0 auto 12px' }} />
-            <ConnectionDiagnostics onClose={() => setShowDiagnostics(false)} />
-            <button className="m-btn ghost" style={{ width: '100%', marginTop: 12 }} onClick={() => setShowDiagnostics(false)}>Fechar</button>
+            <ConnectionDiagnostics initialShowMap={showDiagnosticsMap} onClose={() => { setShowDiagnostics(false); setShowDiagnosticsMap(false) }} />
+            <button className="m-btn ghost" style={{ width: '100%', marginTop: 12 }} onClick={() => { setShowDiagnostics(false); setShowDiagnosticsMap(false) }}>Fechar</button>
           </div>
         </div>
       )}
