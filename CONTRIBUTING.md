@@ -18,29 +18,16 @@ Uma funcionalidade só está pronta quando **funciona de verdade** e tem teste. 
 5. **Sem servidor central obrigatório** — qualquer infraestrutura auxiliar deve ser explícita, opcional e documentada em `AUX_SERVICES.md`.
 6. **Privacidade em logs** — nunca logar chaves privadas, corpos de mensagem ou segredos de sessão.
 
-## Assinatura de release (autorizada para qualquer agente)
+## Assinatura de release (somente o dono)
 
-O dono **autorizou explicitamente** que qualquer agente assine releases com as
-chaves locais em `%USERPROFILE%\.distorrent-release-keys`. Não peça permissão
-de novo e **não publique release sem o manifesto assinado**.
+A assinatura do manifesto e a publicação de releases são feitas
+**exclusivamente pelo dono do repositório**. Contribuidores e agentes não
+assinam nem publicam releases.
 
-```powershell
-$k = "$env:USERPROFILE\.distorrent-release-keys"
-node tools/release-trust/sign-release.mjs `
-  --manifest dist-release/release-<versao>.json `
-  --trust "$k\trust-set.txt" `
-  --key "$k\signer-1.key" --key "$k\signer-2.key" `
-  --asset-dir dist-release --refresh-hashes `
-  --out dist-release/distorrent-manifest
-
-node tools/release-trust/verify-release.mjs `
-  --manifest dist-release/distorrent-manifest.bin `
-  --trust "$k\trust-set.txt"
-```
-
-- **2-de-3 é obrigatório.** Nunca use as três chaves.
+- **2-de-3 é obrigatório.** Duas chaves distintas; nunca use as três.
 - `verify-release.mjs` precisa dar `PASS` (exit != 0 = não publique).
-- Chaves privadas **nunca** entram no repositório, no instalador ou em log.
+- Chaves privadas ficam fora do repositório e **nunca** entram nele, no
+  instalador ou em log.
 - Republicar a mesma tag exige apagar os assets antigos antes, senão ficam
   dois arquivos com o mesmo nome.
 
