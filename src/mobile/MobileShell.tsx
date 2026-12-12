@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Avatar as ViewAvatar, PeerDot as ViewPeerDot } from '../shared/avatarView'
-import { BootScreen, CreateAccount, LockScreen } from '../designs/auth/AuthScreens'
+import { BootErrorScreen, BootScreen, CreateAccount, LockScreen } from '../designs/auth/AuthScreens'
 import { avatarColor, resolveTheme, themedPalette, type ThemeName, type Tokens } from '../shared/theme'
 import { usePalette, useThemeRevision } from '../shared/themeRuntime'
 import { services } from '../services'
@@ -284,7 +284,9 @@ export default function MobileShell() {
     () => resolveTheme(prefs.theme, prefs.customTheme as Partial<Tokens>, prefs.customBase as ThemeName, 'mobile'),
     [prefs.theme, prefs.customTheme, prefs.customBase],
   )
-  const [phase, setPhase] = useState<'loading' | 'create' | 'lock' | 'app'>('loading')
+  const [phase, setPhase] = useState<'loading' | 'create' | 'lock' | 'app' | 'error'>('loading')
+  const [bootError, setBootError] = useState<string | null>(null)
+  const [bootAttempt, setBootAttempt] = useState(0)
   const { identity, setIdentity } = useIdentityBase()
   const { status, peers } = useNetwork(4000)
   const [tab, setTab] = useState<Tab>('home')
@@ -447,17 +449,20 @@ export default function MobileShell() {
     services.version().then(setVersion).catch(() => {})
     services.privacyGet().then(s => setPrivacyMode(s.mode)).catch(() => {})
     const decidir = async () => {
+      setPhase('loading')
+      setBootError(null)
       let id: Identity | null = null
+      let falha: unknown = null
       try {
         id = await services.identityGet()
-      } catch {
-        id = null
+      } catch (e) {
+        falha = e
       }
       let vault: { has_identity: boolean; has_vault: boolean } | null = null
       try {
         vault = await services.vaultStatus()
-      } catch {
-        vault = null
+      } catch (e) {
+        falha = falha ?? e
       }
       let unlocked: Identity | null = null
       if (!id && vault?.has_vault) {
@@ -470,17 +475,20 @@ export default function MobileShell() {
       if (!id && !unlocked && vault && !vault.has_vault) {
         try {
           id = await services.identityGet()
-        } catch {
-          id = null
+        } catch (e) {
+          falha = falha ?? e
         }
       }
-      const fase = resolveBootPhase({ identity: id, vault, unlocked })
+      const fase = resolveBootPhase({ identity: id, vault, unlocked, error: !!falha })
       const pronto = unlocked ?? id
       if (pronto) setIdentity(pronto)
+      if (fase === 'error') {
+        setBootError(String((falha as { message?: string })?.message ?? falha ?? 'falha ao abrir o armazenamento local'))
+      }
       setPhase(fase)
     }
     void decidir()
-  }, [])
+  }, [bootAttempt])
 
   useEffect(() => {
     if (phase !== 'app') return
@@ -2088,6 +2096,7 @@ export default function MobileShell() {
   const updateGate = useUpdateGate(true)
 
   if (phase === 'loading') return (<><UpdateBootScreen api={updateGate} fallback={<BootScreen />} />{!showBootFallback(updateGate.phase, false) && <UpdateOverlay api={updateGate} />}</>)
+  if (phase === 'error') return <BootErrorScreen palette={authPaletteOf(resolved)} mobile detail={bootError} onRetry={() => setBootAttempt(n => n + 1)} />
   if (phase === 'create') return <CreateAccount palette={authPaletteOf(resolved)} mobile onDone={id => { setIdentity(id); setPhase('app') }} />
   if (phase === 'lock') return <LockScreen palette={authPaletteOf(resolved)} mobile nickname={identity?.nickname ?? ''} onUnlock={id => { setIdentity(id); setPhase('app') }} />
 

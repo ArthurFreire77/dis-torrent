@@ -116,7 +116,7 @@ import { Avatar, PeerDot } from '../shared/avatarView'
 import { bannerBackground } from '../shared/profileStyle'
 import { avatarColor, resolveTheme, themedPalette, type ThemeName, type Tokens } from '../shared/theme'
 import { useThemeRevision } from '../shared/themeRuntime'
-import { BootScreen, CreateAccount, LockScreen } from './auth/AuthScreens'
+import { BootErrorScreen, BootScreen, CreateAccount, LockScreen } from './auth/AuthScreens'
 
 /** Paleta das telas de entrada, acompanhando o tema ativo. */
 function authPaletteOf(tokens: Tokens) {
@@ -148,7 +148,7 @@ const stateLabel: Record<NetworkState, string> = {
   CONNECTED: 'CONECTADO', CONNECTING: 'CONECTANDO', RECONNECTING: 'RECONECTANDO', DISCONNECTED: 'OFFLINE',
 }
 
-export { BootScreen, CreateAccount, LockScreen } from './auth/AuthScreens'
+export { BootErrorScreen, BootScreen, CreateAccount, LockScreen } from './auth/AuthScreens'
 
 export type { FormatMode, AutoItem } from './shellComposerData'
 export {
@@ -182,7 +182,9 @@ export default function ThemeShell({ designId }: {designId:string}){
   const borderColor = resolved.border
   const inputBg = resolved.input
 
-  const [phase, setPhase] = useState<'loading'|'create'|'lock'|'app'>('loading')
+  const [phase, setPhase] = useState<'loading'|'create'|'lock'|'app'|'error'>('loading')
+  const [bootError, setBootError] = useState<string | null>(null)
+  const [bootAttempt, setBootAttempt] = useState(0)
   const { identity, setIdentity } = useIdentityBase()
   const { status, peers, refresh: refreshNet } = useNetwork(4000)
   const [selConv, setSelConv] = useState<string | null>(null)
@@ -525,17 +527,20 @@ export default function ThemeShell({ designId }: {designId:string}){
   useEffect(() => {
     services.version().then(setVersion).catch(() => {})
     const decidir = async () => {
+      setPhase('loading')
+      setBootError(null)
       let id: Identity | null = null
+      let falha: unknown = null
       try {
         id = await services.identityGet()
-      } catch {
-        id = null
+      } catch (e) {
+        falha = e
       }
       let vault: { has_identity: boolean; has_vault: boolean } | null = null
       try {
         vault = await services.vaultStatus()
-      } catch {
-        vault = null
+      } catch (e) {
+        falha = falha ?? e
       }
       let unlocked: Identity | null = null
       if (!id && vault?.has_vault) {
@@ -549,18 +554,21 @@ export default function ThemeShell({ designId }: {designId:string}){
         // Tem identidade mas nenhum cofre: relê (o keyring pode responder depois).
         try {
           id = await services.identityGet()
-        } catch {
-          id = null
+        } catch (e) {
+          falha = falha ?? e
         }
       }
-      const fase = resolveBootPhase({ identity: id, vault, unlocked })
+      const fase = resolveBootPhase({ identity: id, vault, unlocked, error: !!falha })
       const pronto = unlocked ?? id
       if (pronto) setIdentity(pronto)
+      if (fase === 'error') {
+        setBootError(String((falha as { message?: string })?.message ?? falha ?? 'falha ao abrir o armazenamento local'))
+      }
       setPhase(fase)
     }
     void decidir()
     void services.privacyGet().then(s => setPrivacyMode(s.mode)).catch(() => {})
-  }, [])
+  }, [bootAttempt])
 
   async function refreshFriends() {
     try {
@@ -2095,6 +2103,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   const updateGate = useUpdateGate(true)
 
   if (phase === 'loading') return (<><UpdateBootScreen api={updateGate} fallback={<BootScreen />} />{!showBootFallback(updateGate.phase, false) && <UpdateOverlay api={updateGate} />}</>)
+  if (phase === 'error') return <BootErrorScreen palette={authPaletteOf(resolved)} detail={bootError} onRetry={() => setBootAttempt(n => n + 1)} />
   if (phase === 'create') return <CreateAccount palette={authPaletteOf(resolved)} onDone={(id) => { setIdentity(id); setPhase('app'); refreshNet(); refreshFriends() }} />
   if (phase === 'lock') return <LockScreen palette={authPaletteOf(resolved)} nickname={identity?.nickname ?? ''} onUnlock={(id) => { setIdentity(id); setPhase('app'); refreshNet(); refreshFriends() }} />
 

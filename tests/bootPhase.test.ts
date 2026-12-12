@@ -36,11 +36,19 @@ test('identidade no armazenamento local sem cofre entra no app', () => {
   )
 })
 
-test('cofre ilegível não vira app vazio', () => {
+test('cofre ilegível não vira criar conta', () => {
   assert.equal(
     resolveBootPhase({ identity: null, vault: null, unlocked: null }),
-    'create',
+    'error',
     'sem resposta do cofre nada de abrir uma interface sem identidade — era a tela em branco',
+  )
+})
+
+test('erro de leitura nunca pede uma conta nova', () => {
+  assert.equal(
+    resolveBootPhase({ identity: null, vault: vault(false, false), unlocked: null, error: true }),
+    'error',
+    'banco existente com falha de migração não pode virar "Criar conta"',
   )
 })
 

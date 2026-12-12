@@ -317,6 +317,28 @@ export function LockScreen({ palette, mobile, nickname, onUnlock }: {
   )
 }
 
+export function BootErrorScreen({ palette, mobile, detail, onRetry }: {
+  palette: AuthPalette
+  mobile?: boolean
+  detail: string | null
+  onRetry: () => void
+}) {
+  return (
+    <AuthCard palette={palette} mobile={mobile}>
+      <div style={{ textAlign: 'center', fontWeight: 800, color: palette.heading, fontSize: 16 }}>
+        Não foi possível abrir seus dados
+      </div>
+      <div style={{ textAlign: 'center', fontSize: 12, color: palette.muted, marginTop: 6, marginBottom: 14, lineHeight: 1.5 }}>
+        Sua conta continua neste aparelho. O armazenamento local falhou ao migrar; nada foi apagado.
+      </div>
+      {detail && errorBox(palette, detail)}
+      <button style={{ ...authButtonStyle(palette, mobile), marginTop: 14 }} onClick={onRetry}>
+        Tentar de novo
+      </button>
+    </AuthCard>
+  )
+}
+
 export function BootScreen() {
   const [slow, setSlow] = useState(false)
   useEffect(() => {

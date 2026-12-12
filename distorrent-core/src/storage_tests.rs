@@ -18,6 +18,50 @@ fn identity_persist() {
 }
 
 #[test]
+fn banco_antigo_sem_community_id_abre_e_preserva_identidade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("distorrent.db");
+    let kp = crate::identity::Keypair::generate();
+    let id = kp.identity("Isticado");
+    {
+        let store = Store::open(&path).unwrap();
+        store.save_identity(&id, &kp.secret_hex()).unwrap();
+        // Reproduz o banco real da 1.2.0: versão 15, arquivos sem community_id.
+        store
+            .locked()
+            .execute_batch(
+                "DROP INDEX IF EXISTS idx_files_community;
+                 ALTER TABLE files DROP COLUMN community_id;
+                 INSERT INTO kv(key,value) VALUES('schema_version','15')
+                   ON CONFLICT(key) DO UPDATE SET value='15';",
+            )
+            .unwrap();
+    }
+    let store = Store::open(&path).expect("migração não pode abortar no índice antigo");
+    let carregada = store
+        .load_identity()
+        .expect("identidade precisa sobreviver");
+    assert_eq!(carregada.fingerprint, id.fingerprint);
+    let conn = store.locked();
+    let tem_coluna: bool = conn
+        .prepare("PRAGMA table_info(files)")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .filter_map(|r| r.ok())
+        .any(|c| c == "community_id");
+    assert!(tem_coluna, "a migração deve readicionar community_id");
+    let tem_indice: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_files_community'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tem_indice, 1);
+}
+
+#[test]
 fn dm_conversation_id_symmetric() {
     let a = "aaaaaaaaaaaa";
     let b = "bbbbbbbbbbbb";

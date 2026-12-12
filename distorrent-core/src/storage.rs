@@ -443,12 +443,15 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !column_exists(conn, "files", "seeded_at") {
         conn.execute_batch("ALTER TABLE files ADD COLUMN seeded_at INTEGER NOT NULL DEFAULT 0;")?;
     }
+    // Índices de colunas adicionadas por migração ficam depois do ALTER:
+    // criá-los no SCHEMA_V1 aborta a abertura de bancos antigos.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_files_seeded ON files(owner_fp, seeded_at);",
+    )?;
     if !column_exists(conn, "files", "community_id") {
-        conn.execute_batch(
-            "ALTER TABLE files ADD COLUMN community_id TEXT NOT NULL DEFAULT '';
-             CREATE INDEX IF NOT EXISTS idx_files_community ON files(community_id);",
-        )?;
+        conn.execute_batch("ALTER TABLE files ADD COLUMN community_id TEXT NOT NULL DEFAULT '';")?;
     }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_files_community ON files(community_id);")?;
     if !column_exists(conn, "voice_states", "announced_at") {
         conn.execute_batch(
             "ALTER TABLE voice_states ADD COLUMN announced_at INTEGER NOT NULL DEFAULT 0;",
@@ -756,8 +759,6 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner_fp, created_at);
 CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at);
-CREATE INDEX IF NOT EXISTS idx_files_seeded ON files(owner_fp, seeded_at);
-CREATE INDEX IF NOT EXISTS idx_files_community ON files(community_id);
 CREATE TABLE IF NOT EXISTS voice_states (
   community_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,

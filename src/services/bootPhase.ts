@@ -1,4 +1,4 @@
-export type BootPhase = 'loading' | 'create' | 'lock' | 'app'
+export type BootPhase = 'loading' | 'create' | 'lock' | 'app' | 'error'
 
 export function showBootFallback(phase: string, expired: boolean): boolean {
   return phase === 'idle' || phase === 'error' || (expired && phase === 'checking')
@@ -25,9 +25,13 @@ export function resolveBootPhase(input: {
   identity: unknown | null
   vault: VaultStatusView | null
   unlocked: unknown | null
+  /** Falha real ao ler identidade/cofre; não é ausência de conta. */
+  error?: boolean
 }): BootPhase {
   if (input.identity) return 'app'
-  if (!input.vault) return 'create'
+  // Storage quebrado ou cofre sem resposta não é conta nova: mostrar erro
+  // evita que o usuário crie outra identidade por cima da que já existe.
+  if (input.error || !input.vault) return 'error'
   if (!input.vault.has_identity) return 'create'
   if (input.vault.has_vault) return input.unlocked ? 'app' : 'lock'
   // Identidade sem segredo recuperável (pasta copiada para outro PC sem o
