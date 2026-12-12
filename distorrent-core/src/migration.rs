@@ -216,11 +216,19 @@ pub fn best_local_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
-/// Cifra de sessão com contadores independentes por direção: reusar nonce em
-/// ChaCha20-Poly1305 destrói a confidencialidade, então cada frame consome um
-/// contador monotônico.
+/// Papel no handshake: define qual metade da chave HKDF cifra e qual decifra.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionRole {
+    Source,
+    Host,
+}
+
+/// Cifra de sessão com chaves e contadores independentes por direção: reusar
+/// (chave, nonce) em ChaCha20-Poly1305 destrói o AEAD, então cada sentido tem
+/// sua própria chave e cada frame consome um contador monotônico.
 pub struct SessionCipher {
-    cipher: ChaCha20Poly1305,
+    send_cipher: ChaCha20Poly1305,
+    recv_cipher: ChaCha20Poly1305,
     send_counter: u64,
     recv_counter: u64,
 }
@@ -231,6 +239,7 @@ impl SessionCipher {
         shared: &[u8],
         nonce_source: &[u8; NONCE_LEN],
         nonce_host: &[u8; NONCE_LEN],
+        role: SessionRole,
     ) -> Result<Self> {
         if shared.len() != 32 || shared.iter().all(|b| *b == 0) {
             return Err(crypto_err("chave compartilhada inválida"));
@@ -240,11 +249,16 @@ impl SessionCipher {
         info.extend_from_slice(HKDF_INFO);
         info.extend_from_slice(nonce_source);
         info.extend_from_slice(nonce_host);
-        let mut key = [0u8; 32];
-        hk.expand(&info, &mut key)
+        let mut okm = [0u8; 64];
+        hk.expand(&info, &mut okm)
             .map_err(|e| crypto_err(&format!("hkdf: {e}")))?;
+        let (send_key, recv_key) = match role {
+            SessionRole::Source => (&okm[..32], &okm[32..]),
+            SessionRole::Host => (&okm[32..], &okm[..32]),
+        };
         Ok(Self {
-            cipher: ChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&key)),
+            send_cipher: ChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(send_key)),
+            recv_cipher: ChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(recv_key)),
             send_counter: 0,
             recv_counter: 0,
         })
@@ -265,7 +279,7 @@ impl SessionCipher {
             .send_counter
             .checked_add(1)
             .ok_or_else(|| crypto_err("contador de frames esgotado"))?;
-        self.cipher
+        self.send_cipher
             .encrypt(
                 Nonce::from_slice(&nonce),
                 Payload {
@@ -285,7 +299,7 @@ impl SessionCipher {
             .recv_counter
             .checked_add(1)
             .ok_or_else(|| crypto_err("contador de frames esgotado"))?;
-        self.cipher
+        self.recv_cipher
             .decrypt(
                 Nonce::from_slice(&nonce),
                 Payload {
@@ -452,8 +466,13 @@ impl HostSetup {
             let nonce_host = random_nonce();
             stream.write_all(&nonce_host).await?;
             stream.flush().await?;
-            let mut cipher =
-                SessionCipher::derive(&secret, shared.as_bytes(), &nonce_source, &nonce_host)?;
+            let mut cipher = SessionCipher::derive(
+                &secret,
+                shared.as_bytes(),
+                &nonce_source,
+                &nonce_host,
+                SessionRole::Host,
+            )?;
             let frame = read_frame(&mut stream, &mut cipher).await?;
             let payload: MigrationPayload = serde_json::from_slice(&frame)
                 .map_err(|_| protocol_err("payload da migração ilegível"))?;
@@ -502,8 +521,13 @@ pub async fn source_send(code: &PairingCode, payload: &MigrationPayload) -> Resu
         if !shared.was_contributory() {
             return Err(crypto_err("chave efêmera do aparelho novo é inválida"));
         }
-        let mut cipher =
-            SessionCipher::derive(&secret, shared.as_bytes(), &nonce_source, &nonce_host)?;
+        let mut cipher = SessionCipher::derive(
+            &secret,
+            shared.as_bytes(),
+            &nonce_source,
+            &nonce_host,
+            SessionRole::Source,
+        )?;
         let body = serde_json::to_vec(payload)
             .map_err(|_| protocol_err("falha ao montar o payload da migração"))?;
         write_frame(&mut stream, &mut cipher, &body).await?;
@@ -619,12 +643,33 @@ mod tests {
         let nonce_source = [3u8; NONCE_LEN];
         let nonce_host = [4u8; NONCE_LEN];
         let shared = [5u8; 32];
-        let mut a = SessionCipher::derive(&[1u8; 32], &shared, &nonce_source, &nonce_host).unwrap();
-        let mut b = SessionCipher::derive(&[2u8; 32], &shared, &nonce_source, &nonce_host).unwrap();
+        let mut a = SessionCipher::derive(
+            &[1u8; 32],
+            &shared,
+            &nonce_source,
+            &nonce_host,
+            SessionRole::Source,
+        )
+        .unwrap();
+        let mut b = SessionCipher::derive(
+            &[2u8; 32],
+            &shared,
+            &nonce_source,
+            &nonce_host,
+            SessionRole::Source,
+        )
+        .unwrap();
         let sealed = a.seal(b"identidade").unwrap();
         assert!(b.open(&sealed).is_err());
 
-        let mut c = SessionCipher::derive(&[1u8; 32], &shared, &nonce_source, &nonce_host).unwrap();
+        let mut c = SessionCipher::derive(
+            &[1u8; 32],
+            &shared,
+            &nonce_source,
+            &nonce_host,
+            SessionRole::Source,
+        )
+        .unwrap();
         let mut tampered = sealed.clone();
         let last = tampered.len() - 1;
         tampered[last] ^= 0xFF;
@@ -632,9 +677,54 @@ mod tests {
     }
 
     #[test]
+    fn directional_keys_do_not_share_nonce_or_key() {
+        let secret = [1u8; 32];
+        let shared = [5u8; 32];
+        let ns = [3u8; NONCE_LEN];
+        let nh = [4u8; NONCE_LEN];
+        let mut source =
+            SessionCipher::derive(&secret, &shared, &ns, &nh, SessionRole::Source).unwrap();
+        let mut host =
+            SessionCipher::derive(&secret, &shared, &ns, &nh, SessionRole::Host).unwrap();
+        let from_source = source.seal(b"mesmo-plaintext").unwrap();
+        let from_host = host.seal(b"mesmo-plaintext").unwrap();
+        assert_ne!(
+            from_source, from_host,
+            "sentidos não podem reutilizar (chave, nonce)"
+        );
+
+        let mut source_recv =
+            SessionCipher::derive(&secret, &shared, &ns, &nh, SessionRole::Source).unwrap();
+        let mut host_recv =
+            SessionCipher::derive(&secret, &shared, &ns, &nh, SessionRole::Host).unwrap();
+        assert_eq!(host_recv.open(&from_source).unwrap(), b"mesmo-plaintext");
+        assert_eq!(source_recv.open(&from_host).unwrap(), b"mesmo-plaintext");
+
+        let mut source_own =
+            SessionCipher::derive(&secret, &shared, &ns, &nh, SessionRole::Source).unwrap();
+        let mut host_own =
+            SessionCipher::derive(&secret, &shared, &ns, &nh, SessionRole::Host).unwrap();
+        assert!(
+            source_own.open(&from_source).is_err(),
+            "origem não decifra o próprio envio"
+        );
+        assert!(
+            host_own.open(&from_host).is_err(),
+            "destino não decifra o próprio envio"
+        );
+    }
+
+    #[test]
     fn cipher_rejects_all_zero_shared() {
         let shared = [0u8; 32];
-        assert!(SessionCipher::derive(&[1u8; 32], &shared, &[0u8; 16], &[0u8; 16]).is_err());
+        assert!(SessionCipher::derive(
+            &[1u8; 32],
+            &shared,
+            &[0u8; 16],
+            &[0u8; 16],
+            SessionRole::Source
+        )
+        .is_err());
         let (secret, _) = ephemeral_keypair();
         let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from([0u8; 32]));
         assert!(!shared.was_contributory());
@@ -645,12 +735,24 @@ mod tests {
         let (mut tx, mut rx) = tokio::io::duplex(64);
         let oversized = (MAX_FRAME_BYTES as u32) + 100;
         tx.write_all(&oversized.to_be_bytes()).await.unwrap();
-        let mut cipher =
-            SessionCipher::derive(&[1u8; 32], &[5u8; 32], &[0u8; 16], &[0u8; 16]).unwrap();
+        let mut cipher = SessionCipher::derive(
+            &[1u8; 32],
+            &[5u8; 32],
+            &[0u8; 16],
+            &[0u8; 16],
+            SessionRole::Source,
+        )
+        .unwrap();
         let err = read_frame(&mut rx, &mut cipher).await.unwrap_err();
         assert!(err.to_string().contains("tamanho"));
-        let mut one =
-            SessionCipher::derive(&[1u8; 32], &[5u8; 32], &[0u8; 16], &[0u8; 16]).unwrap();
+        let mut one = SessionCipher::derive(
+            &[1u8; 32],
+            &[5u8; 32],
+            &[0u8; 16],
+            &[0u8; 16],
+            SessionRole::Source,
+        )
+        .unwrap();
         assert!(one.seal(&vec![0u8; MAX_FRAME_BYTES + 1]).is_err());
     }
 
@@ -739,9 +841,14 @@ mod tests {
         stream.read_exact(&mut nonce_host).await.unwrap();
         let shared = source_eph.diffie_hellman(&x25519_dalek::PublicKey::from(host_pub));
         assert!(shared.was_contributory());
-        let mut cipher =
-            SessionCipher::derive(&[9u8; 32], shared.as_bytes(), &nonce_source, &nonce_host)
-                .unwrap();
+        let mut cipher = SessionCipher::derive(
+            &[9u8; 32],
+            shared.as_bytes(),
+            &nonce_source,
+            &nonce_host,
+            SessionRole::Source,
+        )
+        .unwrap();
         let body = serde_json::to_vec(&sample_payload()).unwrap();
         let _ = write_frame(&mut stream, &mut cipher, &body).await;
         let result = host.await.unwrap();

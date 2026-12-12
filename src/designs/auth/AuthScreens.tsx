@@ -4,6 +4,7 @@ import type { Identity } from '../../services/models'
 import { Icon, Icons } from '../../shared/icons'
 import { Avatar } from '../../shared/avatarView'
 import { dark, light } from '../../shared/theme'
+import { IdentityMigration } from '../../components/vault/IdentityMigration'
 
 export interface AuthPalette {
   main: string
@@ -111,6 +112,7 @@ export function CreateAccount({ palette, mobile, onDone }: {
   const [vaultName, setVaultName] = useState<string | null>(null)
   const [vaultB64, setVaultB64] = useState('')
   const [vaultPass, setVaultPass] = useState('')
+  const [migrate, setMigrate] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
 
   const inputStyle = authInputStyle(palette, mobile)
@@ -208,6 +210,21 @@ export function CreateAccount({ palette, mobile, onDone }: {
             {busy ? 'importando…' : 'Importar e entrar'}
           </button>
         </div>
+      )}
+      {services.kind === 'native' && (
+        <>
+          <button
+            onClick={() => setMigrate(v => !v)} disabled={busy}
+            style={{ width: '100%', background: 'transparent', color: palette.muted, border: 'none', padding: 10, borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12, marginTop: 0 }}
+          >
+            {migrate ? 'Fechar migração pela rede' : 'Já tenho conta em outro aparelho — migrar identidade pela rede'}
+          </button>
+          {migrate && (
+            <div style={{ marginTop: 8, paddingTop: 10, borderTop: `1px solid ${palette.border}` }}>
+              <IdentityMigration palette={palette} hostOnly />
+            </div>
+          )}
+        </>
       )}
       <div style={{ fontSize: 11, color: palette.muted, marginTop: 2, textAlign: 'center', lineHeight: 1.5 }}>
         A identidade é a chave: o fingerprint de 12 caracteres é o que o outro lado verifica.
