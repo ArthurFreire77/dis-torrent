@@ -5,15 +5,16 @@
 
 ## Versão e linha de base
 
-- Última release publicada: `1.2.0-alpha` (tag `v1.2.0`, release
-  `DisTorrent 1.2.0-alpha`, marcada como Latest).
-- O código está em `1.2.0-alpha`; o bump foi commitado em `2bb5c17`, o bloco DI
-  em `8b1eb8c` e a correção Linux em `019929a`, todos em `origin/main`. A
-  release tem os quatro assets, manifesto assinado 2-de-3 e
-  `verify-release.mjs = PASS`; o `.exe` publicado foi baixado de novo, conferido
-  por SHA256 e aprovado pelo Defender com Mark-of-the-Web.
-- A instalação real do auto-update (versão anterior atualizando sozinha) ainda
-  não foi executada; é a única etapa do pipeline de publicação sem validação.
+- A release `1.2.0-alpha` (tag `v1.2.0`) foi publicada, mas quebrou a abertura
+  de bancos antigos: o índice `idx_files_community` era criado antes do
+  `ALTER TABLE files ADD COLUMN community_id`, e a UI caía em “Criar conta”.
+  Identidade e segredo no keyring nunca foram apagados.
+- Correção no commit `89206fc`: índice de `files` depois do `ALTER`, teste de
+  regressão com schema v15 sem `community_id`, tela de erro + retry no boot dos
+  dois shells e confirmação do keyring antes de apagar o segredo do SQLite.
+- `1.2.1-alpha` foi gerada a partir de `27dd736` e instalada nesta máquina por
+  cima da 1.2.0; a conta existente abriu com a identidade `f2dbd8491229` e o
+  banco real foi migrado sem perda. A publicação dos assets está em andamento.
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
 - Decisão do dono (2026-12-12): o marco DI é `1.2.0-alpha`, tag limpa
   `v1.2.0`, com atualização automática. O bump e a publicação foram autorizados
@@ -604,9 +605,10 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 18 | Updates Linux/Android | Completa no código; builds reais executados | código de update/rollback, gate de manifesto, docs, `.deb`/AppImage e APK gerados nesta etapa | instalação real de update nesses sistemas |
 | 19 | Segurança contra abusos | Completa no código | quotas, reputação, limites, integridade, TLS dos brokers e recusa de réplica por consentimento/quota | auditoria contínua e teste de abuso entre peers reais |
 | 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença/quadro colaborativo/apps | runtime de apps e validação em dispositivos reais |
-| 21 | Testes e validação | Parcial | 539 core + 115 Tauri + 1126 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
+| 21 | Testes e validação | Parcial | 540 core + 115 Tauri + 1127 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
 | 22 | Implantação e distribuição | Completa no código; release publicada | workflows em `.local-ci/`, scripts de release, nota `1.2.0`, bump enviado, quatro assets e manifesto | validação do auto-update instalado |
 | — | Release 1.2.0 + auto-update | Publicada; auto-update instalado não validado | tag `v1.2.0`, quatro assets, manifesto 2-de-3, `PASS`, `.exe` público conferido e Latest | instalação de uma versão anterior atualizando sozinha |
+| — | Correção 1.2.1 (conta existente) | Instalada localmente; publicação em andamento | commit `89206fc`, bump `27dd736`, teste de regressão de schema v15, banco real migrado com identidade preservada | atualizar de 1.2.0 para 1.2.1 pelo auto-update |
 
 ## Próximas tarefas
 
