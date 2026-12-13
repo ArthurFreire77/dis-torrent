@@ -23,6 +23,15 @@
   AppImage, APK arm64 e `distorrent-manifest.bin` assinado 2-de-3 com `PASS`.
   O `.exe` público foi baixado, conferido por SHA256, com MOTW e Defender sem
   ameaças; a release ficou Latest (`draft:false`, `prerelease:false`).
+- A release `1.2.4-alpha` (tag `v1.2.4`) saiu de `58b869e` com os quatro assets
+  e o manifesto assinado 2-de-3 (`PASS`); o `.exe` público foi baixado,
+  conferido por SHA256, com MOTW e Defender sem ameaças, e a release ficou
+  Latest. O bloco corrigiu o microfone que caía (`58b869e`) e o status de
+  mensagem que regredia (`7b5e17b`).
+- Gates da `1.2.4-alpha`: 1244 testes TypeScript, `cargo test --lib` 645,
+  `social_layer` 77, `social_parity` 15, `call_signaling_e2e` e `vtunnel_e2e`
+  aprovados. Sem validação em Android real, dois aparelhos, CGNAT, hardware de
+  mídia ou auto-update ponta a ponta.
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
 - Decisão do dono (2026-12-12): o marco DI é `1.2.0-alpha`, tag limpa
   `v1.2.0`, com atualização automática. O bump e a publicação foram autorizados
