@@ -2484,7 +2484,7 @@ export default function MobileShell() {
                 >não anônima</span>
               )}
               {}
-              <CallPhaseBadge phase={faseExibida({ callId: activeCall.callId, phase: activeCall.phase, participants: activeCall.participants, myFp: identity?.fingerprint }) as any} startAt={activeCall.startAt} nowMs={nowMs} mediaLive={mediaLiveMobile} ringing={activeCall.ringing} />
+              <CallPhaseBadge phase={faseExibida({ callId: activeCall.callId, phase: activeCall.phase, participants: activeCall.participants, myFp: identity?.fingerprint }) as any} startAt={activeCall.startAt} nowMs={nowMs} mediaLive={mediaLiveMobile} ringing={activeCall.ringing} noRoute={!!activeCall.routeLost && !(activeCall as any)?.relayActive} />
               {mostrarTrocaCameraMobile && (
                 <button type="button" data-testid="call-camera-switch" aria-label={cameraSwitchLabelMobile ? `Trocar de câmera (${cameraSwitchLabelMobile})` : 'Trocar de câmera'} title={cameraSwitchLabelMobile ? `Trocar de câmera (${cameraSwitchLabelMobile})` : 'Trocar de câmera'} onClick={() => { void trocarCameraMobile() }} style={{ width: 38, height: 38, borderRadius: 8, border: `1px solid ${t.border}`, background: t.input, color: t.text, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Icon d={Icons.cameraSwitch} size={17} /></button>
               )}
@@ -2509,7 +2509,37 @@ export default function MobileShell() {
             {
 }
             {(activeCall as any)?.relayActive && (
-              <div title="Áudio via relay pela sinalização — latência alta, WebRTC indisponível" style={{ fontSize: 11, fontWeight: 800, background: '#f0b232', color: '#000', padding: '4px 8px', borderRadius: 8, textAlign: 'center' }}>via relay (latência alta)</div>
+              <div title="Áudio via relay pela sinalização — latência alta, WebRTC indisponível" style={{ fontSize: 11, fontWeight: 800, background: '#f0b232', color: '#000', padding: '4px 8px', borderRadius: 8, textAlign: 'center' }}>
+                via relay (latência alta)
+                <button
+                  type="button"
+                  onClick={() => { void callManager.setRelayMode(false).then(() => setNotice('modo compatibilidade desligado')) }}
+                  style={{ marginLeft: 8, background: 'transparent', border: '1px solid #00000066', color: '#000', borderRadius: 6, padding: '1px 7px', fontSize: 10, fontWeight: 800 }}
+                >desligar</button>
+              </div>
+            )}
+            {!!activeCall.routeLost && !(activeCall as any)?.relayActive && !(activeCall as any)?.nativeMedia && (
+              <div data-testid="call-route-lost" style={{ display: 'flex', flexDirection: 'column', gap: 6, background: '#2b2323', border: `1px solid ${t.border}`, borderRadius: 8, padding: 8 }} role="status">
+                <span style={{ fontSize: 11, color: '#ffb4b4', lineHeight: 1.45 }}>
+                  <strong>Sem rota de mídia.</strong>{' '}
+                  {callManager.getFailureCause() ?? 'nenhum par ICE foi selecionado.'}{' '}
+                  Configure um TURN ou ative o modo compatibilidade nos dois lados.
+                </span>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button type="button" onClick={() => { void callManager.retryRoute() }} style={{ background: t.input, border: `1px solid ${t.border}`, color: t.text, borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 700 }}>Tentar de novo</button>
+                  {callManager.supportsRelay() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void callManager.setRelayMode(true, 'manual').then((ok) => setNotice(ok
+                          ? 'modo compatibilidade ativo neste lado — o outro participante também precisa ativar'
+                          : 'este aparelho não suporta o modo compatibilidade'))
+                      }}
+                      style={{ background: '#f0b232', border: 'none', color: '#000', borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 800 }}
+                    >Modo compatibilidade</button>
+                  )}
+                </div>
+              </div>
             )}
             {/* Qualidade/tela/efeitos ficam FORA do if de tamanho: no compacto
                 eles desapareciam e o botão de tela "não existia". */}

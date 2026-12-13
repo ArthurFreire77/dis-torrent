@@ -39,6 +39,7 @@ export interface VoiceStageProps {
   nowMs: number
   mediaLive: boolean
   ringing?: boolean
+  noRoute?: boolean
   route?: string
   waitingAlone?: boolean
   media?: ReactNode
@@ -181,6 +182,7 @@ export function VoiceStage({
   nowMs,
   mediaLive,
   ringing,
+  noRoute,
   route,
   waitingAlone,
   media,
@@ -488,6 +490,7 @@ export function VoiceStage({
                   nowMs={nowMs}
                   mediaLive={mediaLive}
                   ringing={ringing}
+                  noRoute={noRoute}
                 />
               )}
               <span style={{ fontSize: 11, color: c.muted, fontVariantNumeric: 'tabular-nums' }}>

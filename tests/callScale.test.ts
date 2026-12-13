@@ -121,9 +121,13 @@ test('o celular tem o mesmo teto', () => {
 
 test('CANAL DE VOZ nunca é encerrado por tempo', () => {
   const bloco = manager.slice(manager.indexOf('private startReconnectWatchdog'))
-  const trecho = bloco.slice(0, 1800)
-  assert.match(trecho, /if \(callId && callId\.startsWith\('voice-'\)\) return/, 'não arma no canal')
-  assert.match(trecho, /if \(st\.callId\.startsWith\('voice-'\)\) return/, 'e não encerra se disparar')
+  const trecho = bloco.slice(0, 2400)
+  assert.match(trecho, /if \(st\.callId\.startsWith\('voice-'\)\)/, 'o canal tem ramo próprio')
+  const voz = trecho.slice(trecho.indexOf("st.callId.startsWith('voice-')"))
+  assert.match(voz.slice(0, 900), /setRouteLost\(true\)/, 'assume a falta de rota')
+  assert.match(voz.slice(0, 900), /return/, 'sai do watchdog sem expulsar ninguém')
+  const antesDoLeave = voz.slice(0, voz.indexOf('void this.leave()'))
+  assert.match(antesDoLeave, /return/, 'o ramo do canal termina antes do leave()')
 })
 
 test('o watchdog de conexão não desiste no canal vazio', () => {

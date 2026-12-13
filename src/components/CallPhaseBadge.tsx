@@ -17,19 +17,26 @@ function formatDuration(nowMs: number, startAt: number): string {
   return `${mm}:${ss}`
 }
 
-export default function CallPhaseBadge({ phase, startAt, nowMs, mediaLive, ringing }: {
+export default function CallPhaseBadge({ phase, startAt, nowMs, mediaLive, ringing, noRoute }: {
   phase: CallPhase
   startAt: number
   nowMs: number
   mediaLive?: boolean
   ringing?: boolean
+  /** Sem par ICE selecionado: o rótulo não pode prometer conexão eterna. */
+  noRoute?: boolean
 }) {
   if (phase === 'idle') return null
 
   let background = t.red
   let color = '#fff'
   let text = CALL_PHASE_LABELS[phase]
-  if (phase === 'connected') {
+  let hint = text
+  if (noRoute === true && (phase === 'connecting' || phase === 'reconnecting')) {
+    background = t.red
+    text = 'Sem rota de mídia'
+    hint = 'Nenhum par ICE selecionado: as redes não abriram um caminho P2P. O app continua tentando; use "Tentar de novo", configure um TURN ou ative o modo compatibilidade nos dois lados.'
+  } else if (phase === 'connected') {
     background = t.green
     text = `Conectado • ${formatDuration(nowMs, startAt)}`
     if (mediaLive === false) {
@@ -54,7 +61,7 @@ export default function CallPhaseBadge({ phase, startAt, nowMs, mediaLive, ringi
 
   return (
     <span
-      title={text}
+      title={hint}
       aria-live="polite"
       style={{
         borderRadius: 99,

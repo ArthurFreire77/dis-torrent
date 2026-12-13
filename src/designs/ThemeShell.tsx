@@ -3142,6 +3142,7 @@ export default function ThemeShell({ designId }: {designId:string}){
               nowMs={nowMs}
               mediaLive={mediaLive}
               ringing={!!activeCall?.ringing}
+              noRoute={!!activeCall?.routeLost && !(activeCall as any)?.relayActive}
               route={callManager.getRungSummary()}
               media={
                 <CallTilesGrid
@@ -4025,7 +4026,7 @@ export default function ThemeShell({ designId }: {designId:string}){
                 <span style={{ display: 'block', fontWeight: 800, color: t.heading, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{conversations.find(c=>c.id===activeCall.convId)?.title ?? peerTitle ?? 'Chamada'}</span>
                 {}
                 <span style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2, flexWrap: 'wrap' }}>
-                  <CallPhaseBadge phase={faseExibida({ callId: activeCall.callId, phase: activeCall.phase, participants: activeCall.participants, myFp: identity?.fingerprint }) as any} startAt={activeCall.startAt} nowMs={nowMs} mediaLive={mediaLive} ringing={activeCall.ringing} />
+                  <CallPhaseBadge phase={faseExibida({ callId: activeCall.callId, phase: activeCall.phase, participants: activeCall.participants, myFp: identity?.fingerprint }) as any} startAt={activeCall.startAt} nowMs={nowMs} mediaLive={mediaLive} ringing={activeCall.ringing} noRoute={!!activeCall.routeLost && !(activeCall as any)?.relayActive} />
                 {}
                   <span style={{ fontSize: 11, color: muted, fontFamily: 'JetBrains Mono', fontWeight: 600 }}>{fmtDuration(callDuration)}</span>
                 </span>
@@ -4084,6 +4085,38 @@ export default function ThemeShell({ designId }: {designId:string}){
           {((activeCall.qualityNotice as string | undefined) || qualityError || (activeCall as any)?.relayActive) && (
             <div style={{ background: '#232428', borderBottom: `1px solid ${borderColor}`, padding: '6px 16px', fontSize: 11, color: qualityError ? '#ff9c9c' : t.yellow }} role="status">
               {qualityError ?? (activeCall.qualityNotice as string) ?? ((activeCall as any)?.relayActive ? `modo compatibilidade ativo (${(activeCall as any)?.relayReason ?? 'relay'}) — áudio via relay (latência alta)` : null)}
+              {(activeCall as any)?.relayActive && (
+                <button
+                  type="button"
+                  onClick={() => { void callManager.setRelayMode(false).then(() => setNotice('modo compatibilidade desligado')) }}
+                  style={{ marginLeft: 10, background: 'transparent', border: `1px solid ${t.yellow}`, color: t.yellow, borderRadius: 6, padding: '2px 8px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
+                >desligar</button>
+              )}
+            </div>
+          )}
+          {!!activeCall.routeLost && !(activeCall as any)?.relayActive && !(activeCall as any)?.nativeMedia && (
+            <div data-testid="call-route-lost" style={{ background: '#2b2323', borderBottom: `1px solid ${borderColor}`, padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }} role="status">
+              <span style={{ flex: '1 1 220px', fontSize: 11, color: '#ffb4b4', lineHeight: 1.45 }}>
+                <strong>Sem rota de mídia.</strong>{' '}
+                {callManager.getFailureCause() ?? 'nenhum par ICE foi selecionado.'}{' '}
+                {hasRelayConfigured()
+                  ? 'O TURN configurado não abriu rota.'
+                  : 'Sem TURN próprio, NAT restritivo/CGNAT pode impedir o áudio.'}
+              </span>
+              <button type="button" onClick={() => { void callManager.retryRoute() }} style={{ background: inputBg, border: `1px solid ${borderColor}`, color: text, borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>Tentar de novo</button>
+              {callManager.supportsRelay() && (
+                <button
+                  type="button"
+                  title="Áudio pela sinalização; o outro participante também precisa ativar este modo"
+                  onClick={() => {
+                    void callManager.setRelayMode(true, 'manual').then((ok) => setNotice(ok
+                      ? 'modo compatibilidade ativo neste lado — o outro participante também precisa ativar'
+                      : 'este aparelho não suporta o modo compatibilidade'))
+                  }}
+                  style={{ background: '#f0b232', border: 'none', color: '#000', borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                >Modo compatibilidade</button>
+              )}
+              <button type="button" onClick={() => { setTurnMsg(null); setShowSettings(true) }} style={{ background: 'transparent', border: `1px solid ${borderColor}`, color: text, borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>Configurar TURN</button>
             </div>
           )}
           {}

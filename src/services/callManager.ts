@@ -122,6 +122,8 @@ export interface CallState {
   relayActive?: boolean
   relayManual?: boolean
   relayReason?: string | null
+  /** Sem par ICE selecionado após o prazo: o selo diz "sem rota", não "Conectando…". */
+  routeLost?: boolean
   localScreenStream?: MediaStream | null
   localStream?: MediaStream | null
   nativeMedia?: boolean
@@ -983,7 +985,7 @@ export class CallManager {
               : `rota com ${info.fp.slice(0, 8)} caiu (disconnected >12s; rede trocou/caiu — tentando ICE restart)`,
           )
           this.applyPhase('ice-failed')
-          if (st.phase === 'reconnecting') this.startReconnectWatchdog()
+          if (st.phase === 'reconnecting' && !this.reconnectTimer) this.startReconnectWatchdog()
           const pc = this.pcs.get(info.fp)
           if (pc) void this.tryIceRestart(info.fp, pc, st.callId, info.state === 'disconnected')
         }
@@ -1036,6 +1038,10 @@ export class CallManager {
       if (next !== st.phase) {
         st.phase = next
         this.lastPhase = next
+        if (next === 'connected') {
+          st.routeLost = false
+          this.setFailureCause(null)
+        }
         if (next === 'outgoing') this.startOutgoingWatchdog()
         else this.stopOutgoingWatchdog()
         if (next !== 'outgoing' && next !== 'connecting') this.stopRingRetry()
@@ -1210,7 +1216,7 @@ export class CallManager {
           break
         }
       }
-      if (anyAlive) return
+      if (anyAlive) { this.setRouteLost(false); return }
       if (this.pcs.size === 0 && st.callId.startsWith('voice-')) {
         const sozinho = !(st.participants ?? []).some(
           (p: { fp?: string }) => !!p.fp && p.fp !== this.myFp,
@@ -1220,15 +1226,27 @@ export class CallManager {
           // mentira. Sem ninguém, o estado correto é conectado (só você), e o
           // tick de roster promove a mídia quando alguém entrar.
           this.connectWatchdogGrants = 0
+          this.setRouteLost(false)
           this.applyPhase('media-connected')
           return
         }
+        // Canal com gente mas sem par algum: não é terminal e não sai do canal;
+        // o selo passa a dizer "sem rota" enquanto o reparo continua tentando.
+        this.setRouteLost(true)
         this.setFailureCause(
           'há gente na call mas nenhuma conexão abriu — o outro lado não mandou oferta ou a montagem da conexão falhou',
         )
-        this.onCallNotice?.('não foi possível abrir a conexão com quem está na call')
-        this.applyPhase('reconnect-timeout')
+        this.onCallNotice?.('não foi possível abrir a conexão com quem está na call — use "Tentar de novo"')
+        this.applyPhase('ice-failed')
         return
+      }
+      // A partir daqui já se sabe que não há par selecionado. O selo não pode
+      // continuar dizendo "Conectando…" durante as prorrogações do watchdog.
+      this.setRouteLost(true)
+      if (!this.lastFailureCause) {
+        this.setFailureCause(
+          'sem par ICE selecionado ainda — tentando rota direta/STUN; sem TURN próprio, NAT restritivo ou CGNAT pode impedir o áudio',
+        )
       }
       let stillGathering = false
       for (const pc of this.pcs.values()) {
@@ -1254,7 +1272,7 @@ export class CallManager {
         return
       }
       try { this.onCallNotice?.('sem rota P2P — reiniciando ICE sem trocar para relay') } catch {  }
-      this.setFailureCause('sem rota P2P em 20s (ICE preso em checking/gathering sem par selecionado; NAT/CGNAT — ver painel)')
+      this.setFailureCause('sem rota P2P após o prazo de conexão (ICE preso em checking/gathering sem par selecionado; NAT/CGNAT — ver painel)')
       this.restartIceAll(st.callId)
       this.applyPhase('ice-failed')
     } catch {  }
@@ -1269,20 +1287,34 @@ export class CallManager {
     this.stopReconnectWatchdog()
     try {
       const callId = this.state?.callId
-      if (callId && callId.startsWith('voice-')) return
       this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null
         try {
           const st = this.state
           if (callId && (!st || st.callId !== callId)) return
           if (!st || !isCallPhaseActive(st.phase)) return
-          if (st.callId.startsWith('voice-')) return
           let anyAlive = false
           for (const pc of this.pcs.values()) {
             const s = pc.iceConnectionState
             if (s === 'connected' || s === 'completed') { anyAlive = true; break }
           }
           if (anyAlive) {
+            this.setRouteLost(false)
             this.applyPhase('media-reconnected')
+            return
+          }
+          if (st.callId.startsWith('voice-')) {
+            // Canal de servidor não é encerrado por falta de rota: ninguém é
+            // expulso do canal, mas o selo assume "sem rota" e o reparo segue.
+            const mudou = this.setRouteLost(true)
+            this.setFailureCause(
+              'sem rota de mídia após 30s de reparo — o canal segue aberto; configure um TURN ou ative o modo compatibilidade nos dois lados',
+            )
+            if (mudou) {
+              this.onCallNotice?.(
+                'sem rota de mídia — o canal segue aberto; configure TURN ou ative o modo compatibilidade nos dois lados',
+              )
+            }
             return
           }
           this.setFailureCause('reconexão P2P falhou — sem rota de mídia após 30s (ICE restarts esgotados; NAT/CGNAT)')
@@ -1456,6 +1488,9 @@ export class CallManager {
     }
     this.dropInvite(fp)
     if (removed) {
+      if (callId.startsWith('voice-') && !st.participants.some((p) => !!p.fp && p.fp !== this.myFp)) {
+        st.routeLost = false
+      }
       this.syncCollabSession()
       if (!callId.startsWith('voice-')) this.publishRoom()
       this.onUpdate({ ...st })
@@ -1941,6 +1976,25 @@ export class CallManager {
     } catch { return false }
   }
 
+  /** Ação explícita da UI: refaz a rota sem sair do canal e sem ligar relay. */
+  async retryRoute(): Promise<boolean> {
+    const st = this.state
+    if (!st || !isCallPhaseActive(st.phase) || (st as any).nativeMedia) return false
+    this.setFailureCause(null)
+    this.setRouteLost(false)
+    this.pairStuckSince.clear()
+    this.iceRestarts.clear()
+    for (const p of st.participants) {
+      const fp = p.fp
+      if (!fp || fp === this.myFp || this.pcs.has(fp)) continue
+      try { await this.createPC(fp, st.callId, this.myFp > fp) } catch {  }
+    }
+    this.restartIceAll(st.callId, true)
+    try { this.onCallNotice?.('tentando abrir a rota de mídia de novo…') } catch {  }
+    if (this.state) this.onUpdate({ ...this.state })
+    return true
+  }
+
   getRungSummary(): string {
     try {
       if (nativeRoute && nativeRoute !== 'n/d') return nativeRoute
@@ -2136,6 +2190,7 @@ export class CallManager {
         relayActive: this.relayActive,
         relayManual: this.relayManual,
         relayReason: this.relayReason,
+        routeLost: this.relayActive ? false : this.state.routeLost,
       }
       this.onUpdate({ ...this.state })
     } catch {  }
@@ -2864,6 +2919,18 @@ export class CallManager {
   private lastFailureCause: string | null = null
   private setFailureCause(cause: string | null) {
     try { this.lastFailureCause = cause } catch {  }
+  }
+  /** Marca/limpa a ausência de rota. Devolve `true` se o estado mudou. */
+  private setRouteLost(lost: boolean): boolean {
+    try {
+      const st = this.state
+      if (!st) return false
+      const next = !!lost
+      if (!!st.routeLost === next) return false
+      st.routeLost = next
+      this.onUpdate({ ...st })
+      return true
+    } catch { return false }
   }
   getFailureCause(): string | null {
     try { return this.lastFailureCause } catch { return null }

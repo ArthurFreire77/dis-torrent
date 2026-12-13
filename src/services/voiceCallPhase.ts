@@ -24,12 +24,13 @@ export function outrosNaChamada(input: VoiceCallPhaseInput): number {
 
 /**
  * Um canal de voz sozinho já está "na chamada": não há o que conectar.
- * Devolve `true` só quando é canal de voz, a fase é `connecting` e não há par.
+ * Devolve `true` só quando é canal de voz, a fase é `connecting`/`reconnecting`
+ * e não há par.
  */
 export function canalDeVozSozinho(input: VoiceCallPhaseInput): boolean {
   const callId = typeof input.callId === 'string' ? input.callId : ''
   if (!callId.startsWith('voice-')) return false
-  if (input.phase !== 'connecting') return false
+  if (input.phase !== 'connecting' && input.phase !== 'reconnecting') return false
   return outrosNaChamada(input) === 0
 }
 

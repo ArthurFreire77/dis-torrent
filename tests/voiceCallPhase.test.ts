@@ -60,6 +60,17 @@ test('entrada inválida não quebra nem inventa fase', () => {
   assert.equal(faseExibida({ phase: 'connected' }), 'connected')
 })
 
+test('sozinho no canal depois de uma queda também não fica "Reconectando…"', () => {
+  const input = {
+    callId: 'voice-comunidade-canal',
+    phase: 'reconnecting',
+    participants: [{ fp: ME }],
+    myFp: ME,
+  }
+  assert.equal(canalDeVozSozinho(input), true, 'não há par para reconectar')
+  assert.equal(faseExibida(input), 'connected', 'quem está sozinho no canal já está nele')
+})
+
 test('participante sem fp não conta como par', () => {
   const input = {
     callId: 'voice-c-c',

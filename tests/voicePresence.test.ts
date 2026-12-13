@@ -70,12 +70,13 @@ test('canal vazio espera para sempre (sem teto de postergações)', () => {
   assert.doesNotMatch(trecho, /ninguém conectou a mídia ainda/, 'não declara desistência')
 })
 
-test('canal de voz COM gente e sem conexão desiste (era o Conectando… infinito)', () => {
+test('canal de voz COM gente e sem conexão para de fingir e oferece ação (era o Conectando… infinito)', () => {
   const bloco = manager.slice(manager.indexOf('private onConnectWatchdogFire'))
-  const trecho = bloco.slice(0, 3000)
+  const trecho = bloco.slice(0, 3200)
   assert.match(trecho, /participants/, 'olha quem está na call antes de reagendar')
-  assert.match(trecho, /reconnect-timeout/, 'desiste declarando o timeout em vez de girar')
+  assert.match(trecho, /setRouteLost\(true\)/, 'assume "sem rota" em vez de girar em Conectando…')
   assert.match(trecho, /sozinho/, 'separa explicitamente o caso canal vazio')
+  assert.doesNotMatch(trecho, /applyPhase\('reconnect-timeout'\)/, 'canal de voz não vira falha terminal nem expulsa ninguém')
 })
 
 test('sozinho na chamada a tela diz "Esperando alguém entrar", não "Conectando…"', () => {

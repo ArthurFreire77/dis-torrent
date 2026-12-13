@@ -214,9 +214,12 @@ conectado-sem-mídia, não como sucesso.
 - **Android em segundo plano:** sem foreground service a chamada pode cair.
 - **Wayland:** sem portal, a captura de tela é recusada com mensagem honesta.
 - **Áudio do sistema:** indisponível no caminho nativo Linux e no Android.
-- **Sem fallback de áudio pelo túnel P2P:** se o ICE não fecha atrás de CGNAT
-  simétrico duplo, a chamada encerra com aviso em vez de degradar para um
-  caminho pior. Dois peers assim só fecham via TURN.
+- **Sem fallback automático de áudio pelo túnel P2P:** se o ICE não fecha atrás de
+  CGNAT simétrico duplo, o app não inventa uma rota. Em DM/grupo a chamada encerra
+  com aviso; no canal de servidor o canal continua aberto e o selo diz “sem rota de
+  mídia”, com ações para tentar de novo, configurar TURN ou ativar o modo
+  compatibilidade **nos dois lados** (áudio pela sinalização, só voz). Dois peers
+  assim só fecham mídia direta via TURN.
 
 ## 14. Como testar com dois aparelhos
 
