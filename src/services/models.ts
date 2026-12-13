@@ -116,6 +116,17 @@ export interface RelayLegStatus {
   last_error: string | null
 }
 
+export type RelayMode = 'auto' | 'direct'
+
+export type RelayEffectiveMode = 'auto' | 'direct' | 'anonymity'
+
+export interface RelayModeInfo {
+  mode: RelayMode
+  effective_mode: RelayEffectiveMode
+  relay_enabled: boolean
+  reason: string | null
+}
+
 export interface PeerView {
   fp: string
   pubkey_hex: string
@@ -905,6 +916,9 @@ export interface DisTorrentServices {
   openReleasePage(url: string): Promise<void>
   openExternal(url: string): Promise<void>
   relayStatus(): Promise<RelayLegStatus[]>
+  /** Preferência global de relay: automático (direto primeiro) ou somente direto. */
+  relayModeGet(): Promise<RelayModeInfo>
+  relayModeSet(mode: RelayMode): Promise<RelayModeInfo>
   connectAddr(addr: string, expectedFp?: string | null): Promise<void>
   disconnectPeer(fp: string): Promise<void>
   friendsList(status: string | null): Promise<FriendView[]>

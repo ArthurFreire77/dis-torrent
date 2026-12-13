@@ -10,7 +10,8 @@ impl NetworkEngine {
             "normal" | "encrypted" | "proxy" | "full" => {
                 self.store.kv_set("privacy.mode", mode)?;
                 self.refresh_relay_for_privacy();
-                self.refresh_peer_relay();
+                // Direto persistido fica suspenso enquanto proxy/Tor exige relay.
+                self.apply_relay_mode();
                 // O mapeamento NAT medido antes da troca de modo não é confiável.
                 crate::net::stun::stun_invalidate();
                 if matches!(mode, "proxy" | "full") {

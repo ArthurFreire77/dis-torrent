@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bool) -> Result<()> {
     engine.refresh_relay_for_privacy();
+    engine.apply_relay_mode();
 
     if let Err(e) = engine
         .store

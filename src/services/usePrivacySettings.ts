@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { services } from '../services'
 import type { PrivacyMode } from '../services/models'
 import { setCallPrivacyForIce } from '../services/callManager'
+import { refreshRelayMode } from '../services/relayModeService'
 
 /**
  * Estado e ações da tela de privacidade, iguais no desktop e no celular.
@@ -58,6 +59,7 @@ export function usePrivacySettings(reportError: (msg: string | null) => void) {
       const r = await services.privacySet(next)
       setMode(r.mode)
       setProxyEffective(!!r.proxy_effective)
+      void refreshRelayMode()
       resetTransient()
       reportError(null)
     } catch (e) {
@@ -77,6 +79,7 @@ export function usePrivacySettings(reportError: (msg: string | null) => void) {
     services.privacySet(next).then(r => {
       setMode(r.mode)
       setProxyEffective(!!r.proxy_effective)
+      void refreshRelayMode()
       reportError(null)
     }).catch((e: { message?: string }) => reportError(String(e?.message ?? e)))
   }, [refreshExtras, reportError])

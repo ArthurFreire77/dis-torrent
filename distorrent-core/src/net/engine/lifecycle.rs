@@ -263,6 +263,8 @@ impl NetworkEngine {
             }
             *s = true;
         }
+        // A preferência persistida vale desde o primeiro diálogo, não só na UI.
+        self.apply_relay_mode();
         let engine = self.clone();
         let handle = tokio::spawn(async move {
             let cmd_rx = engine

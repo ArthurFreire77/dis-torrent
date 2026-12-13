@@ -49,6 +49,8 @@ pub const RELAY_PING_TIMEOUT: Duration = Duration::from_secs(45);
 pub const FIRST_FRAME_GRACE: Duration = Duration::from_secs(15);
 pub const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(90);
 pub const RELAY_DIAL_ATTEMPT: Duration = Duration::from_secs(20);
+/// Janela em que o relay espera uma rota direta antes de discar no primeiro ciclo.
+pub const RELAY_DIRECT_GRACE: Duration = Duration::from_secs(6);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub const MUTE_DEFAULT_MS: i64 = 10 * 60 * 1000;
@@ -78,6 +80,18 @@ pub enum NetworkState {
     Connected,
     Reconnecting,
 }
+
+/// Preferência persistida de relay: `auto` tenta direto primeiro e usa relay
+/// como último recurso; `direct` nunca disca broker relay nem TURN.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RelayModeInfo {
+    pub mode: String,
+    pub effective_mode: String,
+    pub relay_enabled: bool,
+    pub reason: Option<String>,
+}
+
+pub const RELAY_MODE_KEY: &str = "network.relay_mode";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MemberPairing {
@@ -1068,6 +1082,43 @@ fn env_relay_enabled() -> bool {
     )
 }
 
+/// Estado do relay sem depender de um motor iniciado (usado antes do boot).
+pub fn relay_mode_info_from_store(store: &Store) -> RelayModeInfo {
+    let mode = match store.kv_get(RELAY_MODE_KEY).as_deref().map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("direct") => "direct",
+        _ => "auto",
+    };
+    let privacy = store
+        .kv_get("privacy.mode")
+        .unwrap_or_else(|| "encrypted".to_string());
+    let env_off = !env_relay_enabled();
+    let anonymous = matches!(privacy.as_str(), "proxy" | "full");
+    let (effective_mode, reason) = if env_off {
+        (
+            "direct",
+            Some("relay desligado por variável de ambiente".to_string()),
+        )
+    } else if anonymous {
+        (
+            "anonymity",
+            Some("privacidade proxy/Tor usa o relay para o anonimato".to_string()),
+        )
+    } else if mode == "direct" {
+        (
+            "direct",
+            Some("modo somente direto: broker relay e TURN desligados".to_string()),
+        )
+    } else {
+        ("auto", None)
+    };
+    RelayModeInfo {
+        mode: mode.to_string(),
+        effective_mode: effective_mode.to_string(),
+        relay_enabled: effective_mode == "auto",
+        reason,
+    }
+}
+
 pub fn peer_relay_optin_value(relay: Option<&str>, peer: Option<&str>, no_relay: bool) -> bool {
     if no_relay {
         return false;
@@ -1472,9 +1523,49 @@ fn liberar_entrada_relay(
     }
 }
 
+/// Nudge direto antes de uma tentativa de relay: endereço salvo + DHT.
+fn nudge_direct_route(engine: &NetworkEngine, peer_fp: &str) {
+    if let Ok(Some(peer)) = engine.store.get_peer(peer_fp) {
+        if let Some(addr) = peer
+            .addr
+            .as_deref()
+            .and_then(|a| a.parse::<SocketAddr>().ok())
+        {
+            if addr.port() != 0 {
+                engine
+                    .cmd_tx
+                    .send(EngineCmd::ConnectTo(addr, Some(peer_fp.to_string())))
+                    .ok();
+            }
+        }
+    }
+    engine.dht_probe(peer_fp);
+}
+
+async fn wait_direct_online(engine: &NetworkEngine, peer_fp: &str, max: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + max;
+    loop {
+        let online_direct = engine
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(peer_fp)
+            .map(|l| l.get_state() == PeerLinkState::Online && !l.via_relay)
+            .unwrap_or(false);
+        if online_direct {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        sleep(Duration::from_millis(400)).await;
+    }
+}
+
 async fn connect_relay_and_maintain(engine: Arc<NetworkEngine>, fp: String) {
     let cancel = engine.cancel_tx.subscribe();
     let mut backoff = Duration::from_secs(1);
+    let mut direct_grace_done = false;
     loop {
         if cancelled(&cancel) {
             return;
@@ -1490,87 +1581,92 @@ async fn connect_relay_and_maintain(engine: Arc<NetworkEngine>, fp: String) {
             sleep(Duration::from_secs(4)).await;
             continue;
         }
-        engine.refresh_peer_relay();
-        if relay_allowed(&engine) || engine.peer_relay_fp().is_some() {
-            let dial_slot = match engine.netlimiter.try_dial_slot() {
-                Some(g) => g,
-                None => {
-                    sleep(Duration::from_millis(400)).await;
-                    continue;
-                }
-            };
-            set_link_state(&engine, &fp, PeerLinkState::Connecting);
-            debug!(%fp, "relay: discando (sem porta aberta)");
-            let dial_t0 = std::time::Instant::now();
-            let Some((stream, my_in_tx)) = relay_dial_stream(&engine, &fp) else {
-                debug!(%fp, "relay: handshake já em curso — aguarda");
-                sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(10));
-                continue;
-            };
-            let attempt = timeout(
-                RELAY_DIAL_ATTEMPT,
-                crate::net::transport::handshake_stream_relay(
-                    stream,
-                    engine.keypair.clone(),
-                    &engine.nickname,
-                    engine.listen_port(),
-                    true,
-                    Some(engine.identity.fingerprint.clone()),
-                ),
-            )
-            .await;
-            match attempt {
-                Ok(Ok(hs)) if hs.peer_fp == fp => {
-                    backoff = Duration::from_secs(2);
-                    engine.diag_record_relay_ok(&fp);
-                    info!(%fp, dial_ms = dial_t0.elapsed().as_millis() as u64, via_relay = true, "relay: dial→online");
-                    session::register_and_run(
-                        engine.clone(),
-                        hs.session,
-                        &fp,
-                        &hs.peer_pubkey_hex,
-                        &hs.peer_nickname,
-                        true,
-                        true,
-                        hs.peer_proto_v,
-                        hs.transcript_hash.clone(),
-                    )
-                    .await;
-                    liberar_entrada_relay(&engine, &fp, &my_in_tx);
-                    set_link_state(&engine, &fp, PeerLinkState::Reconnecting);
-                }
-                Ok(Ok(hs)) => {
-                    debug!(esperado = %fp, apresentou = %hs.peer_fp, "relay: fp inesperado — descarta");
-                    engine.diag_record_relay_err(
-                        &fp,
-                        &format!("relay respondeu fp estranho ({})", hs.peer_fp),
-                    );
-                    engine.note_dial_failure(&fp);
-                    liberar_entrada_relay(&engine, &fp, &my_in_tx);
-                }
-                Ok(Err(e)) => {
-                    debug!(%fp, "relay dial falhou ({e}) — tenta de novo no backoff");
-                    engine.diag_record_relay_err(&fp, &format!("relay handshake: {e}"));
-                    engine.note_dial_failure(&fp);
-                    liberar_entrada_relay(&engine, &fp, &my_in_tx);
-                }
-                Err(_) => {
-                    debug!(%fp, "relay dial timeout — peer offline? tenta de novo no backoff");
-                    engine.diag_record_relay_err(
-                        &fp,
-                        "sem resposta no relay — peer offline ou relay bloqueado",
-                    );
-                    engine.note_dial_failure(&fp);
-                    liberar_entrada_relay(&engine, &fp, &my_in_tx);
-                }
-            }
-            drop(dial_slot);
-        } else {
-            engine
-                .diag_record_relay_err(&fp, "relay desligado neste modo (kill-switch/privacidade)");
-            engine.note_dial_failure(&fp);
+        if !relay_allowed(&engine) && !engine.peer_relay_enabled() {
+            // Modo somente direto: não disca relay; a task fica viva para quando religar.
+            sleep(Duration::from_secs(15)).await;
+            continue;
         }
+        if !direct_grace_done {
+            direct_grace_done = true;
+            nudge_direct_route(&engine, &fp);
+            if wait_direct_online(&engine, &fp, RELAY_DIRECT_GRACE).await {
+                continue;
+            }
+        } else {
+            nudge_direct_route(&engine, &fp);
+        }
+        engine.refresh_peer_relay();
+        let dial_slot = match engine.netlimiter.try_dial_slot() {
+            Some(g) => g,
+            None => {
+                sleep(Duration::from_millis(400)).await;
+                continue;
+            }
+        };
+        set_link_state(&engine, &fp, PeerLinkState::Connecting);
+        debug!(%fp, "relay: discando (sem rota direta)");
+        let dial_t0 = std::time::Instant::now();
+        let Some((stream, my_in_tx)) = relay_dial_stream(&engine, &fp) else {
+            debug!(%fp, "relay: handshake já em curso — aguarda");
+            sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(10));
+            continue;
+        };
+        let attempt = timeout(
+            RELAY_DIAL_ATTEMPT,
+            crate::net::transport::handshake_stream_relay(
+                stream,
+                engine.keypair.clone(),
+                &engine.nickname,
+                engine.listen_port(),
+                true,
+                Some(engine.identity.fingerprint.clone()),
+            ),
+        )
+        .await;
+        match attempt {
+            Ok(Ok(hs)) if hs.peer_fp == fp => {
+                backoff = Duration::from_secs(2);
+                engine.diag_record_relay_ok(&fp);
+                info!(%fp, dial_ms = dial_t0.elapsed().as_millis() as u64, via_relay = true, "relay: dial→online");
+                session::register_and_run(
+                    engine.clone(),
+                    hs.session,
+                    &fp,
+                    &hs.peer_pubkey_hex,
+                    &hs.peer_nickname,
+                    true,
+                    true,
+                    hs.peer_proto_v,
+                    hs.transcript_hash.clone(),
+                )
+                .await;
+                liberar_entrada_relay(&engine, &fp, &my_in_tx);
+                set_link_state(&engine, &fp, PeerLinkState::Reconnecting);
+            }
+            Ok(Ok(hs)) => {
+                debug!(esperado = %fp, apresentou = %hs.peer_fp, "relay: fp inesperado — descarta");
+                engine.diag_record_relay_err(
+                    &fp,
+                    &format!("relay respondeu fp estranho ({})", hs.peer_fp),
+                );
+                liberar_entrada_relay(&engine, &fp, &my_in_tx);
+            }
+            Ok(Err(e)) => {
+                debug!(%fp, "relay dial falhou ({e}) — tenta de novo no backoff");
+                engine.diag_record_relay_err(&fp, &format!("relay handshake: {e}"));
+                liberar_entrada_relay(&engine, &fp, &my_in_tx);
+            }
+            Err(_) => {
+                debug!(%fp, "relay dial timeout — peer offline? tenta de novo no backoff");
+                engine.diag_record_relay_err(
+                    &fp,
+                    "sem resposta no relay — peer offline ou relay bloqueado",
+                );
+                liberar_entrada_relay(&engine, &fp, &my_in_tx);
+            }
+        }
+        drop(dial_slot);
         let jitter_ms = {
             use rand::Rng;
             rand::thread_rng().gen_range(0..1000)

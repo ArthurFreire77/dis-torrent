@@ -212,6 +212,56 @@ pub(crate) fn delete_conversation(conv_id: String, state: State<AppState>) -> Re
 }
 
 #[tauri::command]
+pub(crate) fn relay_mode_get(
+    state: State<AppState>,
+) -> Result<distorrent_core::net::engine::RelayModeInfo, String> {
+    let engine = state
+        .engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(eng) = engine {
+        return Ok(eng.relay_mode_state());
+    }
+    let store = open_store(&state)?;
+    Ok(distorrent_core::net::engine::relay_mode_info_from_store(
+        &store,
+    ))
+}
+
+#[tauri::command]
+pub(crate) fn relay_mode_set(
+    mode: String,
+    state: State<AppState>,
+) -> Result<distorrent_core::net::engine::RelayModeInfo, String> {
+    let engine = state
+        .engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(eng) = engine {
+        return eng.set_relay_mode(&mode).map_err(err);
+    }
+    let mode = mode.trim().to_ascii_lowercase();
+    if !matches!(mode.as_str(), "auto" | "direct") {
+        return Err("modo de relay inválido — use: auto ou direct".into());
+    }
+    let store = open_store(&state)?;
+    let privacy = store
+        .kv_get("privacy.mode")
+        .unwrap_or_else(|| "encrypted".into());
+    if mode == "direct" && matches!(privacy.as_str(), "proxy" | "full") {
+        return Err("modo somente direto indisponível com privacidade proxy/Tor: o relay é necessário para o anonimato".into());
+    }
+    store
+        .kv_set(distorrent_core::net::engine::RELAY_MODE_KEY, &mode)
+        .map_err(err)?;
+    Ok(distorrent_core::net::engine::relay_mode_info_from_store(
+        &store,
+    ))
+}
+
+#[tauri::command]
 pub(crate) fn privacy_get(state: State<AppState>) -> Result<PrivacySettings, String> {
     let store = open_store(&state)?;
     let mode = store

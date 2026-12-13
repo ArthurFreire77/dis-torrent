@@ -1,4 +1,5 @@
 import { isIcePublicFallbackSuppressed } from './callIcePrivacy.ts'
+import { filterRelayIceServers } from './relayMode.ts'
 export const TURN_URL_KEY = 'distorrent:turn_url'
 
 export function isValidTurnUrl(u: string): boolean {
@@ -68,7 +69,7 @@ export function getIceServers(): RTCIceServer[] {
     }
   } catch {  }
   if (isIcePublicFallbackSuppressed()) {
-    return servers
+    return filterRelayIceServers(servers)
   }
   try {
     const seen = new Set(servers.map((s) => (Array.isArray(s.urls) ? s.urls.join(',') : String(s.urls)).trim()))
@@ -79,7 +80,7 @@ export function getIceServers(): RTCIceServer[] {
       servers.push(s)
     }
   } catch {  }
-  return servers
+  return filterRelayIceServers(servers)
 }
 
 export function hasRelayConfigured(servers?: RTCIceServer[]): boolean {

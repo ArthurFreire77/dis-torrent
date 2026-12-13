@@ -20,6 +20,7 @@ import type {
   PeerView,
   PrivacyMode,
   PrivacySettings,
+  RelayModeInfo,
   ReputationView,
   RoleView,
   ServerRules,
@@ -154,6 +155,10 @@ export const tauriServices: DisTorrentServices = {
   openBotsWindow: () => invoke<void>('open_bots_window'),
 
   relayStatus: () => invoke<RelayLegStatus[]>('relay_status'),
+
+  relayModeGet: () => invoke<RelayModeInfo>('relay_mode_get'),
+
+  relayModeSet: (mode) => invoke<RelayModeInfo>('relay_mode_set', { mode }),
 
   connectAddr: (addr, expectedFp) =>
     invoke<void>('connect_addr', { addr, expectedFp: expectedFp ?? null }),

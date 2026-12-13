@@ -6,6 +6,9 @@ use super::*;
 
 impl NetworkEngine {
     pub async fn relay_diagnostics(&self) -> Vec<crate::net::relay::RelayLegStatus> {
+        if !relay_allowed(self) {
+            return Vec::new();
+        }
         let proxy = self.anonymity_proxy();
         crate::net::relay::check_relay_legs_via(proxy.as_deref()).await
     }
@@ -48,6 +51,100 @@ impl NetworkEngine {
 
     pub fn relay_is_proxied(&self) -> bool {
         self.relay_proxied.load(Ordering::Relaxed)
+    }
+
+    pub fn relay_mode(&self) -> String {
+        match self.store.kv_get(RELAY_MODE_KEY).as_deref().map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("direct") => "direct".to_string(),
+            _ => "auto".to_string(),
+        }
+    }
+
+    pub fn relay_mode_state(&self) -> RelayModeInfo {
+        let mut info = relay_mode_info_from_store(&self.store);
+        info.relay_enabled = relay_allowed(self);
+        if info.effective_mode == "anonymity" && !info.relay_enabled {
+            info.reason =
+                Some("proxy/Tor indisponível: relay anônimo desligado (fail-closed)".to_string());
+        }
+        info
+    }
+
+    /// Aplica a preferência persistida respeitando env e privacidade anônima.
+    pub fn apply_relay_mode(&self) {
+        let direct = self.relay_mode() == "direct";
+        let anonymous = matches!(self.privacy_mode().as_str(), "proxy" | "full");
+        self.relay_disabled.store(
+            !env_relay_enabled() || (direct && !anonymous),
+            Ordering::Relaxed,
+        );
+        self.peer_relay_disabled
+            .store(env_no_relay() || direct, Ordering::Relaxed);
+        self.refresh_peer_relay();
+    }
+
+    pub fn set_relay_mode(&self, mode: &str) -> Result<RelayModeInfo> {
+        let mode = mode.trim().to_ascii_lowercase();
+        if !matches!(mode.as_str(), "auto" | "direct") {
+            return Err(DistorrentError::Protocol(
+                "modo de relay inválido — use: auto ou direct".into(),
+            ));
+        }
+        if mode == "direct" && matches!(self.privacy_mode().as_str(), "proxy" | "full") {
+            return Err(DistorrentError::Protocol(
+                "modo somente direto indisponível com privacidade proxy/Tor: o relay é necessário para o anonimato".into(),
+            ));
+        }
+        self.store.kv_set(RELAY_MODE_KEY, &mode)?;
+        self.apply_relay_mode();
+        let mut peers: Vec<String> = self
+            .store
+            .list_conversations()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.peer_fp)
+            .filter(|fp| !fp.is_empty())
+            .collect();
+        for status in ["accepted", "pending_out", "pending_in"] {
+            if let Ok(list) = self.store.list_friends(Some(status)) {
+                peers.extend(list.into_iter().map(|f| f.fp));
+            }
+        }
+        if mode == "direct" {
+            let mut relayed: Vec<String> = self
+                .links
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(_, l)| l.get_state() == PeerLinkState::Online && l.via_relay)
+                .map(|(fp, _)| fp.clone())
+                .collect();
+            relayed.sort();
+            relayed.dedup();
+            for fp in &relayed {
+                info!(%fp, "relay: sessão encerrada — modo somente direto");
+                self.disconnect_peer(fp);
+            }
+            peers.extend(relayed);
+        }
+        peers.sort();
+        peers.dedup();
+        for fp in peers {
+            if fp == self.identity.fingerprint {
+                continue;
+            }
+            if mode == "direct" {
+                nudge_direct_route(self, &fp);
+            } else {
+                self.cmd_tx.send(EngineCmd::ConnectRelay(fp)).ok();
+            }
+        }
+        if mode == "direct" {
+            info!("relay: modo somente direto ativado");
+        } else {
+            info!("relay: modo automático (direto primeiro) ativado");
+        }
+        Ok(self.relay_mode_state())
     }
 
     pub fn punch_enabled(&self) -> bool {

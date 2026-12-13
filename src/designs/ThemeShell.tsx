@@ -115,7 +115,10 @@ import { StorageDeviceSettings } from '../components/prefs/StorageDeviceSettings
 import { ResourceSettings } from '../components/prefs/ResourceSettings'
 import { AppsSettings } from '../components/prefs/AppsSettings'
 import { CallPrivacySettings } from '../components/prefs/CallPrivacySettings'
+import { RelayModeSettings } from '../components/prefs/RelayModeSettings'
 import { usePrivacySettings } from '../services/usePrivacySettings'
+import { useRelayMode } from '../services/useRelayMode'
+import { isDirectOnlyState } from '../services/relayMode'
 import { Avatar, PeerDot } from '../shared/avatarView'
 import { bannerBackground } from '../shared/profileStyle'
 import { avatarColor, resolveTheme, themedPalette, type ThemeName, type Tokens } from '../shared/theme'
@@ -268,6 +271,8 @@ export default function ThemeShell({ designId }: {designId:string}){
   const [error, setError] = useState<string | null>(null)
   const [ownerOffer, setOwnerOffer] = useState<import('../services/models').OwnerTransferOffer | null>(null)
   const privacy = usePrivacySettings(setError)
+  const relay = useRelayMode()
+  const relayDirectOnly = isDirectOnlyState(relay)
   const {
     mode: privacyMode,
     proxyEffective: privacyProxyEffective,
@@ -4099,12 +4104,14 @@ export default function ThemeShell({ designId }: {designId:string}){
               <span style={{ flex: '1 1 220px', fontSize: 11, color: '#ffb4b4', lineHeight: 1.45 }}>
                 <strong>Sem rota de mídia.</strong>{' '}
                 {callManager.getFailureCause() ?? 'nenhum par ICE foi selecionado.'}{' '}
-                {hasRelayConfigured()
-                  ? 'O TURN configurado não abriu rota.'
-                  : 'Sem TURN próprio, NAT restritivo/CGNAT pode impedir o áudio.'}
+                {relayDirectOnly
+                  ? 'Modo somente direto ativo: relay e TURN desligados.'
+                  : hasRelayConfigured()
+                    ? 'O TURN configurado não abriu rota.'
+                    : 'Sem TURN próprio, NAT restritivo/CGNAT pode impedir o áudio.'}
               </span>
               <button type="button" onClick={() => { void callManager.retryRoute() }} style={{ background: inputBg, border: `1px solid ${borderColor}`, color: text, borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>Tentar de novo</button>
-              {callManager.supportsRelay() && (
+              {callManager.supportsRelay() && !relayDirectOnly && (
                 <button
                   type="button"
                   title="Áudio pela sinalização; o outro participante também precisa ativar este modo"
@@ -4116,7 +4123,9 @@ export default function ThemeShell({ designId }: {designId:string}){
                   style={{ background: '#f0b232', border: 'none', color: '#000', borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
                 >Modo compatibilidade</button>
               )}
-              <button type="button" onClick={() => { setTurnMsg(null); setShowSettings(true) }} style={{ background: 'transparent', border: `1px solid ${borderColor}`, color: text, borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>Configurar TURN</button>
+              {!relayDirectOnly && (
+                <button type="button" onClick={() => { setTurnMsg(null); setShowSettings(true) }} style={{ background: 'transparent', border: `1px solid ${borderColor}`, color: text, borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>Configurar TURN</button>
+              )}
             </div>
           )}
           {}
@@ -4575,9 +4584,18 @@ export default function ThemeShell({ designId }: {designId:string}){
               </div>
             </details>
 
-            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: muted, marginBottom: 6 }}>CHAMADAS — QUALIDADE E TURN</div>
+            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: muted, marginBottom: 8 }}>REDE — RELAY</div>
+            <div style={{ marginBottom: 24 }}>
+              <RelayModeSettings
+                T={t} inputBg={inputBg} borderColor={borderColor} text={text} muted={muted}
+                anonymous={privacyMode === 'proxy' || privacyMode === 'full'}
+              />
+            </div>
+
+            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: muted, marginBottom: 6 }}>CHAMADAS — QUALIDADE{relayDirectOnly ? '' : ' E TURN'}</div>
             <div style={{ fontSize: 11, color: muted, marginBottom: 8, lineHeight: 1.5 }}>
-              Qualidade salva em <span style={{ fontFamily: 'JetBrains Mono' }}>distorrent:call_quality</span> • TURN em <span style={{ fontFamily: 'JetBrains Mono' }}>distorrent:turn_url</span> (formato <span style={{ fontFamily: 'JetBrains Mono' }}>turn:host:porta</span>).
+              Qualidade salva em <span style={{ fontFamily: 'JetBrains Mono' }}>distorrent:call_quality</span>
+              {!relayDirectOnly && <> • TURN em <span style={{ fontFamily: 'JetBrains Mono' }}>distorrent:turn_url</span> (formato <span style={{ fontFamily: 'JetBrains Mono' }}>turn:host:porta</span>)</>}.
             </div>
             <label htmlFor="call-quality-pref" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: muted, marginBottom: 6 }}>QUALIDADE PREFERIDA</label>
             <select id="call-quality-pref" aria-label="Qualidade preferida das chamadas" value={callQuality} onChange={e => changeQuality(e.target.value as CallQuality)} style={{ width: '100%', background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 10, padding: '12px 14px', color: text, fontSize: 14, marginBottom: 12 }}>
@@ -4587,16 +4605,25 @@ export default function ThemeShell({ designId }: {designId:string}){
               <option value="4K">4K — máxima (rede boa)</option>
             </select>
             {qualityError && <div style={{ fontSize: 12, color: '#ff9c9c', marginBottom: 12 }}>{qualityError}</div>}
-            <label htmlFor="turn-url" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: muted, marginBottom: 6 }}>TURN URL (opcional — relay próprio)</label>
-            {!hasRelayConfigured([{ urls: turnInput } as any]) && (
-              <div role="status" style={{ fontSize: 11, color: t.yellow, marginBottom: 8, lineHeight: 1.5 }}>P2P puro: sem relay configurado — chamadas fora da LAN podem falhar em NAT restritivo/4G. Sem servidor público embutido por decisão do projeto.</div>
+            {!relayDirectOnly && (
+              <>
+                <label htmlFor="turn-url" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: muted, marginBottom: 6 }}>TURN URL (opcional — relay próprio)</label>
+                {!hasRelayConfigured([{ urls: turnInput } as any]) && (
+                  <div role="status" style={{ fontSize: 11, color: t.yellow, marginBottom: 8, lineHeight: 1.5 }}>P2P puro: sem relay configurado — chamadas fora da LAN podem falhar em NAT restritivo/4G. Sem servidor público embutido por decisão do projeto.</div>
+                )}
+                <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                  <input id="turn-url" value={turnInput} onChange={e => { setTurnInput(e.target.value); setTurnMsg(null) }} placeholder="turn:seu-vps:3478" spellCheck={false} autoCapitalize="none" style={{ flex: 1, background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 10, padding: '12px 14px', color: text, fontFamily: 'JetBrains Mono', fontSize: 14 }} />
+                  <button onClick={saveTurnUrl} style={{ background: t.accent, color: '#fff', border: 'none', padding: '0 20px', borderRadius: 10, fontWeight: 800, cursor: 'pointer', fontSize: 14 }}>Salvar</button>
+                </div>
+                {turnMsg && <div style={{ fontSize: 12, color: turnMsg.startsWith('formato') ? '#ff9c9c' : '#8cf5b8', marginBottom: 24 }}>{turnMsg}</div>}
+                {!turnMsg && <div style={{ marginBottom: 24 }} />}
+              </>
             )}
-            <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-              <input id="turn-url" value={turnInput} onChange={e => { setTurnInput(e.target.value); setTurnMsg(null) }} placeholder="turn:seu-vps:3478" spellCheck={false} autoCapitalize="none" style={{ flex: 1, background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 10, padding: '12px 14px', color: text, fontFamily: 'JetBrains Mono', fontSize: 14 }} />
-              <button onClick={saveTurnUrl} style={{ background: t.accent, color: '#fff', border: 'none', padding: '0 20px', borderRadius: 10, fontWeight: 800, cursor: 'pointer', fontSize: 14 }}>Salvar</button>
-            </div>
-            {turnMsg && <div style={{ fontSize: 12, color: turnMsg.startsWith('formato') ? '#ff9c9c' : '#8cf5b8', marginBottom: 24 }}>{turnMsg}</div>}
-            {!turnMsg && <div style={{ marginBottom: 24 }} />}
+            {relayDirectOnly && (
+              <div role="status" style={{ fontSize: 11, color: muted, marginBottom: 24, lineHeight: 1.5 }}>
+                TURN oculto: no modo somente direto nenhum relay é usado. Volte para automático para configurar um TURN.
+              </div>
+            )}
 
             <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: muted, marginBottom: 8 }}>CHAMADAS — QUEM PODE LIGAR</div>
             <div style={{ marginBottom: 20 }}>

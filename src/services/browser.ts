@@ -9,6 +9,8 @@ import type {
   PeerView,
   PrivacyMode,
   RelayLegStatus,
+  RelayMode,
+  RelayModeInfo,
   ReputationView,
   ServerRules,
   StoredMessage,
@@ -415,6 +417,26 @@ function meFp(): string {
 function blankMeta(msgId: string, convId: string): MsgMetaView {
   return { msg_id: msgId, conv_id: convId, reply_to: '', forwarded_from: '', edited_body: '', edited_at: 0, deleted: false, pinned: false, pinned_by: '', pinned_at: 0, mentioned: false }
 }
+
+function browserRelayMode(): RelayMode {
+  return getNamespaced<string>('relay_mode') === 'direct' ? 'direct' : 'auto'
+}
+
+function browserRelayModeInfo(mode: RelayMode): RelayModeInfo {
+  const privacy = driver.get<string>('privacy_mode') ?? 'encrypted'
+  const anonymous = privacy === 'proxy' || privacy === 'full'
+  return {
+    mode,
+    effective_mode: anonymous ? 'anonymity' : mode,
+    relay_enabled: !anonymous && mode === 'auto',
+    reason: anonymous
+      ? 'privacidade proxy/Tor usa o relay para o anonimato'
+      : mode === 'direct'
+        ? 'modo somente direto: relay desligado'
+        : null,
+  }
+}
+
 export const browserServices: DisTorrentServices = {
   kind: 'browser',
 
@@ -471,6 +493,17 @@ export const browserServices: DisTorrentServices = {
 
   relayStatus: (): Promise<RelayLegStatus[]> =>
     Promise.reject(new Error('relay indisponível no navegador (sem motor P2P) — use o app nativo para diagnóstico real')),
+
+  relayModeGet: () => Promise.resolve(browserRelayModeInfo(browserRelayMode())),
+
+  relayModeSet: (mode) => {
+    const privacy = driver.get<string>('privacy_mode') ?? 'encrypted'
+    if (mode === 'direct' && (privacy === 'proxy' || privacy === 'full')) {
+      return Promise.reject(new Error('modo somente direto indisponível com privacidade proxy/Tor: o relay é necessário para o anonimato'))
+    }
+    driver.set(nsKey('relay_mode'), mode)
+    return Promise.resolve(browserRelayModeInfo(mode))
+  },
 
   peersList: () => {
     const me = store.load()

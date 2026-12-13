@@ -92,6 +92,9 @@ import { StorageDeviceSettings } from '../components/prefs/StorageDeviceSettings
 import { ResourceSettings } from '../components/prefs/ResourceSettings'
 import { AppsSettings } from '../components/prefs/AppsSettings'
 import { CallPrivacySettings } from '../components/prefs/CallPrivacySettings'
+import { RelayModeSettings } from '../components/prefs/RelayModeSettings'
+import { useRelayMode } from '../services/useRelayMode'
+import { isDirectOnlyState } from '../services/relayMode'
 import type { BotView, PresenceStatus, SearchHit, ProfileView } from '../services/models'
 import type { Conversation, Identity, NetworkState, CommunityView, StoredMessage, MemberPairing, ChannelMeta } from '../services/models'
 import { PRIVACY_MODES } from '../services/models'
@@ -360,6 +363,8 @@ export default function MobileShell() {
   const [showDiagnostics, setShowDiagnostics] = useState(false)
   const [showDiagnosticsMap, setShowDiagnosticsMap] = useState(false)
   const privacy = usePrivacySettings(setError)
+  const relay = useRelayMode()
+  const relayDirectOnly = isDirectOnlyState(relay)
   const {
     mode: privacyMode,
     proxyEffective: privacyProxyEffective,
@@ -2523,11 +2528,13 @@ export default function MobileShell() {
                 <span style={{ fontSize: 11, color: '#ffb4b4', lineHeight: 1.45 }}>
                   <strong>Sem rota de mídia.</strong>{' '}
                   {callManager.getFailureCause() ?? 'nenhum par ICE foi selecionado.'}{' '}
-                  Configure um TURN ou ative o modo compatibilidade nos dois lados.
+                  {relayDirectOnly
+                    ? 'Modo somente direto ativo: relay e TURN desligados.'
+                    : 'Configure um TURN ou ative o modo compatibilidade nos dois lados.'}
                 </span>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button type="button" onClick={() => { void callManager.retryRoute() }} style={{ background: t.input, border: `1px solid ${t.border}`, color: t.text, borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 700 }}>Tentar de novo</button>
-                  {callManager.supportsRelay() && (
+                  {callManager.supportsRelay() && !relayDirectOnly && (
                     <button
                       type="button"
                       onClick={() => {
@@ -3324,7 +3331,11 @@ export default function MobileShell() {
               Copiar fingerprint
             </button>
             <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
-              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>CHAMADAS — QUALIDADE E TURN</div>
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>REDE — RELAY</div>
+              <RelayModeSettings T={t} inputBg={t.input} borderColor={t.border} text={t.text} muted={t.muted} anonymous={privacyMode === 'proxy' || privacyMode === 'full'} />
+            </div>
+            <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>CHAMADAS — QUALIDADE{relayDirectOnly ? '' : ' E TURN'}</div>
               <label htmlFor="m-quality-pref" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: t.muted, marginBottom: 6 }}>Qualidade preferida</label>
               <select id="m-quality-pref" aria-label="Qualidade preferida das chamadas" value={callQuality} onChange={e => changeQuality(e.target.value as CallQuality)} className="m-input" style={{ marginBottom: 8 }}>
                 <option value="480p">480p — economiza banda</option>
@@ -3333,16 +3344,23 @@ export default function MobileShell() {
                 <option value="4K">4K — máxima (rede boa)</option>
               </select>
               {qualityError && <div className="m-err" style={{ marginBottom: 8 }}>{qualityError}</div>}
-              <label htmlFor="m-turn-url" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: t.muted, marginBottom: 6 }}>TURN URL (opcional — relay próprio)</label>
-              {!hasRelayConfigured([{ urls: turnInput } as any]) && (
-                <div role="status" style={{ fontSize: 11, color: t.yellow, marginBottom: 8, lineHeight: 1.5 }}>P2P puro: sem relay — fora da LAN pode falhar em NAT restritivo/4G.</div>
+              {!relayDirectOnly && (
+                <>
+                  <label htmlFor="m-turn-url" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: t.muted, marginBottom: 6 }}>TURN URL (opcional — relay próprio)</label>
+                  {!hasRelayConfigured([{ urls: turnInput } as any]) && (
+                    <div role="status" style={{ fontSize: 11, color: t.yellow, marginBottom: 8, lineHeight: 1.5 }}>P2P puro: sem relay — fora da LAN pode falhar em NAT restritivo/4G.</div>
+                  )}
+                  <input id="m-turn-url" className="m-input mono" value={turnInput} onChange={e => { setTurnInput(e.target.value); setTurnMsg(null) }} placeholder="turn:seu-vps:3478" autoCapitalize="none" spellCheck={false} />
+                  <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                    <button className="m-btn" style={{ flex: 1 }} onClick={saveTurnUrl}>Salvar TURN</button>
+                  </div>
+                  {turnMsg && <div className={turnMsg.startsWith('formato') ? 'm-err' : 'm-ok'} style={{ marginTop: 8 }}>{turnMsg}</div>}
+                  <div style={{ fontSize: 11, color: t.muted, marginTop: 8, lineHeight: 1.5 }}>Formato <span className="m-fp">turn:host:porta</span> • salvo em <span className="m-fp">distorrent:turn_url</span>.</div>
+                </>
               )}
-              <input id="m-turn-url" className="m-input mono" value={turnInput} onChange={e => { setTurnInput(e.target.value); setTurnMsg(null) }} placeholder="turn:seu-vps:3478" autoCapitalize="none" spellCheck={false} />
-              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                <button className="m-btn" style={{ flex: 1 }} onClick={saveTurnUrl}>Salvar TURN</button>
-              </div>
-              {turnMsg && <div className={turnMsg.startsWith('formato') ? 'm-err' : 'm-ok'} style={{ marginTop: 8 }}>{turnMsg}</div>}
-              <div style={{ fontSize: 11, color: t.muted, marginTop: 8, lineHeight: 1.5 }}>Formato <span className="m-fp">turn:host:porta</span> • salvo em <span className="m-fp">distorrent:turn_url</span>.</div>
+              {relayDirectOnly && (
+                <div role="status" style={{ fontSize: 11, color: t.muted, marginTop: 8, lineHeight: 1.5 }}>TURN oculto: no modo somente direto nenhum relay é usado.</div>
+              )}
             </div>
             <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
               <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>CHAMADAS — QUEM PODE LIGAR</div>

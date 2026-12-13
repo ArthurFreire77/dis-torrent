@@ -51,7 +51,7 @@ pub(super) async fn relay_manager_loop(engine: Arc<NetworkEngine>) {
         }
         first = false;
         engine.refresh_peer_relay();
-        if !relay_allowed(&engine) && engine.peer_relay_fp().is_none() {
+        if !relay_allowed(&engine) && !engine.peer_relay_enabled() {
             continue;
         }
         let backend = active_relay_backend(&engine);

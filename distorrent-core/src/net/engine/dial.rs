@@ -94,6 +94,9 @@ pub(super) async fn command_loop(
                 }
             }
             EngineCmd::ConnectRelay(fp) => {
+                if !relay_allowed(&engine) && !engine.peer_relay_enabled() {
+                    continue;
+                }
                 let fresh = engine
                     .relay_maintains
                     .lock()

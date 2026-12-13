@@ -8,6 +8,7 @@ import { addVoiceParticipant, removeVoiceParticipant, setParticipantNickname, up
 import { isCollectiveRoom, leaveOutcome } from './callRoomRules'
 import { shouldInitiatePair } from './callRepair'
 import { callEventTargetsMe } from './callSignalRouting'
+import { isDirectOnlyMode } from './relayMode'
 import { mergeRemoteStream, type RemoteStreamLike, type RemoteTrackLike } from './callRemoteTracks'
 import { type CallEvent, type CallPhase, nextCallPhase, isCallPhaseActive } from './callPhases'
 import type { VoiceMediaStats } from './models'
@@ -350,7 +351,12 @@ export function diagnoseCallsSupport(): CallsDiagnosis {
   return { hasRTC, hasMediaDevices, hasGetUserMedia, hasMediaRecorder, hasAudioContext, missing, isWebViewLike, level }
 }
 export function canUseRelayCalls(): boolean {
-  try { return supportsRelayFallback() || supportsRelayPlayback() } catch { return false }
+  try { return !isDirectOnlyMode() && (supportsRelayFallback() || supportsRelayPlayback()) } catch { return false }
+}
+function relayRouteHint(): string {
+  return isDirectOnlyMode()
+    ? 'modo somente direto ativo: relay e TURN desligados — NAT restritivo/CGNAT pode impedir'
+    : 'configure um TURN ou ative o modo compatibilidade nos dois lados'
 }
 export function getCallsUnavailableMessage(): string {
   try {
@@ -1308,11 +1314,11 @@ export class CallManager {
             // expulso do canal, mas o selo assume "sem rota" e o reparo segue.
             const mudou = this.setRouteLost(true)
             this.setFailureCause(
-              'sem rota de mídia após 30s de reparo — o canal segue aberto; configure um TURN ou ative o modo compatibilidade nos dois lados',
+              `sem rota de mídia após 30s de reparo — o canal segue aberto; ${relayRouteHint()}`,
             )
             if (mudou) {
               this.onCallNotice?.(
-                'sem rota de mídia — o canal segue aberto; configure TURN ou ative o modo compatibilidade nos dois lados',
+                `sem rota de mídia — o canal segue aberto; ${relayRouteHint()}`,
               )
             }
             return

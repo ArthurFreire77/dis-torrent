@@ -3,6 +3,8 @@ import { services } from '../services'
 import { diagnoseCallsSupport } from '../services/callManager'
 import { buildDiagReport, shortFp, stateLabel } from '../services/connectionDiagnostics'
 import { buildNetworkMap } from '../services/networkMap'
+import { useRelayMode } from '../services/useRelayMode'
+import { isDirectOnlyState } from '../services/relayMode'
 import NetworkMap from './NetworkMap'
 import type { NetworkState, PeerView, RelayLegStatus, NetDiag, FirewallStatus, StorageReplicaReport } from '../services/models'
 
@@ -34,6 +36,8 @@ export default function ConnectionDiagnostics({ onClose, initialShowMap = false 
   const [fwBusy, setFwBusy] = useState(false)
   const [showMap, setShowMap] = useState(initialShowMap)
   const [replicas, setReplicas] = useState<StorageReplicaReport | null>(null)
+  const relay = useRelayMode()
+  const relayDirectOnly = isDirectOnlyState(relay)
   // Seed por montagem: labels do mapa não se correlacionam entre sessões.
   const [mapSeed] = useState(() => Math.floor(Math.random() * 0x7fffffff) || 1)
 
@@ -65,15 +69,20 @@ export default function ConnectionDiagnostics({ onClose, initialShowMap = false 
           setState('DISCONNECTED')
         }
         setPeers(Array.isArray(peerList) ? peerList : [])
-        try {
-          const r = await services.relayStatus()
-          if (!alive) return
-          setLegs(Array.isArray(r) ? r : [])
-          setLegsError(null)
-        } catch (e: unknown) {
-          if (!alive) return
+        if (relayDirectOnly) {
           setLegs([])
-          setLegsError(e instanceof Error ? e.message : String(e ?? 'indisponível'))
+          setLegsError(null)
+        } else {
+          try {
+            const r = await services.relayStatus()
+            if (!alive) return
+            setLegs(Array.isArray(r) ? r : [])
+            setLegsError(null)
+          } catch (e: unknown) {
+            if (!alive) return
+            setLegs([])
+            setLegsError(e instanceof Error ? e.message : String(e ?? 'indisponível'))
+          }
         }
         if (services.storageReplicaReport) {
           services
@@ -90,11 +99,11 @@ export default function ConnectionDiagnostics({ onClose, initialShowMap = false 
     }
     void load()
     return () => { alive = false }
-  }, [])
+  }, [relayDirectOnly])
 
   const report = useMemo(
-    () => buildDiagReport({ version, fp, nickname, state, onlinePeers, listenPort, peers, legs, legsError, netDiag, kind: services.kind, redactSensitive }),
-    [version, fp, nickname, state, onlinePeers, listenPort, peers, legs, legsError, netDiag, redactSensitive],
+    () => buildDiagReport({ version, fp, nickname, state, onlinePeers, listenPort, peers, legs, legsError, netDiag, kind: services.kind, redactSensitive, relayMode: relay }),
+    [version, fp, nickname, state, onlinePeers, listenPort, peers, legs, legsError, netDiag, redactSensitive, relay],
   )
 
   const callsDiag = useMemo(() => {
@@ -298,11 +307,20 @@ export default function ConnectionDiagnostics({ onClose, initialShowMap = false 
             </div>
           </div>
 
-          <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: t.muted, marginBottom: 6 }}>RELAY ({legs.length || (legsError ? 0 : 0)})</div>
+          <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: t.muted, marginBottom: 6 }}>RELAY{relayDirectOnly ? ' (DESLIGADO)' : ` (${legs.length})`}</div>
           <div data-testid="diag-relay" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
-            <div style={{ fontSize: 11, color: t.muted }}>“Broker alcançável” verifica o endpoint MQTT. Só uma sessão peer a peer estabelecida confirma encaminhamento real.</div>
-            {legsError && <div style={{ fontSize: 12, color: t.yellow, background: '#2a1f0a', border: `1px solid ${t.yellow}55`, borderRadius: 8, padding: '8px 12px' }}>{legsError}</div>}
-            {!legsError && legs.map((l) => (
+            <div style={{ fontSize: 11, color: t.muted }}>
+              {relayDirectOnly
+                ? 'Modo somente direto: broker e TURN desligados pelo motor. A descoberta segue por LAN/mDNS, DHT, UPnP e IP manual; mensagens para offline ficam pendentes até abrir rota direta.'
+                : '“Broker alcançável” verifica o endpoint MQTT. Só uma sessão peer a peer estabelecida confirma encaminhamento real.'}
+            </div>
+            {relayDirectOnly && (
+              <div data-testid="diag-relay-direct" style={{ fontSize: 12, color: t.green, background: `${t.green}14`, border: `1px solid ${t.green}55`, borderRadius: 8, padding: '8px 12px' }}>
+                relay desligado — nenhuma perna de broker é sondada neste modo.
+              </div>
+            )}
+            {!relayDirectOnly && legsError && <div style={{ fontSize: 12, color: t.yellow, background: '#2a1f0a', border: `1px solid ${t.yellow}55`, borderRadius: 8, padding: '8px 12px' }}>{legsError}</div>}
+            {!relayDirectOnly && !legsError && legs.map((l) => (
               <div key={l.name} style={{ background: t.input, border: `1px solid ${t.border}`, borderRadius: 8, padding: '8px 10px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ width: 8, height: 8, borderRadius: '50%', background: l.ok ? t.green : t.red, flexShrink: 0 }} />

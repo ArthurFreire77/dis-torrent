@@ -1539,6 +1539,8 @@ fn main() {
             resources::resource_set_limits,
             commands_net::privacy_get,
             commands_net::privacy_set,
+            commands_net::relay_mode_get,
+            commands_net::relay_mode_set,
             commands_net::proxy_addr_get,
             commands_net::proxy_addr_set,
             commands_net::proxy_test,

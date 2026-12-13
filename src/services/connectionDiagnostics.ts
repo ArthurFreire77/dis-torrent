@@ -1,4 +1,4 @@
-import type { NetDiag, NetworkState, PeerView, RelayLegStatus } from './models'
+import type { NetDiag, NetworkState, PeerView, RelayLegStatus, RelayModeInfo } from './models'
 
 export const stateLabel: Record<NetworkState, string> = {
   CONNECTED: 'CONECTADO',
@@ -26,6 +26,7 @@ export function buildDiagReport(args: {
   netDiag: NetDiag | null
   kind: string
   redactSensitive?: boolean
+  relayMode?: Pick<RelayModeInfo, 'mode' | 'effective_mode' | 'relay_enabled'> | null
 }): string {
   const redact = args.redactSensitive === true
   const lines: string[] = []
@@ -34,6 +35,10 @@ export function buildDiagReport(args: {
   lines.push(`fingerprint: ${redact ? '(ocultado)' : args.fp || '?'}`)
   lines.push(`apelido: ${redact ? '(ocultado)' : args.nickname || '?'}`)
   lines.push(`modo: ${args.kind}`)
+  if (args.relayMode) {
+    const rm = args.relayMode
+    lines.push(`relay: ${rm.effective_mode}${rm.relay_enabled ? '' : ' (desligado)'}`)
+  }
   lines.push(`estado: ${args.state ? stateLabel[args.state] : '?'} (${args.onlinePeers} online, porta ${redact ? '(ocultada)' : `:${args.listenPort}`})`)
   const nd = args.netDiag
   if (nd) {
