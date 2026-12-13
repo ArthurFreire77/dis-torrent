@@ -1373,8 +1373,13 @@ fn spawn_send_loop(sess: Arc<Session>) -> tokio::task::AbortHandle {
         let mut mic_rx = sess.mic_sub.lock().unwrap().take();
         if mic_rx.is_none() {
             let hub_mic = self::audio::hub();
-            for _ in 0..30 {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+            // `retry_mic` zera o mic_attempted: sem isso, uma falha inicial
+            // deixava o erro em cache e nunca mais tentava abrir o device.
+            for tentativa in 0..31 {
+                if tentativa > 0 {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                hub_mic.retry_mic();
                 if let Some((_, rx)) = hub_mic.subscribe().ok() {
                     mic_rx = Some(rx);
                     eprintln!(
@@ -1413,6 +1418,7 @@ fn spawn_send_loop(sess: Arc<Session>) -> tokio::task::AbortHandle {
         let hub = self::audio::hub();
         let aec_ref = hub.play_ref();
         let mut aec = crate::net::media_dsp::EchoCanceller::new(aec_ref.clone(), hub.has_speaker());
+        let mut mic_silencios = 0u32;
         if aec.is_enabled() {
             eprintln!(
                 "[voice] AEC ligado: filtro {} ms ({} amostras) a {} Hz",
@@ -1438,8 +1444,46 @@ fn spawn_send_loop(sess: Arc<Session>) -> tokio::task::AbortHandle {
                 Some(r) => r,
                 None => return,
             };
-            let Ok(Some(frame)) = tokio::time::timeout(FRAME + FRAME / 2, rx.recv()).await else {
-                continue;
+            let frame = match tokio::time::timeout(FRAME + FRAME / 2, rx.recv()).await {
+                Ok(Some(frame)) => {
+                    mic_silencios = 0;
+                    frame
+                }
+                Ok(None) => {
+                    // A fonte fechou (device removido). Sem este ramo o
+                    // `continue` virava busy-loop a 100% de CPU.
+                    mic_rx = None;
+                    let hub_retry = self::audio::hub();
+                    for tentativa in 0..30 {
+                        if tentativa > 0 {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                        hub_retry.retry_mic();
+                        if let Ok((_, rx)) = hub_retry.subscribe() {
+                            mic_rx = Some(rx);
+                            break;
+                        }
+                    }
+                    if mic_rx.is_none() {
+                        eprintln!(
+                            "[voice] {}/{}: fonte de microfone fechou — segue só recebendo",
+                            sess.call_id, sess.peer_fp
+                        );
+                        return;
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    mic_silencios += 1;
+                    // ~1 s sem frame com a track ainda aberta: o backend pode
+                    // ter morrido sem fechar o canal. `retry_mic` é no-op se a
+                    // captura está saudável, então não atrapalha silêncio real.
+                    if mic_silencios >= 34 {
+                        mic_silencios = 0;
+                        hub.retry_mic();
+                    }
+                    continue;
+                }
             };
             let at = frame.captured_at;
             let pcm = frame.pcm;

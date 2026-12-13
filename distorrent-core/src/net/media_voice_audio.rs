@@ -130,10 +130,11 @@ struct HubInner {
     shared: Arc<HubShared>,
     mic: Mutex<Option<MicStream>>,
     spk: Mutex<Option<SpkStream>>,
-    mic_error: Mutex<Option<String>>,
+    // Arcs para o callback de erro do cpal derrubar a captura sem `self`.
+    mic_error: Arc<Mutex<Option<String>>>,
     spk_error: Mutex<Option<String>>,
-    has_capture: AtomicBool,
-    mic_attempted: AtomicBool,
+    has_capture: Arc<AtomicBool>,
+    mic_attempted: Arc<AtomicBool>,
     next_sub_id: Mutex<u64>,
     next_inbox_id: Mutex<u64>,
 }
@@ -150,10 +151,10 @@ pub fn hub() -> &'static AudioHub {
             shared: Arc::new(HubShared::default()),
             mic: Mutex::new(None),
             spk: Mutex::new(None),
-            mic_error: Mutex::new(None),
+            mic_error: Arc::new(Mutex::new(None)),
             spk_error: Mutex::new(None),
-            has_capture: AtomicBool::new(false),
-            mic_attempted: AtomicBool::new(false),
+            has_capture: Arc::new(AtomicBool::new(false)),
+            mic_attempted: Arc::new(AtomicBool::new(false)),
             next_sub_id: Mutex::new(1),
             next_inbox_id: Mutex::new(1),
         },
@@ -207,6 +208,7 @@ impl AudioHub {
             *self.inner.mic_error.lock().unwrap() = Some(e.clone());
             return Err(e);
         }
+        *self.inner.mic_error.lock().unwrap() = None;
         Ok(())
     }
 
@@ -342,42 +344,57 @@ impl AudioHub {
         let mut agc = MicGain::new();
         let mut acc: Vec<i16> = Vec::with_capacity(FRAME_SAMPLES * 4);
         let mut next_frame_wall: Option<Instant> = None;
+        let capture_live = self.inner.has_capture.clone();
+        let mic_attempted = self.inner.mic_attempted.clone();
+        let mic_error = self.inner.mic_error.clone();
 
-        let stream = build_input_with_buffer_fallback(&device, cfg, move |data: &[f32]| {
-            let mut mono: Vec<i16> = if downmix {
-                data.chunks_exact(ch)
-                    .map(|c| {
-                        let avg: f32 = c.iter().sum::<f32>() / ch as f32;
-                        (avg.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
-                    })
-                    .collect()
-            } else {
-                data.iter()
-                    .map(|s| ((*s).clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
-                    .collect()
-            };
-            agc.process(&mut mono);
-            if next_frame_wall.is_none() {
-                next_frame_wall = Some(Instant::now());
-            }
-            acc.extend_from_slice(&resampler.process(&mono));
-            while acc.len() >= FRAME_SAMPLES {
-                let frame: Vec<i16> = acc.drain(..FRAME_SAMPLES).collect();
-                let at = next_frame_wall.unwrap_or_else(Instant::now);
-                next_frame_wall = Some(at + FRAME);
-                let list = shared.subs.lock().unwrap();
-                if list.is_empty() {
-                    continue;
+        let stream = build_input_with_buffer_fallback(
+            &device,
+            cfg,
+            move |data: &[f32]| {
+                let mut mono: Vec<i16> = if downmix {
+                    data.chunks_exact(ch)
+                        .map(|c| {
+                            let avg: f32 = c.iter().sum::<f32>() / ch as f32;
+                            (avg.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+                        })
+                        .collect()
+                } else {
+                    data.iter()
+                        .map(|s| ((*s).clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
+                        .collect()
+                };
+                agc.process(&mut mono);
+                if next_frame_wall.is_none() {
+                    next_frame_wall = Some(Instant::now());
                 }
-                let shared_pcm = Arc::new(frame);
-                for (_, tx) in list.iter() {
-                    let _ = tx.send(MicFrame {
-                        pcm: shared_pcm.clone(),
-                        captured_at: at,
-                    });
+                acc.extend_from_slice(&resampler.process(&mono));
+                while acc.len() >= FRAME_SAMPLES {
+                    let frame: Vec<i16> = acc.drain(..FRAME_SAMPLES).collect();
+                    let at = next_frame_wall.unwrap_or_else(Instant::now);
+                    next_frame_wall = Some(at + FRAME);
+                    let list = shared.subs.lock().unwrap();
+                    if list.is_empty() {
+                        continue;
+                    }
+                    let shared_pcm = Arc::new(frame);
+                    for (_, tx) in list.iter() {
+                        let _ = tx.send(MicFrame {
+                            pcm: shared_pcm.clone(),
+                            captured_at: at,
+                        });
+                    }
                 }
-            }
-        })?;
+            },
+            move |e| {
+                // Dispositivo desconectado/erro de stream: derruba has_capture e
+                // deixa o retry reabrir em vez de mentir "microfone ativo".
+                capture_live.store(false, Ordering::SeqCst);
+                mic_attempted.store(false, Ordering::SeqCst);
+                *mic_error.lock().unwrap() = Some(format!("stream de microfone falhou: {e}"));
+                eprintln!("[voice] stream de microfone falhou: {e}");
+            },
+        )?;
 
         stream.play().map_err(|e| format!("stream.play(): {e}"))?;
         *self.inner.mic.lock().unwrap() = Some(stream);
@@ -572,23 +589,27 @@ fn config_with_buffer(cfg: cpal::SupportedStreamConfig, buffer: u32) -> cpal::St
 
 const FALLBACK_BUFFERS: [u32; 4] = [DEVICE_BUFFER, 480, 240, 1920];
 
-fn build_input_with_buffer_fallback<F>(
+fn build_input_with_buffer_fallback<F, E>(
     device: &cpal::Device,
     cfg: cpal::SupportedStreamConfig,
     cb: F,
+    err: E,
 ) -> Result<MicStream, String>
 where
     F: FnMut(&[f32]) + Send + 'static,
+    E: FnMut(cpal::Error) + Send + 'static,
 {
     let cb = Arc::new(Mutex::new(cb));
+    let err = Arc::new(Mutex::new(err));
     let mut last = String::new();
     for buffer in FALLBACK_BUFFERS {
         let sc = config_with_buffer(cfg, buffer);
         let c = cb.clone();
+        let e = err.clone();
         match device.build_input_stream::<f32, _, _>(
             sc,
             move |data: &[f32], _info| (c.lock().unwrap())(data),
-            |_e| {},
+            move |erro| (e.lock().unwrap())(erro),
             None,
         ) {
             Ok(s) => {

@@ -696,6 +696,7 @@ export class CallManager {
   private callIsGroup = false
   private micRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   private micRecoveryAttempts = 0
+  private watchedMicTrack: MediaStreamTrack | null = null
   private roomTimer: ReturnType<typeof setInterval> | null = null
   private ringRetry: { callId: string; kind: CallKind; targets: string[]; group: boolean } | null = null
   private ringTimer: ReturnType<typeof setInterval> | null = null
@@ -761,6 +762,7 @@ export class CallManager {
   private relayHeaderBytes: Uint8Array | null = null
   private relayRecorder: MediaRecorder | null = null
   private relayRecStream: MediaStream | null = null
+  private relayRecTrack: MediaStreamTrack | null = null
   private relayFxSeq = 0
   private relayFxHeaderBytes: Uint8Array | null = null
   private relayFxRecorder: MediaRecorder | null = null
@@ -1822,9 +1824,10 @@ export class CallManager {
     this.state.cameraOn = this.hasLiveCamera()
     const eu = this.state.participants.find((p) => p.fp === me.fingerprint)
     if (eu && this.localStream) eu.stream = this.localStream
-    if (!this.localStream?.getAudioTracks().some((t) => t.readyState === 'live')) {
+    if (!this.localStream?.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted)) {
       this.scheduleMicRecovery(callId)
     }
+    this.watchLocalMic(callId)
     try { this.ensureSoundboardSink() } catch {  }
 
     this.ensureRelayTransport()
@@ -1936,9 +1939,10 @@ export class CallManager {
     }
 
     this.localStream = await getLocalMedia({ audio: true })
-    if (!this.localStream?.getAudioTracks().some((t) => t.readyState === 'live')) {
+    if (!this.localStream?.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted)) {
       this.scheduleMicRecovery(callId)
     }
+    this.watchLocalMic(callId)
     try { this.ensureSoundboardSink() } catch {  }
     this.state = {
       callId,
@@ -2247,6 +2251,7 @@ export class CallManager {
       } as unknown as CallState
       this.stopConnectWatchdog()
       this.startNativeVoiceMonitor(callId)
+      this.startCallForeground()
       this.publishRoom()
       this.onUpdate({ ...this.state })
       return this.state
@@ -2270,6 +2275,7 @@ export class CallManager {
       // Atendedor precisa do destino de efeitos antes de criar/responder PCs,
       // senão a m-line de efeitos não entra na negociação inicial.
       try { this.ensureSoundboardSink() } catch {  }
+      this.watchLocalMic(callId)
       await this.ensureMediaOnAllPCs()
       try {
         const pend = this.pendingOffers.get(fromFp)
@@ -2278,6 +2284,7 @@ export class CallManager {
           await this.handleOffer(fromFp, pend.callId, pend.sdp)
         }
       } catch {  }
+      this.startCallForeground()
       this.announceSelfToRoom(callId)
       return this.state
     }
@@ -2318,6 +2325,7 @@ export class CallManager {
     this.ensureRelayTransport()
     this.syncRelayToState()
     try { this.ensureSoundboardSink() } catch {  }
+    this.watchLocalMic(callId)
     await this.ensureMediaOnAllPCs()
     try {
       const alvos = [fromFp, ...this.pendingOffers.keys()].filter(
@@ -2422,6 +2430,7 @@ export class CallManager {
     }
     this.relayRecDedicated = false
     this.relayRecStream = null
+    this.relayRecTrack = null
   }
   private stopRelayFull() {
     this.stopRelaySender()
@@ -2484,11 +2493,21 @@ export class CallManager {
   private async ensureRelayRecorder(): Promise<void> {
     if (this.relayRecorder) {
       try {
-        if (this.relayRecorder.state === 'recording') {
+        const atual = this.localStream?.getAudioTracks().find((t) => t.readyState === 'live') ?? null
+        // A track pode trocar (mic recuperado): recorder preso na antiga
+        // continuava enviando silêncio.
+        if (this.relayRecorder.state === 'recording' && this.relayRecTrack === atual) {
           this.ensureRelayFxRecorder()
           return
         }
+        this.relayRecorder.stop()
       } catch { return }
+      this.relayRecorder = null
+      // Stream dedicado antigo não é mais referenciado: sem parar as tracks,
+      // o dispositivo continuava capturando depois do mic recuperado.
+      if (this.relayRecDedicated && this.relayRecStream && this.relayRecStream !== this.localStream) {
+        try { this.relayRecStream.getTracks().forEach(t => { try { t.stop() } catch {  } }) } catch {  }
+      }
     }
     const MR: any = typeof MediaRecorder !== 'undefined' ? MediaRecorder : null
     if (!MR) throw new Error('MediaRecorder indisponível')
@@ -2511,6 +2530,7 @@ export class CallManager {
       if (!this.localStream) this.localStream = stream
     } catch {  }
     this.relayRecStream = stream
+    this.relayRecTrack = stream.getAudioTracks()[0] ?? null
     this.relayRecDedicated = stream !== this.localStream
     const { rec, mime: mimeUsed } = buildRelayRecorder(MR, stream)
     this.relaySeq = this.relaySeq || 0
@@ -2865,6 +2885,8 @@ export class CallManager {
             try { this.localStream = new MediaStream([track]) } catch {  }
           }
           this.ensureSoundboardSink()
+          this.watchedMicTrack = null
+          this.watchLocalMic(this.state?.callId ?? '')
           for (const pc of this.pcs.values()) {
             try {
               const screenSender = this.screenAudioSenders.get(pc)
@@ -2878,6 +2900,10 @@ export class CallManager {
               }
             } catch {  }
           }
+          // Sender ausente precisa de addTrack + renegociação; replaceTrack
+          // sozinho só cobre quem já tinha m-line de voz.
+          await this.ensureMediaOnAllPCs()
+          if (this.relayActive) void this.ensureRelayRecorder().catch(() => {  })
           applyMuteToAudioStreams([this.localStream], !!this.state?.muted)
         }
       } catch (e) {
@@ -3273,9 +3299,34 @@ export class CallManager {
     return null
   }
 
+  /** Escuta a track ativa: `ended` e `mute` eram invisíveis e o mic ficava mudo. */
+  private watchLocalMic(callId: string) {
+    if (!callId) return
+    const track = this.localStream?.getAudioTracks().find((t) => t.readyState === 'live') ?? null
+    if (this.watchedMicTrack === track && track) return
+    this.watchedMicTrack = track
+    if (!track || track.muted) {
+      this.scheduleMicRecovery(callId)
+      if (!track) return
+    }
+    const check = () => {
+      if (this.state?.callId !== callId) return
+      const viva = this.localStream?.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted)
+      if (!viva) this.scheduleMicRecovery(callId)
+    }
+    try { track.addEventListener('ended', check) } catch {  }
+    try { track.addEventListener('mute', check) } catch {  }
+    try {
+      track.addEventListener('unmute', () => {
+        // O aparelho voltou sozinho: zera o backoff para um próximo corte.
+        this.micRecoveryAttempts = 0
+      })
+    } catch {  }
+  }
+
   private scheduleMicRecovery(callId: string) {
-    if (this.micRecoveryTimer || this.micRecoveryAttempts >= 4) return
-    const atraso = [1500, 4000, 8000, 15000][this.micRecoveryAttempts] ?? 15000
+    if (this.micRecoveryTimer || this.micRecoveryAttempts >= 8) return
+    const atraso = [1500, 4000, 8000, 15000, 30000, 30000, 30000, 30000][this.micRecoveryAttempts] ?? 30000
     this.micRecoveryAttempts += 1
     this.micRecoveryTimer = setTimeout(async () => {
       this.micRecoveryTimer = null
@@ -3283,32 +3334,43 @@ export class CallManager {
         const st = this.state
         if (!st || st.callId !== callId) return
         if (st.phase === 'ended' || st.phase === 'failed' || st.phase === 'rejected') return
-        if (this.localStream?.getAudioTracks().some((t) => t.readyState === 'live')) return
+        if (this.localStream?.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted)) {
+          this.micRecoveryAttempts = 0
+          return
+        }
         const s = await getLocalMedia({ audio: true })
-        const track = s?.getAudioTracks()[0]
+        const track = s?.getAudioTracks().find((t) => t.readyState === 'live' && !t.muted)
+          ?? s?.getAudioTracks().find((t) => t.readyState === 'live')
         if (!track || track.readyState !== 'live') {
           this.scheduleMicRecovery(callId)
           return
         }
+        // Track `muted` continua "live": contar como sucesso zerava o backoff
+        // e reabria o device em loop enquanto o SO não liberava a captura.
+        const saudavel = !track.muted
         track.enabled = !st.muted
         if (this.localStream) {
+          // A track antiga podia estar apenas `muted`: manter as duas fazia o
+          // getAudioTracks()[0] continuar apontando para a que não capta.
+          for (const antiga of this.localStream.getAudioTracks()) {
+            if (antiga === track) continue
+            try { this.localStream.removeTrack(antiga) } catch {  }
+            try { antiga.stop() } catch {  }
+          }
           try { this.localStream.addTrack(track) } catch {  }
         } else {
-          this.localStream = s
+          this.localStream = new MediaStream([track])
         }
-        this.micRecoveryAttempts = 0
+        this.micRecoveryAttempts = saudavel ? 0 : this.micRecoveryAttempts
+        this.watchedMicTrack = null
         // O mic mudou: o sink apontava para a track morta. Sem reconstruir,
         // o efeito tocava num grafo que ninguém enviava.
         try { this.ensureSoundboardSink() } catch {  }
         applyMuteToAudioStreams([this.localStream, this.sfxDestination?.stream], st.muted)
-        const anexados = this.attachMissingLocalTracks()
-        for (const fp of anexados) {
-          const pc = this.pcs.get(fp)
-          if (pc && pc.remoteDescription && pc.signalingState === 'stable') {
-            await this.renegotiate(fp, pc).catch(() => {  })
-          }
-        }
-        this.onCallNotice?.('microfone conectado — o áudio começou a sair agora')
+        this.watchLocalMic(callId)
+        await this.ensureMediaOnAllPCs()
+        if (this.relayActive) void this.ensureRelayRecorder().catch(() => {  })
+        if (saudavel) this.onCallNotice?.('microfone conectado — o áudio começou a sair agora')
         if (this.state) this.onUpdate({ ...this.state })
       } catch {  }
     }, atraso)
@@ -3320,6 +3382,7 @@ export class CallManager {
       this.micRecoveryTimer = null
     }
     this.micRecoveryAttempts = 0
+    this.watchedMicTrack = null
   }
 
   async forceReset(): Promise<void> {

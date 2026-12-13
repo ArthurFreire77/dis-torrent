@@ -4,9 +4,10 @@
 
 use super::*;
 
-/// Sem nenhum aceite em 40 s o chamador recebe um evento honesto de
-/// "sem resposta" (a UI desiste aos 45 s; o core não pode esperar para sempre).
-const CALL_RING_TIMEOUT_MS: u64 = 40_000;
+/// Sem nenhum aceite em 65 s o chamador recebe um evento honesto de
+/// "sem resposta" (a UI espera 45 s e prorroga até 65 s reabrindo o link;
+/// o core não pode desistir antes dela).
+const CALL_RING_TIMEOUT_MS: u64 = 65_000;
 
 /// Chamadas encerradas por mim ficam marcadas: um invite repetido (retry do
 /// outro lado ou frame atrasado) não pode voltar a tocar.
@@ -170,7 +171,24 @@ impl NetworkEngine {
         if !engine.call_target_is_pending(&call_id, &target_fp) {
             return;
         }
+        // O callee ainda está tocando: avisa ANTES de esquecer o alvo. Sem
+        // isto o CallEnd do leave() não tinha destinatário e ele tocava até
+        // o próprio timeout, descartando um aceite tardio em silêncio.
         engine.purge_pending_call(&target_fp, &call_id);
+        engine.remember_abandoned_call(&call_id);
+        engine.queue_or_send_call_frame(
+            &target_fp,
+            SecureFrame::CallReject {
+                call_id: call_id.clone(),
+                reason: "sem resposta".into(),
+            },
+        );
+        engine.queue_or_send_call_frame(
+            &target_fp,
+            SecureFrame::CallEnd {
+                call_id: call_id.clone(),
+            },
+        );
         engine.forget_call_target(&call_id, &target_fp);
         let _ = engine.events.send(EngineEvent::CallRejected {
             call_id,

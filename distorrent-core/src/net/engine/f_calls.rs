@@ -133,6 +133,13 @@ pub(super) async fn handle_calls(
 
         SecureFrame::CallAccept { call_id } => {
             if engine.call_was_abandoned(&call_id) {
+                // Quem atendeu não pode ficar em "conectando" para sempre.
+                engine.queue_or_send_call_frame(
+                    peer_fp,
+                    SecureFrame::CallEnd {
+                        call_id: call_id.clone(),
+                    },
+                );
                 return Ok(());
             }
             if !engine.call_signal_authorized(&call_id, peer_fp) {

@@ -754,17 +754,28 @@ async fn timeout_de_toque_avisa_sem_resposta_e_bloqueia_o_retry() {
         !e.call_target_is_pending(&call_id, alvo),
         "alvo expirado não pode seguir pendente"
     );
-    let tem_invite = e
+    let na_fila = e
         .pending_calls
         .lock()
         .unwrap()
         .get(alvo)
-        .map(|q| {
-            q.iter()
-                .any(|f| NetworkEngine::call_id_of(f) == Some(call_id.as_str()))
-        })
-        .unwrap_or(false);
+        .cloned()
+        .unwrap_or_default();
+    let tem_invite = na_fila
+        .iter()
+        .any(|f| matches!(f, SecureFrame::CallInvite { call_id: c, .. } if c == &call_id));
     assert!(!tem_invite, "o invite expirado precisa sair da fila");
+    // O callee continua tocando se ninguém avisar: recusa/fim ficam na fila
+    // até o link voltar, mesmo com o invite já removido.
+    assert!(
+        na_fila.iter().any(|f| matches!(
+            f,
+            SecureFrame::CallReject { call_id: c, .. }
+                | SecureFrame::CallEnd { call_id: c }
+                if c == &call_id
+        )),
+        "o alvo precisa ser avisado de que o toque acabou"
+    );
     e.call_ring_retry(&call_id, alvo, "voice").unwrap();
     let voltou = e
         .pending_calls
@@ -773,7 +784,7 @@ async fn timeout_de_toque_avisa_sem_resposta_e_bloqueia_o_retry() {
         .get(alvo)
         .map(|q| {
             q.iter()
-                .any(|f| NetworkEngine::call_id_of(f) == Some(call_id.as_str()))
+                .any(|f| matches!(f, SecureFrame::CallInvite { call_id: c, .. } if c == &call_id))
         })
         .unwrap_or(false);
     assert!(

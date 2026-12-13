@@ -91,6 +91,14 @@ pub(super) async fn register_and_run(
     }
     info!(peer_fp, %peer_nick, via_relay, "peer ONLINE");
     engine.reset_dial_failures(peer_fp);
+    // O handshake acabou de atravessar este caminho: é prova de SAÍDA honesta.
+    // Sem ela, uma sessão inbound ficava sem last_*_ok e a fila de chamadas
+    // segurava CallAccept/Answer até o primeiro Pong (10–20 s).
+    if via_relay {
+        engine.diag_record_relay_ok(peer_fp);
+    } else {
+        engine.diag_record_direct_ok(peer_fp);
+    }
     {
         // ORDEM IMPORTA: `peer_proto` é populado abaixo. Desafiar antes disso
         // fazia `send_build_challenge` sair cedo e a primeira conexão de cada
@@ -256,7 +264,8 @@ pub(super) async fn register_and_run(
         )
     };
     let mut idle_step = 0usize;
-    let mut ping_at = tokio::time::Instant::now() + base_interval;
+    // Primeiro Ping imediato: o Pong prova a saída antes de o usuário discar.
+    let mut ping_at = tokio::time::Instant::now();
     // Teto para a escalada de timeout: sem ele, um par parado ficava até 75 s
     // (ou 120 s no relay) sem ser declarado morto — "Conectado" mentiroso.
     let max_idle = base_timeout * 2;
