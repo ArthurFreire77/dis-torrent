@@ -14,13 +14,18 @@
   dois shells e confirmação do keyring antes de apagar o segredo do SQLite.
 - `1.2.1-alpha` foi gerada a partir de `27dd736` e instalada nesta máquina por
   cima da 1.2.0; a conta existente abriu com a identidade `f2dbd8491229` e o
-  banco real foi migrado sem perda. A publicação dos assets está em andamento.
+  banco real foi migrado sem perda. A publicação dos assets ainda não ocorreu.
+- Correção de UI no commit `6e47046`: no painel do cofre de um aparelho que já
+  tem conta, a migração só oferece o papel de aparelho antigo; o papel de
+  aparelho novo continua restrito à tela de criação de conta. O teste
+  `tests/migrationRole.test.ts` cobre esse encadeamento. Os assets locais da
+  1.2.1 foram gerados antes desse commit e precisam de rebuild antes de publicar.
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
 - Decisão do dono (2026-12-12): o marco DI é `1.2.0-alpha`, tag limpa
   `v1.2.0`, com atualização automática. O bump e a publicação foram autorizados
   depois de todos os blocos validados.
-- `origin/main` está em `019929a`; a release `v1.2.0` foi criada a partir desse
-  commit.
+- `origin/main` está em `ecf32d7`; a release `v1.2.0` foi criada a partir do
+  commit `019929a`.
 - Commits locais relevantes:
   - `5e14b33` — privacidade de chamadas 1:1 no motor;
   - `3313def` — autorização de estado de comunidade e PEX;
@@ -608,7 +613,7 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 21 | Testes e validação | Parcial | 540 core + 115 Tauri + 1127 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
 | 22 | Implantação e distribuição | Completa no código; release publicada | workflows em `.local-ci/`, scripts de release, nota `1.2.0`, bump enviado, quatro assets e manifesto | validação do auto-update instalado |
 | — | Release 1.2.0 + auto-update | Publicada; auto-update instalado não validado | tag `v1.2.0`, quatro assets, manifesto 2-de-3, `PASS`, `.exe` público conferido e Latest | instalação de uma versão anterior atualizando sozinha |
-| — | Correção 1.2.1 (conta existente) | Instalada localmente; publicação em andamento | commit `89206fc`, bump `27dd736`, teste de regressão de schema v15, banco real migrado com identidade preservada | atualizar de 1.2.0 para 1.2.1 pelo auto-update |
+| — | Correção 1.2.1 (conta existente) | Instalada localmente; assets precisam de rebuild antes de publicar | commits `89206fc` e `6e47046`, bump `27dd736`, teste de regressão de schema v15, banco real migrado com identidade preservada | atualizar de 1.2.0 para 1.2.1 pelo auto-update |
 
 ## Próximas tarefas
 
