@@ -4,6 +4,7 @@ import { BootErrorScreen, BootScreen, CreateAccount, LockScreen } from '../desig
 import { avatarColor, resolveTheme, themedPalette, type ThemeName, type Tokens } from '../shared/theme'
 import { usePalette, useThemeRevision } from '../shared/themeRuntime'
 import { services } from '../services'
+import { isPendingMessageCanceled } from '../services/pendingMessageCancel'
 import { usePrivacySettings } from '../services/usePrivacySettings'
 import { Icon, Icons } from '../shared/icons'
 import { Section } from '../shared/Section'
@@ -1394,6 +1395,10 @@ export default function MobileShell() {
     setError(null)
     try {
       const m = communityId ? await services.sendChannelMessage(communityId, convId, body) : await services.messageSend(convId, body)
+      if (isPendingMessageCanceled(tempId)) {
+        void services.deleteMessage(convId, m.id).catch(() => {  })
+        return
+      }
       replaceOptimistic(tempId, m)
       if (replyToMsg) {
         void services.reply(convId, m.id, replyToMsg.id).catch(() => {  })

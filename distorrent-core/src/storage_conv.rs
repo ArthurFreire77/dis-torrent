@@ -375,11 +375,32 @@ impl Store {
     }
 
     pub fn set_message_status(&self, msg_id: &str, status: &str) -> Result<()> {
-        self.locked().execute(
-            "UPDATE messages SET status=?2 WHERE id=?1",
-            params![msg_id, status],
-        )?;
+        // Ack e retry podem se cruzar: voltar para pending/sending não pode
+        // apagar um delivered/read que já chegou.
+        if matches!(status, "pending" | "sending") {
+            self.locked().execute(
+                "UPDATE messages SET status=?2
+                  WHERE id=?1 AND status IN ('pending','sending','sent','failed')",
+                params![msg_id, status],
+            )?;
+        } else {
+            self.locked().execute(
+                "UPDATE messages SET status=?2 WHERE id=?1",
+                params![msg_id, status],
+            )?;
+        }
         Ok(())
+    }
+
+    /// Marca `sending` e diz se o status realmente mudou; um Ack recebido
+    /// antes do retry não pode voltar visualmente para "enviando".
+    pub fn mark_message_sending(&self, msg_id: &str) -> Result<bool> {
+        let n = self.locked().execute(
+            "UPDATE messages SET status='sending'
+              WHERE id=?1 AND status IN ('pending','sending','sent','failed')",
+            params![msg_id],
+        )?;
+        Ok(n > 0)
     }
 
     /// `sent` só depois de o frame entrar de fato na fila do link. Condicional
@@ -707,17 +728,21 @@ impl Store {
 
     /// Mensagens presas em `sending` cujo outbox parou de tentar (peer offline).
     /// A UI precisa dizer a verdade: "pendente, entrega ao reconectar".
-    pub fn revert_stuck_outbox_sending(&self, older_than_ts: i64) -> Result<Vec<String>> {
+    pub fn revert_stuck_outbox_sending(
+        &self,
+        peer_fp: &str,
+        older_than_ts: i64,
+    ) -> Result<Vec<String>> {
         let ids = {
             let conn = self.locked();
             let mut st = conn.prepare(
                 "SELECT m.id FROM messages m
                    JOIN outbox o ON o.msg_id = m.id
-                  WHERE m.direction='out' AND m.status='sending' AND m.ts < ?1
+                  WHERE o.peer_fp=?1 AND m.direction='out' AND m.status='sending' AND m.ts < ?2
                   LIMIT 500",
             )?;
             let ids = st
-                .query_map(params![older_than_ts], |r| r.get::<_, String>(0))?
+                .query_map(params![peer_fp, older_than_ts], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             ids
         };

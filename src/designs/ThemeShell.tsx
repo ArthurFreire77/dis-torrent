@@ -7,6 +7,7 @@ import { EmojiPicker } from '../shared/EmojiPicker'
 import MessageList, { type MessageListHandle } from '../components/social/MessageList'
 import { BookmarksPanel, ChannelSettingsModal, CommandPalette, EventPanel, InboxPanel, ModerationPanel, PinsPanel, ProfileModal, SearchPanel, ThreadViewModal, useShortcuts, type Command, type InboxTab } from '../components/social/Social'
 import { services } from '../services'
+import { isPendingMessageCanceled } from '../services/pendingMessageCancel'
 import type { Identity, NetworkState, PeerView, CommunityView, RoleView, BotView, ChannelMeta, StoredMessage, MemberPairing } from '../services/models'
 import { PRIVACY_MODES } from '../services/models'
 import {
@@ -1457,6 +1458,12 @@ export default function ThemeShell({ designId }: {designId:string}){
       const m = communityId
         ? await services.sendChannelMessage(communityId, convId, body)
         : await services.messageSend(convId, body)
+      // O usuário apagou enquanto o envio estava em voo: desfaz de verdade em
+      // vez de ressuscitar a bolha quando a promessa resolve.
+      if (isPendingMessageCanceled(tempId)) {
+        void services.deleteMessage(convId, m.id).catch(() => {  })
+        return
+      }
       replaceOptimistic(tempId, m)
       if (replyTo) {
         services.reply(convId, m.id, replyTo.id).catch(() => {})

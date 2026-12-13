@@ -348,6 +348,9 @@ impl NetworkEngine {
                 "sem permissão para apagar".into(),
             ));
         }
+        // Se a mensagem ainda estava no outbox, apagar não pode deixar o
+        // envio original sair depois do MsgDelete.
+        let _ = self.store.dequeue_outbox(msg_id);
         self.store.msg_delete(msg_id, conv_id)?;
         self.events
             .send(EngineEvent::MessageDeleted {

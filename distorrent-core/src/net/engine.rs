@@ -1384,11 +1384,14 @@ fn flush_group_to_peer(engine: &Arc<NetworkEngine>, peer_fp: &str) {
                 SecureFrame::Msg(env),
             ))
             .ok();
-        engine.store.set_message_status(&m.id, "sending").ok();
-        let _ = engine.events.send(EngineEvent::MessageStatus {
-            msg_id: m.id,
-            status: "sending".into(),
-        });
+        // Só anuncia "sending" se o status realmente mudou: um Ack já recebido
+        // não pode voltar visualmente para "enviando".
+        if engine.store.mark_message_sending(&m.id).unwrap_or(false) {
+            let _ = engine.events.send(EngineEvent::MessageStatus {
+                msg_id: m.id,
+                status: "sending".into(),
+            });
+        }
     }
 }
 

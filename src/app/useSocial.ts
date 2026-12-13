@@ -143,6 +143,8 @@ export function useMessageActions(onChanged?: (ids: string[]) => void) {
     remove: (convId: string, msgId: string) => {
       if (isPendingMessageId(msgId)) {
         cancelPendingMessage(msgId)
+        // A bolha otimista não existe no banco: recarregar tira ela da lista.
+        onChanged?.([msgId])
         return Promise.resolve(true)
       }
       return run([msgId], () => services.deleteMessage(convId, msgId))

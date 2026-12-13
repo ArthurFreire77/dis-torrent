@@ -578,7 +578,7 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
                     if engine.online_peer_fps().iter().any(|p| p == &fp) {
                         continue;
                     }
-                    if let Ok(ids) = engine.store.revert_stuck_outbox_sending(cutoff) {
+                    if let Ok(ids) = engine.store.revert_stuck_outbox_sending(&fp, cutoff) {
                         for id in ids {
                             let _ = engine.events.send(EngineEvent::MessageStatus { msg_id: id, status: "pending".into() });
                         }

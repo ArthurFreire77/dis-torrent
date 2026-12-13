@@ -176,11 +176,47 @@ fn sending_preso_sem_link_volta_para_pending() {
     store.insert_message(&env, "out", "sending").unwrap();
     store.enqueue_outbox(&env.id, peer).unwrap();
     let futuro = crate::identity::now_ms() + 5_000;
-    let ids = store.revert_stuck_outbox_sending(futuro).unwrap();
+    let ids = store.revert_stuck_outbox_sending(peer, futuro).unwrap();
     assert_eq!(ids, vec![env.id.clone()]);
     assert_eq!(
         store.message_by_id(&env.id).unwrap().unwrap().status,
         "pending"
+    );
+}
+
+#[test]
+fn ack_confirmado_nao_regride_para_pending_ou_sending() {
+    let store = Store::open_in_memory().unwrap();
+    let kp = crate::identity::Keypair::generate();
+    let me = kp.identity("me");
+    let conv = store
+        .ensure_dm_conversation(&me.fingerprint, "peerfp000006", "Peer")
+        .unwrap();
+    let env = MessageEnvelope::new(&kp, &conv.id, "entregue");
+    store.insert_message(&env, "out", "delivered").unwrap();
+    // Reentrega legítima de um `sent` sem ack precisa voltar para pending.
+    store.set_message_status(&env.id, "sent").unwrap();
+    store.set_message_status(&env.id, "pending").unwrap();
+    assert_eq!(
+        store.message_by_id(&env.id).unwrap().unwrap().status,
+        "pending"
+    );
+    store.set_message_status(&env.id, "delivered").unwrap();
+    store.set_message_status(&env.id, "pending").unwrap();
+    assert_eq!(
+        store.message_by_id(&env.id).unwrap().unwrap().status,
+        "delivered"
+    );
+    store.set_message_status(&env.id, "sending").unwrap();
+    assert_eq!(
+        store.message_by_id(&env.id).unwrap().unwrap().status,
+        "delivered"
+    );
+    assert!(!store.mark_message_sending(&env.id).unwrap());
+    store.set_message_status(&env.id, "read").unwrap();
+    assert!(
+        !store.mark_message_sending(&env.id).unwrap(),
+        "read também não pode voltar para enviando"
     );
 }
 
