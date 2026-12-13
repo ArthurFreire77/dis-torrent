@@ -10,7 +10,7 @@ use rusqlite::params;
 /// réplicas), não alocação real de disco.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StorageContribution {
-    /// Configuração presente no KV? Sem ela valem os tetos legados.
+    /// Configuração presente no KV? Sem ela vale o padrão de 1 GiB.
     pub configured: bool,
     pub bytes: i64,
     pub gb: f64,
@@ -128,18 +128,19 @@ impl Store {
                     min_bytes: Self::CONTRIBUTION_MIN_BYTES,
                     max_bytes: Self::CONTRIBUTION_MAX_BYTES,
                 },
-                // Valor corrompido no KV não vira quota: cai no legado.
-                _ => Self::contribution_unset(),
+                // Valor corrompido no KV não vira quota: volta ao padrão de 1 GiB.
+                _ => Self::contribution_default(),
             },
-            None => Self::contribution_unset(),
+            None => Self::contribution_default(),
         }
     }
 
-    fn contribution_unset() -> StorageContribution {
+    /// Sem escolha explícita a contribuição é 1 GiB; nunca fica "não configurada".
+    fn contribution_default() -> StorageContribution {
         StorageContribution {
-            configured: false,
-            bytes: 0,
-            gb: 0.0,
+            configured: true,
+            bytes: Self::CONTRIBUTION_MIN_BYTES,
+            gb: 1.0,
             min_bytes: Self::CONTRIBUTION_MIN_BYTES,
             max_bytes: Self::CONTRIBUTION_MAX_BYTES,
         }
@@ -194,13 +195,10 @@ impl Store {
 
     // -------------------- quotas do Storage Guard --------------------
 
-    /// Teto global de réplicas remotas: a contribuição configurada ou, sem
-    /// configuração, o teto legado do catálogo (comportamento preservado).
+    /// Teto global de réplicas remotas: a contribuição efetiva (1 GiB por
+    /// padrão quando o usuário nunca escolheu).
     pub fn storage_quota_global_bytes(&self) -> i64 {
-        self.storage_contribution()
-            .configured
-            .then(|| self.storage_contribution().bytes)
-            .unwrap_or(Self::MAX_REMOTE_BYTES_GLOBAL)
+        self.storage_contribution().bytes
     }
 
     /// Teto por dono remoto: configurável no KV, padrão legado.
@@ -589,5 +587,36 @@ impl Store {
             return Ok(0);
         }
         Ok(self.imr_evict_for_space(local_fp, over, now_ms, cfg)?.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contribuicao_padrao_comeca_em_1_gib_e_customizada_sobrevive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contrib.db");
+        {
+            let store = Store::open(&path).unwrap();
+            let padrao = store.storage_contribution();
+            assert!(padrao.configured, "nunca fica sem contribuição");
+            assert_eq!(padrao.bytes, Store::CONTRIBUTION_MIN_BYTES);
+            assert_eq!(padrao.gb, 1.0);
+            assert_eq!(
+                store.storage_quota_global_bytes(),
+                Store::CONTRIBUTION_MIN_BYTES
+            );
+            store.storage_contribution_set_gb(5.0).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let custom = store.storage_contribution();
+        assert_eq!(
+            custom.bytes,
+            5 << 30,
+            "customização existente não é sobrescrita"
+        );
+        assert_eq!(custom.gb, 5.0);
     }
 }

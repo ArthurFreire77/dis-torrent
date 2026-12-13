@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { services } from '../services'
+import {
+  applyStatusToMessage,
+  applyStatusToMessages,
+  mergeMessageStatus,
+  recordStatus,
+  type StatusOverlay,
+} from '../services/messageStatusReconcile'
 import type {
   Conversation,
   EngineEvent,
@@ -151,6 +158,8 @@ export function useMessages(convId: string | null) {
   const seq = useRef(0)
   const loadingOlder = useRef(false)
   const messagesRef = useRef<StoredMessage[]>([])
+  // Status vindo do core antes do append/replace da mensagem fica aqui.
+  const statusOverlay = useRef<StatusOverlay>(new Map())
   useEffect(() => {
     messagesRef.current = messages
   }, [messages])
@@ -165,7 +174,7 @@ export function useMessages(convId: string | null) {
     try {
       const over = await services.messagesWindow(convId, null, MESSAGES_PAGE + 1)
       if (seq.current === my) {
-        setMessages(over.slice(0, MESSAGES_PAGE))
+        setMessages(applyStatusToMessages(over.slice(0, MESSAGES_PAGE), statusOverlay.current))
         setHasOlder(over.length > MESSAGES_PAGE)
       }
     } catch {
@@ -199,7 +208,7 @@ export function useMessages(convId: string | null) {
       }
       setMessages((prev) => {
         const known = new Set(prev.map((m) => m.id))
-        const fresh = page.filter((m) => !known.has(m.id))
+        const fresh = applyStatusToMessages(page.filter((m) => !known.has(m.id)), statusOverlay.current)
         if (fresh.length === 0) return prev
         return [...fresh, ...prev].sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1))
       })
@@ -214,20 +223,31 @@ export function useMessages(convId: string | null) {
   }, [refresh])
 
   const patchStatus = useCallback((msgId: string, status: StoredMessage['status']) => {
-    setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, status } : m)))
+    const merged = recordStatus(statusOverlay.current, msgId, status)
+    setMessages((prev) => prev.map((m) => (
+      m.id === msgId
+        ? { ...m, status: mergeMessageStatus(m.status, merged) }
+        : m
+    )))
   }, [])
 
   const append = useCallback((m: StoredMessage) => {
-    setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]))
+    setMessages((prev) => {
+      const next = applyStatusToMessage(m, statusOverlay.current)
+      if (!prev.some((x) => x.id === m.id)) return [...prev, next]
+      return prev.map((x) => (x.id === m.id ? { ...x, status: mergeMessageStatus(x.status, next.status) } : x))
+    })
   }, [])
 
   const replaceOptimistic = useCallback((tempId: string, definitive: StoredMessage) => {
     setMessages((prev) => {
       if (prev.some((x) => x.id === definitive.id)) {
-        return prev.filter((x) => x.id !== tempId)
+        return prev
+          .filter((x) => x.id !== tempId)
+          .map((x) => (x.id === definitive.id ? applyStatusToMessage(x, statusOverlay.current) : x))
       }
       if (prev.some((x) => x.id === tempId)) {
-        return prev.map((x) => (x.id === tempId ? definitive : x))
+        return prev.map((x) => (x.id === tempId ? applyStatusToMessage(definitive, statusOverlay.current) : x))
       }
       let bestIdx = -1
       let bestDiff = Infinity
@@ -239,16 +259,16 @@ export function useMessages(convId: string | null) {
       })
       if (bestIdx >= 0) {
         const next = [...prev]
-        next[bestIdx] = definitive
+        next[bestIdx] = applyStatusToMessage(definitive, statusOverlay.current)
         return next
       }
-      return [...prev, definitive]
+      return [...prev, applyStatusToMessage(definitive, statusOverlay.current)]
     })
   }, [])
 
   const failOptimistic = useCallback((tempId: string) => {
-    setMessages((prev) => prev.map((m) => (m.id === tempId ? { ...m, status: 'failed' as const } : m)))
-  }, [])
+    patchStatus(tempId, 'failed')
+  }, [patchStatus])
 
   const convRef = useRef(convId)
   convRef.current = convId

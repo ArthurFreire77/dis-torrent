@@ -42,10 +42,16 @@ test('acima do limite NÃO baixa sozinho: só com clique', () => {
   assert.doesNotMatch(mobile, /file_announce[\s\S]{0,500}prepareMedia/, 'anúncio não dispara download')
 })
 
-test('figurinha também espera clique antes de baixar bytes', () => {
-  assert.match(stickerCard, /const \[requested, setRequested\] = useState\(false\)/, 'estado explícito')
-  assert.match(stickerCard, /if \(imageUrl \|\| !requested\) return/, 'só busca depois do clique')
-  assert.match(stickerCard, /Ver figurinha/, 'botão visível')
+test('figurinha carrega sozinha ao entrar na tela e reusa o cache', () => {
+  assert.match(stickerCard, /const \[visible, setVisible\] = useState\(false\)/, 'estado de visibilidade')
+  assert.match(stickerCard, /IntersectionObserver/, 'só busca quando a figurinha aparece')
+  assert.match(
+    stickerCard,
+    /if \(imageUrl \|\| urlRef\.current \|\| !visible\) return/,
+    'blob já pronto não baixa de novo',
+  )
+  assert.match(stickerCard, /loadStickerSwarmBlob\(meta\.image/, 'busca pelo cache/swarm')
+  assert.match(stickerCard, /Tentar de novo/, 'erro oferece nova tentativa')
 })
 
 test('cache cresce GRADUALMENTE com o uso, com teto máximo', () => {

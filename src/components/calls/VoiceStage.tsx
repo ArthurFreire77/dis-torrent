@@ -40,7 +40,13 @@ export interface VoiceStageProps {
   mediaLive: boolean
   ringing?: boolean
   noRoute?: boolean
+  /** Rótulo pronto do chip de rota (inclusive "rota aguardando par"). */
   route?: string
+  routeTitle?: string
+  /** Áudio pela sinalização (modo compatibilidade). */
+  relay?: boolean
+  /** Nome de quem ainda não atendeu/entrou (chamada 1:1). */
+  waitingFor?: string | null
   waitingAlone?: boolean
   media?: ReactNode
   peers?: VoiceStagePeer[]
@@ -184,6 +190,9 @@ export function VoiceStage({
   ringing,
   noRoute,
   route,
+  routeTitle,
+  relay,
+  waitingFor,
   waitingAlone,
   media,
   peers = [],
@@ -491,6 +500,8 @@ export function VoiceStage({
                   mediaLive={mediaLive}
                   ringing={ringing}
                   noRoute={noRoute}
+                  relay={relay}
+                  waitingFor={waitingFor}
                 />
               )}
               <span style={{ fontSize: 11, color: c.muted, fontVariantNumeric: 'tabular-nums' }}>
@@ -502,15 +513,15 @@ export function VoiceStage({
               {subtitle ?? (kind === 'video' ? 'Canal de vídeo — a câmera é opcional' : 'Canal de voz')}
             </span>
           )}
-          {route && route !== 'n/d' && (
+          {route && (
             <span
-              title="Rota real da mídia (ICE)"
+              title={routeTitle ?? 'Rota real da mídia (ICE)'}
               style={{
                 fontSize: 10, fontWeight: 700, letterSpacing: 0.3,
                 color: c.muted, border: `1px solid ${c.border}`,
                 padding: '1px 7px', borderRadius: 99,
               }}
-            >rota {route}</span>
+            >{route}</span>
           )}
         </span>
       </span>

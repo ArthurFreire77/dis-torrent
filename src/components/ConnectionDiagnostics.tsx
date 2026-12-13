@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { services } from '../services'
-import { diagnoseCallsSupport } from '../services/callManager'
+import { callManager, diagnoseCallsSupport, type CallDiagnostics } from '../services/callManager'
 import { buildDiagReport, shortFp, stateLabel } from '../services/connectionDiagnostics'
+import { getIceConfigSummary, type IceConfigSummary } from '../services/callIce'
 import { buildNetworkMap } from '../services/networkMap'
 import { useRelayMode } from '../services/useRelayMode'
 import { isDirectOnlyState } from '../services/relayMode'
@@ -36,6 +37,8 @@ export default function ConnectionDiagnostics({ onClose, initialShowMap = false 
   const [fwBusy, setFwBusy] = useState(false)
   const [showMap, setShowMap] = useState(initialShowMap)
   const [replicas, setReplicas] = useState<StorageReplicaReport | null>(null)
+  const [calls, setCalls] = useState<CallDiagnostics[]>([])
+  const [iceSummary, setIceSummary] = useState<IceConfigSummary | null>(null)
   const relay = useRelayMode()
   const relayDirectOnly = isDirectOnlyState(relay)
   // Seed por montagem: labels do mapa não se correlacionam entre sessões.
@@ -90,6 +93,11 @@ export default function ConnectionDiagnostics({ onClose, initialShowMap = false 
             .then((r) => { if (alive) setReplicas(r) })
             .catch(() => { if (alive) setReplicas(null) })
         }
+        try {
+          const liveCalls = await callManager.getCallDiagnostics()
+          if (alive) setCalls(Array.isArray(liveCalls) ? liveCalls : [])
+        } catch { if (alive) setCalls([]) }
+        try { if (alive) setIceSummary(getIceConfigSummary()) } catch { if (alive) setIceSummary(null) }
       } catch (e: unknown) {
         if (!alive) return
         setLoadError(e instanceof Error ? e.message : String(e ?? 'falha ao carregar'))
@@ -101,9 +109,24 @@ export default function ConnectionDiagnostics({ onClose, initialShowMap = false 
     return () => { alive = false }
   }, [relayDirectOnly])
 
+  // ICE muda a cada segundo (gathering/checking): o painel precisa acompanhar.
+  useEffect(() => {
+    let alive = true
+    const timer = setInterval(() => {
+      void callManager.getCallDiagnostics().then((rows) => {
+        if (alive) setCalls(Array.isArray(rows) ? rows : [])
+      }).catch(() => {  })
+      try { if (alive) setIceSummary(getIceConfigSummary()) } catch {  }
+    }, 5000)
+    return () => {
+      alive = false
+      try { clearInterval(timer) } catch {  }
+    }
+  }, [])
+
   const report = useMemo(
-    () => buildDiagReport({ version, fp, nickname, state, onlinePeers, listenPort, peers, legs, legsError, netDiag, kind: services.kind, redactSensitive, relayMode: relay }),
-    [version, fp, nickname, state, onlinePeers, listenPort, peers, legs, legsError, netDiag, redactSensitive, relay],
+    () => buildDiagReport({ version, fp, nickname, state, onlinePeers, listenPort, peers, legs, legsError, netDiag, kind: services.kind, redactSensitive, relayMode: relay, calls }),
+    [version, fp, nickname, state, onlinePeers, listenPort, peers, legs, legsError, netDiag, redactSensitive, relay, calls],
   )
 
   const callsDiag = useMemo(() => {
@@ -328,6 +351,29 @@ export default function ConnectionDiagnostics({ onClose, initialShowMap = false 
                   <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, color: l.ok ? t.green : t.red }}>{l.ok ? `OK${l.latency_ms != null ? ` • ${l.latency_ms} ms` : ''}` : 'FALHA'}</span>
                 </div>
                 {!l.ok && l.last_error && <div style={{ fontSize: 11, color: t.muted, marginTop: 4, lineHeight: 1.5 }}>{l.last_error}</div>}
+              </div>
+            ))}
+          </div>
+
+          <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: t.muted, marginBottom: 6 }}>ROTA ICE DAS CHAMADAS</div>
+          <div data-testid="diag-calls-ice" style={{ background: t.input, border: `1px solid ${t.border}`, borderRadius: 8, padding: '8px 10px', fontSize: 11, color: t.muted, lineHeight: 1.6, marginBottom: 14 }}>
+            <div>
+              configuração: STUN <span style={{ color: t.heading, fontWeight: 700 }}>{iceSummary?.stun ?? '?'}</span>
+              {' · '}TURN <span style={{ color: iceSummary?.turn ? t.green : t.heading, fontWeight: 700 }}>{iceSummary?.turn ?? '?'}</span>
+              {' · '}política <span style={{ color: t.heading, fontWeight: 700 }}>{iceSummary?.policy ?? 'all'}</span>
+            </div>
+            {iceSummary?.notes.map((note) => (
+              <div key={note} style={{ color: t.yellow }}>{note}</div>
+            ))}
+            {calls.length === 0 && <div style={{ marginTop: 4 }}>sem conexão de mídia WebRTC ativa — os candidatos aparecem durante a chamada.</div>}
+            {calls.map((c) => (
+              <div key={c.fp} style={{ borderTop: `1px solid ${t.border}`, marginTop: 6, paddingTop: 6 }}>
+                <div style={{ fontFamily: "'JetBrains Mono', monospace", color: t.heading, fontWeight: 700 }}>{shortFp(c.fp)}</div>
+                <div>ice: {c.iceConnectionState ?? '?'} · conexão: {c.connectionState ?? '?'} · coleta: {c.iceGatheringState || '?'}</div>
+                <div>candidatos locais: {c.localCandidateTypes ?? 'nenhum'} ({c.localCandidateCount ?? 0}) · remotos: {c.remoteCandidateTypes ?? 'nenhum'} ({c.remoteCandidateCount ?? 0})</div>
+                {c.pairStates && <div>pares: {c.pairStates}</div>}
+                <div>par: {c.selectedPair ?? 'nenhum'}{c.selectedPairAddress ? ` · ${c.selectedPairAddress}` : ''}{c.selectedPairProtocol ? ` · ${c.selectedPairProtocol}` : ''}</div>
+                {c.routeHint && <div style={{ color: t.yellow }}>{c.routeHint}</div>}
               </div>
             ))}
           </div>

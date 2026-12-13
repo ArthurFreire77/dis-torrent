@@ -156,6 +156,9 @@ pub(super) async fn register_and_run(
             }
             // O amigo voltou: failed do passado também merece nova tentativa —
             // antes ele só saía por "reenviar" manual.
+            // Quem esgotou tentativas num link que mentia ficou failed; a
+            // reconexão devolve a fila inteira para a próxima rodada.
+            let _ = engine.store.give_up_outbox(peer_fp);
             if let Ok(n) = engine.store.requeue_failed_for_peer(peer_fp) {
                 if n > 0 {
                     debug!(%peer_fp, n, "mensagens failed reenfileiradas na reconexão");
@@ -174,6 +177,8 @@ pub(super) async fn register_and_run(
         engine.flush_community_state_to(peer_fp);
         engine.flush_rooms_to(peer_fp);
         engine.announce_presence();
+        // Sessão nova pode herdar nosso "offline" do outro lado; pede o quadro.
+        engine.query_presence(peer_fp);
     }
 
     let (mut reader, mut writer_session) = session.split();
@@ -255,10 +260,19 @@ pub(super) async fn register_and_run(
     // Teto para a escalada de timeout: sem ele, um par parado ficava até 75 s
     // (ou 120 s no relay) sem ser declarado morto — "Conectado" mentiroso.
     let max_idle = base_timeout * 2;
+    // Remetente também precisa de prova de vida: o link pode estar só
+    // recebendo, e aí presença e mensagens saem daqui e somem em silêncio.
+    let pong_deadline = std::cmp::max(base_timeout, base_interval * 3);
+    let mut pong_pendente: Option<tokio::time::Instant> = None;
+    let mut pong_sent_ms: i64 = 0;
 
     let read_result = loop {
         let cur_interval = steps[idle_step.min(steps.len() - 1)];
         let cur_timeout = std::cmp::max(base_timeout, cur_interval.mul_f64(2.5)).min(max_idle);
+        // Relógio próprio: estourar o prazo não pode esperar o próximo Ping.
+        let pong_check = pong_pendente
+            .map(|t| t + pong_deadline)
+            .unwrap_or_else(|| tokio::time::Instant::now() + base_interval * 360);
         tokio::select! {
             res = timeout(cur_timeout, reader.recv_sized::<SecureFrame>()) => {
                 match res {
@@ -266,7 +280,15 @@ pub(super) async fn register_and_run(
                     Ok(Err(e)) => break Err(e),
                     Ok(Ok((frame, wire))) => {
                         idle_step = 0;
-                        ping_at = tokio::time::Instant::now() + base_interval;
+                        if matches!(frame, SecureFrame::Pong { .. }) {
+                            pong_pendente = None;
+                            engine.diag_update(peer_fp, |d| {
+                                d.last_pong_ms = crate::identity::now_ms();
+                            });
+                            // Pong prova o uplink: o que ficou na fila de
+                            // chamadas pode sair agora, sem esperar novo link.
+                            engine.flush_pending_calls(peer_fp);
+                        }
                         crate::metrics::metrics().frame_rx(
                             crate::metrics::FrameClass::by_index(frame_class(&frame)),
                             wire as u64,
@@ -306,10 +328,33 @@ pub(super) async fn register_and_run(
                 } else {
                     idle_step = (idle_step + 1).min(steps.len() - 1);
                 }
-                ping_at = tokio::time::Instant::now() + steps[idle_step];
+                // Com pong pendente insiste no intervalo base, senão a escalada
+                // atrasaria a detecção do link de mão única.
+                let intervalo = if pong_pendente.is_some() {
+                    steps[idle_step].min(base_interval)
+                } else {
+                    steps[idle_step]
+                };
+                ping_at = tokio::time::Instant::now() + intervalo;
                 if frame_tx.send((0, SecureFrame::Ping { ts: crate::identity::now_ms() })).is_err() {
                     break Err(DistorrentError::PeerNotConnected(peer_fp.into()));
                 }
+                if pong_pendente.is_none() {
+                    pong_pendente = Some(tokio::time::Instant::now());
+                    pong_sent_ms = crate::identity::now_ms();
+                }
+            }
+            _ = tokio::time::sleep_until(pong_check), if pong_pendente.is_some() => {
+                // O Pong pode voltar dentro do túnel, sem passar por este
+                // leitor: a prova registrada no diag vale e encerra a espera.
+                if engine.peer_diag(peer_fp).last_pong_ms >= pong_sent_ms {
+                    pong_pendente = None;
+                    continue;
+                }
+                let segs = pong_pendente.map_or(0, |t| t.elapsed().as_secs());
+                break Err(DistorrentError::Protocol(format!(
+                    "sem pong há {segs}s — link só recebe"
+                )));
             }
             _ = link.drop_notify.notified() => break Ok(()),
         }
@@ -350,6 +395,9 @@ pub(super) async fn register_and_run(
         engine.tunnel_drop(peer_fp, "link caiu");
         if let Ok(ids) = engine.store.revert_unacked_to_pending(peer_fp) {
             for id in ids {
+                // Backoff alto de um link surdo não pode sobreviver à queda:
+                // sem reset, a mensagem esperaria até 8 min na volta.
+                let _ = engine.store.requeue_outbox(&id, peer_fp);
                 let _ = engine.events.send(EngineEvent::MessageStatus {
                     msg_id: id,
                     status: "pending".into(),

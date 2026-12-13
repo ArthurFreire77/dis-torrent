@@ -9,6 +9,9 @@ import {
   mp4Tracks,
   sanitizeStickerName,
   sniffStickerMediaExt,
+  stickerCacheKey,
+  stickerCacheKeyForMeta,
+  stickerCacheKind,
   stickerMediaFileName,
   stickerIsAnimated,
   stickerSlug,
@@ -302,5 +305,22 @@ describe('figurinhas: contrato da mensagem', () => {
       sound: false,
     })
     assert.equal(parseStickerBody(badChunks), null)
+  })
+
+  test('chave de cache usa hash por conteúdo e separa imagem de áudio', () => {
+    const img = mediaMeta('gatinho.png')
+    const aud = audioMeta()
+    assert.equal(stickerCacheKind(img), 'image')
+    assert.equal(stickerCacheKind(aud), 'audio')
+    assert.equal(stickerCacheKeyForMeta(img), `sticker:v1:image:${img.hash}`)
+    assert.notEqual(stickerCacheKeyForMeta(img), stickerCacheKeyForMeta(aud))
+    assert.equal(stickerCacheKey('image', 'a'.repeat(64)), `sticker:v1:image:${'a'.repeat(64)}`)
+  })
+
+  test('hash inválido não gera chave de cache', () => {
+    assert.equal(stickerCacheKey('image', ''), null)
+    assert.equal(stickerCacheKey('image', 'xyz'), null)
+    assert.equal(stickerCacheKey('image', 'a'.repeat(129)), null)
+    assert.equal(stickerCacheKey('image', 'a'.repeat(128)), `sticker:v1:image:${'a'.repeat(128)}`)
   })
 })

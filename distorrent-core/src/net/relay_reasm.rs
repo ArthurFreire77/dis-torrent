@@ -142,7 +142,8 @@ impl Reassembler {
             .entry(key)
             .or_insert_with(|| vec![None; env.total as usize]);
         if slot.len() != env.total as usize {
-            return None;
+            // Sessão nova reaproveitou o msg_id: recomeça em vez de travar.
+            *slot = vec![None; env.total as usize];
         }
         slot[env.idx as usize] = Some(env.data.clone());
         if slot.iter().all(|p| p.is_some()) {
@@ -183,7 +184,8 @@ impl Reassembler {
             .entry(key)
             .or_insert_with(|| vec![None; env.total as usize]);
         if slot.len() != env.total as usize {
-            return None;
+            // rid repetido com outro total: descarta o slot velho e recomeça.
+            *slot = vec![None; env.total as usize];
         }
         slot[env.idx as usize] = Some(env.data.clone());
         if slot.iter().all(|p| p.is_some()) {

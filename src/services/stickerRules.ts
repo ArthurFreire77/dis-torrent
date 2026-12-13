@@ -225,6 +225,23 @@ export function stickerFileMetaValid(meta: FileMsgMeta, maxBytes: number): boole
   return true
 }
 
+export type StickerCacheKind = 'image' | 'audio'
+
+export function stickerCacheKind(meta: FileMsgMeta): StickerCacheKind {
+  return isStickerAudioName(meta?.name ?? '') ? 'audio' : 'image'
+}
+
+/** Chave estável por conteúdo: nome/extensão não mudam o que está cacheado. */
+export function stickerCacheKey(kind: StickerCacheKind, hash: string): string | null {
+  const h = String(hash ?? '').toLowerCase()
+  if (!/^[0-9a-f]{8,128}$/.test(h)) return null
+  return `sticker:v1:${kind}:${h}`
+}
+
+export function stickerCacheKeyForMeta(meta: FileMsgMeta): string | null {
+  return stickerCacheKey(stickerCacheKind(meta), meta?.hash ?? '')
+}
+
 export function expectedStickerChunks(size: number): number {
   return Math.max(1, Math.ceil(size / CHUNK))
 }

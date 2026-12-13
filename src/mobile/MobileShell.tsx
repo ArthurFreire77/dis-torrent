@@ -38,7 +38,7 @@ import { stickerEmbeddedAudio, stickerFiles, type StickerView } from '../service
 import ScreenSharePicker from '../components/ScreenSharePicker'
 import { SoundboardPanel } from '../components/calls/SoundboardPanel'
 import { callIsActive, callMediaLive } from '../services/callUiState'
-import { faseExibida } from '../services/voiceCallPhase'
+import { faseExibida, aguardandoResposta } from '../services/voiceCallPhase'
 import MobileServerPanel from './MobileServerPanel'
 import MobileCallChannel from './MobileCallChannel'
 import MobileCallStage from './MobileCallStage'
@@ -326,6 +326,14 @@ export default function MobileShell() {
   const [friendsBlocked, setFriendsBlocked] = useState<{ fp: string, nickname: string }[]>([])
   const [pendingOut, setPendingOut] = useState<{ fp: string, nickname: string }[]>([])
   const [friendFpInput, setFriendFpInput] = useState('')
+  const [contaNick, setContaNick] = useState('')
+  const [contaBusy, setContaBusy] = useState(false)
+  const [vaultOld, setVaultOld] = useState('')
+  const [vaultNew, setVaultNew] = useState('')
+  const [vaultBusy, setVaultBusy] = useState(false)
+  const [vaultMsg, setVaultMsg] = useState<{ text: string; ok: boolean } | null>(null)
+  const [connectInput, setConnectInput] = useState('')
+  const [connectMsg, setConnectMsg] = useState<{ text: string; ok: boolean } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [showDownloads, setShowDownloads] = useState(false)
@@ -696,6 +704,17 @@ export default function MobileShell() {
     return pin ? sortTilesForPin(callTilesMobile, pin) : callTilesMobile
   }, [callTilesMobile, pinnedTileId])
 
+  // 1:1 sem par é discagem aguardando resposta: não existe rota a diagnosticar.
+  const esperandoOutroLadoMobile = !!activeCall && aguardandoResposta({
+    callId: activeCall.callId,
+    phase: activeCall.phase,
+    participants: activeCall.participants,
+    myFp: identity?.fingerprint,
+    invited: activeCall.invited,
+    accepted: activeCall.accepted,
+    collective: callManager.isCallCollective(),
+  })
+
   const stageTileMobile = useMemo(
     () => (expandedTileId ? callTilesMobile.find((tile) => tile.id === expandedTileId) ?? null : null),
     [callTilesMobile, expandedTileId],
@@ -855,6 +874,47 @@ export default function MobileShell() {
   async function refreshCommunities() { try { setCommunities(await services.communitiesList() ?? []) } catch {  } }
   useEffect(() => { if (phase !== 'app') return; refreshFriends(); refreshCommunities(); const id = window.setInterval(() => { if (!document.hidden) refreshFriends() }, 30000); return () => window.clearInterval(id) }, [phase, refreshFriends])
   useEffect(() => () => refreshFriends.cancel(), [refreshFriends])
+  useEffect(() => { setContaNick(identity?.nickname ?? '') }, [identity?.nickname])
+
+  async function toggleFriendRequests(ligado: boolean) {
+    setFriendRequestsAllowed(ligado)
+    setError(null)
+    try { await services.friendRequestsSet(ligado) }
+    catch (err: any) { setFriendRequestsAllowed(!ligado); setError(String(err?.message ?? err)) }
+  }
+
+  async function salvarContaNick() {
+    const nome = contaNick.trim()
+    if (!nome || contaBusy) return
+    setContaBusy(true); setError(null)
+    try {
+      setIdentity(await services.identityRename(nome))
+      setNotice('Nome atualizado')
+      window.setTimeout(() => setNotice(null), 2500)
+    } catch (err: any) { setError(String(err?.message ?? err)) } finally { setContaBusy(false) }
+  }
+
+  async function trocarSenhaCofre() {
+    if (vaultBusy) return
+    if (!vaultOld || !vaultNew) { setVaultMsg({ text: 'preencha a senha atual e a nova', ok: false }); return }
+    setVaultBusy(true); setVaultMsg(null)
+    try {
+      await services.vaultChange(vaultOld, vaultNew)
+      setVaultOld(''); setVaultNew('')
+      setVaultMsg({ text: 'senha do cofre atualizada', ok: true })
+    } catch (err: any) { setVaultMsg({ text: String(err?.message ?? err), ok: false }) } finally { setVaultBusy(false) }
+  }
+
+  async function conectarManual() {
+    const addr = connectInput.trim()
+    if (!addr) return
+    setConnectMsg(null)
+    try {
+      await services.connectAddr(addr, null)
+      setConnectInput('')
+      setConnectMsg({ text: `conexão solicitada para ${addr}`, ok: true })
+    } catch (err: any) { setConnectMsg({ text: String(err?.message ?? err), ok: false }) }
+  }
   useEffect(() => {
     const notify = throttleTrailing(() => setFileList([...fileSwarm.files.values()]), 300)
     swarmNotifyRef.current = notify
@@ -2191,6 +2251,7 @@ export default function MobileShell() {
 
   const renderCallTilesMobile = (_compact: boolean, strip = false) => {
     if (callTilesMobile.length === 0) return null
+    const alturaTira = callPanelSize === 'compact' ? 112 : callPanelSize === 'expanded' ? 190 : 150
     return (
       <MobileCallStage
         tiles={visibleCallTilesMobile}
@@ -2205,6 +2266,7 @@ export default function MobileShell() {
         onOpenProfile={(fp) => setProfilePeer({ fp, name: resolveMemberName(fp) || fp.slice(0, 8) })}
         onOpenMenu={(tile, at) => { if (!tile.isLocal) setCallMenu({ tile, x: at.x, y: at.y }) }}
         strip={strip}
+        stripHeight={alturaTira}
       />
     )
   }
@@ -2444,7 +2506,7 @@ export default function MobileShell() {
         />
 
         {activeCall && (
-          <div data-testid="mobile-call-panel" style={{ margin: '8px 12px 0', background: t.panel, border: `1px solid ${t.green}55`, borderRadius: 12, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0, maxHeight: callPanelSize === 'compact' ? 168 : callPanelSize === 'normal' ? '38vh' : '60vh', overflowY: 'auto', transition: 'max-height 180ms ease' }}>
+          <div data-testid="mobile-call-panel" style={{ margin: '12px 8px 0', background: t.panel, border: `1px solid ${t.green}55`, borderRadius: 12, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0, maxHeight: callPanelSize === 'compact' ? 176 : callPanelSize === 'normal' ? '52vh' : '74vh', overflowY: 'auto', transition: 'max-height 180ms ease' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               {
 }
@@ -2489,7 +2551,7 @@ export default function MobileShell() {
                 >não anônima</span>
               )}
               {}
-              <CallPhaseBadge phase={faseExibida({ callId: activeCall.callId, phase: activeCall.phase, participants: activeCall.participants, myFp: identity?.fingerprint }) as any} startAt={activeCall.startAt} nowMs={nowMs} mediaLive={mediaLiveMobile} ringing={activeCall.ringing} noRoute={!!activeCall.routeLost && !(activeCall as any)?.relayActive} />
+              <CallPhaseBadge phase={faseExibida({ callId: activeCall.callId, phase: activeCall.phase, participants: activeCall.participants, myFp: identity?.fingerprint, invited: activeCall.invited, accepted: activeCall.accepted }) as any} startAt={activeCall.startAt} nowMs={nowMs} mediaLive={mediaLiveMobile} ringing={activeCall.ringing} noRoute={!!activeCall.routeLost && !(activeCall as any)?.relayActive && !esperandoOutroLadoMobile} />
               {mostrarTrocaCameraMobile && (
                 <button type="button" data-testid="call-camera-switch" aria-label={cameraSwitchLabelMobile ? `Trocar de câmera (${cameraSwitchLabelMobile})` : 'Trocar de câmera'} title={cameraSwitchLabelMobile ? `Trocar de câmera (${cameraSwitchLabelMobile})` : 'Trocar de câmera'} onClick={() => { void trocarCameraMobile() }} style={{ width: 38, height: 38, borderRadius: 8, border: `1px solid ${t.border}`, background: t.input, color: t.text, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Icon d={Icons.cameraSwitch} size={17} /></button>
               )}
@@ -2499,7 +2561,7 @@ export default function MobileShell() {
               <button aria-label={(activeCall as any)?.cameraOn ? 'Desligar câmera' : 'Ligar câmera'} title={(activeCall as any)?.sharing && !(activeCall as any)?.cameraOn ? 'Pare a tela para ligar a câmera (as duas usam o mesmo vídeo)' : ((activeCall as any)?.cameraOn ? 'Desligar câmera' : 'Ligar câmera')} disabled={!!(activeCall as any)?.sharing && !(activeCall as any)?.cameraOn} className="m-iconbtn" style={(activeCall as any)?.cameraOn ? { background: t.green, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' } : { display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: (activeCall as any)?.sharing ? 0.45 : 1 }} onClick={() => callManager.toggleCamera().catch((e: any) => setError(String(e?.message ?? e)))}><Icon d={Icons.video} size={16} /></button>
               <button className="m-btn red" style={{ padding: '9px 14px' }} onClick={() => { callManager.leave().catch((e: any) => setError(String(e?.message ?? e))) }}>Sair</button>
             </div>
-            {callPanelSize !== 'compact' && <div style={{ fontSize: 11, color: t.muted }} role="status">rota: {callManager.getRungSummary()}</div>}
+            {callPanelSize !== 'compact' && !esperandoOutroLadoMobile && <div style={{ fontSize: 11, color: t.muted }} role="status">rota: {callManager.getRungSummary()}</div>}
             {callPanelSize !== 'compact' && <button onClick={() => setShowCallDiag((v) => !v)} aria-label="Diagnóstico da chamada" style={{ background: showCallDiag ? t.accent : t.input, border: `1px solid ${t.border}`, color: showCallDiag ? '#fff' : t.text, borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}>{showCallDiag ? 'Ocultar diagnóstico' : 'Diagnóstico'}</button>}
             <button onClick={() => setShowCollabBoard((v) => !v)} aria-label="Quadro colaborativo" aria-expanded={showCollabBoard} style={{ background: showCollabBoard ? t.accent : t.input, border: `1px solid ${t.border}`, color: showCollabBoard ? '#fff' : t.text, borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer', alignSelf: 'flex-start' }}>Quadro</button>
             {showCallDiag && <CallDiagnostics compact />}
@@ -2523,7 +2585,7 @@ export default function MobileShell() {
                 >desligar</button>
               </div>
             )}
-            {!!activeCall.routeLost && !(activeCall as any)?.relayActive && !(activeCall as any)?.nativeMedia && (
+            {!!activeCall.routeLost && !(activeCall as any)?.relayActive && !(activeCall as any)?.nativeMedia && !esperandoOutroLadoMobile && (
               <div data-testid="call-route-lost" style={{ display: 'flex', flexDirection: 'column', gap: 6, background: '#2b2323', border: `1px solid ${t.border}`, borderRadius: 8, padding: 8 }} role="status">
                 <span style={{ fontSize: 11, color: '#ffb4b4', lineHeight: 1.45 }}>
                   <strong>Sem rota de mídia.</strong>{' '}
@@ -3197,18 +3259,14 @@ export default function MobileShell() {
                 <input
                   type="checkbox"
                   checked={friendRequestsAllowed}
-                  onChange={async e => {
-                    const ligado = e.target.checked
-                    setFriendRequestsAllowed(ligado)
-                    try { await services.friendRequestsSet(ligado) }
-                    catch (err: any) { setFriendRequestsAllowed(!ligado); setError(String(err?.message ?? err)) }
-                  }}
+                  onChange={e => { void toggleFriendRequests(e.target.checked) }}
                   style={{ marginTop: 2, accentColor: t.accent }}
                 />
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ display: 'block', fontSize: 12.5, fontWeight: 700, color: t.text }}>Aceitar solicitações de amizade</span>
                   <span style={{ display: 'block', fontSize: 11, color: t.muted, marginTop: 2, lineHeight: 1.5 }}>
-                    Desligado, ninguém consegue te enviar pedido novo. Quem já é amigo continua amigo.
+                    Desligado, ninguém consegue te enviar pedido novo — quem já é amigo continua amigo.
+                    Você ainda pode adicionar outras pessoas.
                   </span>
                 </span>
               </label>
@@ -3330,6 +3388,73 @@ export default function MobileShell() {
               <span style={{ display: 'flex', flexShrink: 0 }}><Icon d={Icons.copy} size={17} /></span>
               Copiar fingerprint
             </button>
+            <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>CONTA</div>
+              <label htmlFor="m-conta-nick" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: t.muted, marginBottom: 6 }}>Nome de exibição</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  id="m-conta-nick"
+                  className="m-input"
+                  style={{ flex: 1, minWidth: 0 }}
+                  value={contaNick}
+                  onChange={e => setContaNick(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') void salvarContaNick() }}
+                  maxLength={48}
+                  autoCapitalize="words"
+                  placeholder="Como quer aparecer"
+                />
+                <button className="m-btn" style={{ flexShrink: 0, opacity: contaNick.trim() && !contaBusy ? 1 : 0.5 }} disabled={!contaNick.trim() || contaBusy} onClick={() => void salvarContaNick()}>{contaBusy ? '…' : 'Salvar'}</button>
+              </div>
+              {services.kind === 'native' && (
+                <>
+                  <label htmlFor="m-vault-old" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: t.muted, margin: '14px 0 6px' }}>Trocar senha do cofre</label>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <input id="m-vault-old" type="password" className="m-input" style={{ flex: '1 1 120px' }} value={vaultOld} onChange={e => setVaultOld(e.target.value)} placeholder="senha atual" autoComplete="current-password" />
+                    <input id="m-vault-new" type="password" className="m-input" style={{ flex: '1 1 120px' }} value={vaultNew} onChange={e => setVaultNew(e.target.value)} placeholder="nova senha" autoComplete="new-password" />
+                    <button className="m-btn" style={{ flexShrink: 0, opacity: vaultOld && vaultNew && !vaultBusy ? 1 : 0.5 }} disabled={!vaultOld || !vaultNew || vaultBusy} onClick={() => void trocarSenhaCofre()}>{vaultBusy ? '…' : 'Trocar'}</button>
+                  </div>
+                  {vaultMsg && <div role="status" style={{ fontSize: 11, color: vaultMsg.ok ? t.green : '#ff9c9c', marginTop: 8, lineHeight: 1.5 }}>{vaultMsg.text}</div>}
+                  <div style={{ fontSize: 10, color: t.muted, marginTop: 6, lineHeight: 1.5 }}>Sem a senha não há como recuperar a identidade — ela fica só neste aparelho.</div>
+                </>
+              )}
+            </div>
+            <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>AMIGOS</div>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '10px 12px', background: t.input, border: `1px solid ${t.border}`, borderRadius: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  aria-label="Aceitar solicitações de amizade"
+                  checked={friendRequestsAllowed}
+                  onChange={e => { void toggleFriendRequests(e.target.checked) }}
+                  style={{ marginTop: 2, accentColor: t.accent }}
+                />
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: 'block', fontSize: 12.5, fontWeight: 700, color: t.text }}>Aceitar solicitações de amizade</span>
+                  <span style={{ display: 'block', fontSize: 11, color: t.muted, marginTop: 2, lineHeight: 1.5 }}>
+                    Desligado, ninguém consegue te enviar pedido novo — quem já é amigo continua amigo.
+                    Você ainda pode adicionar outras pessoas.
+                  </span>
+                </span>
+              </label>
+            </div>
+            <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>CONEXÃO DIRETA — IP MANUAL</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="m-input mono"
+                  style={{ flex: 1, minWidth: 0 }}
+                  value={connectInput}
+                  onChange={e => { setConnectInput(e.target.value); setConnectMsg(null) }}
+                  onKeyDown={e => { if (e.key === 'Enter') void conectarManual() }}
+                  placeholder="ip:porta (ex: 192.168.0.10:12345)"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+                <button className="m-btn" style={{ flexShrink: 0, opacity: connectInput.trim() ? 1 : 0.5 }} disabled={!connectInput.trim()} onClick={() => void conectarManual()}>Conectar</button>
+              </div>
+              {connectMsg && <div role="status" style={{ fontSize: 11, color: connectMsg.ok ? t.green : '#ff9c9c', marginTop: 8, lineHeight: 1.5 }}>{connectMsg.text}</div>}
+              <div style={{ fontSize: 10, color: t.muted, marginTop: 6, lineHeight: 1.5 }}>Para redes diferentes ou quando a descoberta LAN não achar o outro aparelho.</div>
+            </div>
             <div style={{ background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: 14, padding: 12, marginTop: 8 }}>
               <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.2, color: t.muted, marginBottom: 8 }}>REDE — RELAY</div>
               <RelayModeSettings T={t} inputBg={t.input} borderColor={t.border} text={t.text} muted={t.muted} anonymous={privacyMode === 'proxy' || privacyMode === 'full'} />
@@ -3553,6 +3678,9 @@ export default function MobileShell() {
       )}
 
       {renderIncomingModal()}
+
+      {}
+      {renderMobileSheets()}
 
       {showQuitConfirm && (
         <QuitDialog

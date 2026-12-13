@@ -801,13 +801,15 @@ pub async fn relay_post_loop(
     mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
 ) {
     let topic = relay_topic(&peer_fp);
+    // Tag por sessão: msg_id recomeçava em 1 e chunk antigo contaminava a nova.
+    let session_tag = hex::encode(rand::random::<[u8; 6]>());
     let mut counter: u64 = 0;
     while let Some(frame) = rx.recv().await {
         counter += 1;
         let chunks = if backend.opaque_envelope() {
             chunk_frame_opaque(&frame)
         } else {
-            let msg_id = format!("{}-{counter}", &my_fp[..my_fp.len().min(6)]);
+            let msg_id = format!("{session_tag}-{counter}");
             chunk_frame(&my_fp, &peer_fp, &msg_id, &frame)
         };
         if chunks.len() == 1 {
@@ -904,6 +906,28 @@ mod tests {
         let (from, bytes) = done.expect("deveria completar");
         assert_eq!(from, "aaa");
         assert_eq!(bytes, prefixed);
+    }
+
+    #[test]
+    fn reassembler_troca_total_nao_trava_msg_id_repetido() {
+        let frame: Vec<u8> = (0..9000u32).map(|i| (i % 251) as u8).collect();
+        let mut prefixed = (frame.len() as u32).to_be_bytes().to_vec();
+        prefixed.extend_from_slice(&frame);
+        let novos = chunk_frame("aaa", "bbb", "m1", &prefixed);
+        assert!(novos.len() > 2);
+
+        let mut re = Reassembler::new();
+        // Chunk atrasado de uma sessão antiga com o mesmo msg_id e total maior.
+        let antigo =
+            r#"{"v":1,"from":"aaa","to":"bbb","msg_id":"m1","idx":0,"total":9,"data":"eA=="}"#;
+        assert!(re.feed("bbb", antigo).is_none());
+        let mut done = None;
+        for c in &novos {
+            if let Some(r) = re.feed("bbb", c) {
+                done = Some(r);
+            }
+        }
+        assert_eq!(done.expect("nova sessão completa").1, prefixed);
     }
 
     #[test]

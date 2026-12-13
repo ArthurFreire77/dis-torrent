@@ -2,12 +2,12 @@ import { services } from './index'
 import type { NetworkState, PresenceStatus } from './models'
 import { getPrefs, setPrefs, subscribePrefs, notificationPolicyJson } from '../shared/prefs'
 import { derivePresence } from './notificationRules'
+import { computeAppActivity, shouldAnnouncePresence, type AppActivity } from './presenceSync.ts'
 import { isTauriRuntime, isAndroidRuntime } from '../shared/runtime.ts'
 import { createEmitter } from '../shared/emitter.ts'
 
 export { derivePresence }
-
-export type AppActivity = 'active' | 'background'
+export type { AppActivity }
 
 export interface AppStateSnapshot {
   connection: NetworkState
@@ -32,12 +32,13 @@ let started = false
 let unsubEngine: (() => void) | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let lastAnnounced: PresenceStatus | null = null
+let lastAnnouncedAt = 0
 let lastTrayLabel = ''
 let lastTrayUnread = -1
 let prefsUnsub: (() => void) | null = null
 let deviceId: string | null = null
 let devicePromise: Promise<string | null> | null = null
-let deviceTimer: ReturnType<typeof setInterval> | null = null
+let presenceTimer: ReturnType<typeof setInterval> | null = null
 let myFingerprint = ''
 
 function makeSessionId(): string {
@@ -99,13 +100,22 @@ function isAndroid(): boolean {
   return isAndroidRuntime()
 }
 
-function syncPresence() {
+function syncPresence(force = false) {
   const keep = getPrefs().presenceInBackground === 'online'
   const next = derivePresence(desiredPresence, activity, keep)
+  const changed = presence !== next
   presence = next
-  emit()
-  if (lastAnnounced === next) return
+  if (changed) emit()
+  const now = Date.now()
+  const announce = shouldAnnouncePresence({
+    previous: { status: lastAnnounced, atMs: lastAnnouncedAt },
+    next,
+    nowMs: now,
+    force,
+  })
+  if (!announce) return
   lastAnnounced = next
+  lastAnnouncedAt = now
   void services.presenceSet(next, '', '').catch(() => {})
   publishDevicePresence(next)
 }
@@ -129,17 +139,23 @@ export function setActivity(next: AppActivity) {
 function computeActivity(): AppActivity {
   try {
     if (typeof document === 'undefined') return 'active'
-    if (document.visibilityState === 'hidden') return 'background'
-    return document.hasFocus() ? 'active' : 'background'
+    return computeAppActivity({
+      hidden: document.visibilityState === 'hidden',
+      hasFocus: document.hasFocus(),
+      mobile: isAndroid(),
+    })
   } catch { return 'active' }
 }
 
 function syncConnection(next: NetworkState, peers: number) {
+  const cameOnline = connection !== next && next === 'CONNECTED'
   const changed = connection !== next || onlinePeers !== peers
   connection = next
   onlinePeers = peers
   if (changed) emit()
   pushTray()
+  // Link novo/recuperado: o peer pode ter expirado nosso status enquanto estávamos fora.
+  if (cameOnline) syncPresence(true)
 }
 
 function pushTray() {
@@ -173,15 +189,32 @@ export function initAppState() {
   presence = derivePresence(desiredPresence, activity, getPrefs().presenceInBackground === 'online')
 
   if (typeof window !== 'undefined') {
-    const onVis = () => setActivity(computeActivity())
-    window.addEventListener('focus', onVis)
-    window.addEventListener('blur', onVis)
-    document.addEventListener('visibilitychange', onVis)
+    const onActivity = () => {
+      const next = computeActivity()
+      const wasBackground = activity === 'background'
+      setActivity(next)
+      // Retomada com o mesmo status não era reenviada; o contato ficava offline.
+      if (next === 'active' && wasBackground) syncPresence(true)
+    }
+    const onOnline = () => {
+      void refreshNetwork()
+      syncPresence(true)
+    }
+    window.addEventListener('focus', onActivity)
+    window.addEventListener('blur', onActivity)
+    window.addEventListener('pageshow', onActivity)
+    window.addEventListener('online', onOnline)
+    document.addEventListener('visibilitychange', onActivity)
     window.addEventListener('beforeunload', () => setActivity('background'))
     if (isTauri()) {
       void import('@tauri-apps/api/event')
         .then(({ listen }) => listen<{ active: boolean }>('distorrent://activity', (e) => {
-          setActivity(e.payload?.active ? 'active' : 'background')
+          if (e.payload?.active) {
+            setActivity('active')
+            syncPresence(true)
+          } else {
+            setActivity('background')
+          }
         }))
         .catch(() => {  })
     }
@@ -198,7 +231,11 @@ export function initAppState() {
     .catch(() => {  })
   void refreshNetwork()
   netTimer = setInterval(() => { void refreshNetwork() }, 20000)
-  deviceTimer = setInterval(() => publishDevicePresence(presence), 30000)
+  presenceTimer = setInterval(() => {
+    // Heartbeat: reafirma status e sessão do aparelho mesmo sem mudança local.
+    syncPresence()
+    publishDevicePresence(presence)
+  }, 30000)
 
   if (services.kind === 'native' && !isAndroid()) {    void services.backgroundPrefs()
       .then((p) => {
@@ -246,7 +283,7 @@ export function shutdownAppState() {
   prefsUnsub?.()
   prefsUnsub = null
   if (netTimer) { clearInterval(netTimer); netTimer = null }
-  if (deviceTimer) { clearInterval(deviceTimer); deviceTimer = null }
+  if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null }
   deviceId = null
   myFingerprint = ''
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null }

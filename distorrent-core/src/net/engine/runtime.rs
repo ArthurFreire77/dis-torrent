@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Par na mesma LAN/loopback não deve abrir relay só porque o TCP ainda falhou.
+fn peer_is_local(engine: &NetworkEngine, peer_fp: &str) -> bool {
+    use super::adaptive_route::EndpointClass;
+    matches!(
+        engine.peer_endpoint_class(peer_fp),
+        EndpointClass::Lan | EndpointClass::Loopback
+    )
+}
+
 pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bool) -> Result<()> {
     engine.refresh_relay_for_privacy();
     engine.apply_relay_mode();
@@ -26,10 +35,12 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
         }
         for status in ["accepted", "pending_out", "pending_in"] {
             for f in engine.store.list_friends(Some(status)).unwrap_or_default() {
-                engine
-                    .cmd_tx
-                    .send(EngineCmd::ConnectRelay(f.fp.clone()))
-                    .ok();
+                if !peer_is_local(&engine, &f.fp) {
+                    engine
+                        .cmd_tx
+                        .send(EngineCmd::ConnectRelay(f.fp.clone()))
+                        .ok();
+                }
                 engine
                     .cmd_tx
                     .send(EngineCmd::LookupAnnounce(f.fp.clone()))
@@ -326,7 +337,7 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .contains_key(&peer.fp);
-                        if !has_link {
+                        if !has_link && !peer_is_local(&engine_clone, &peer.fp) {
                             engine_clone
                                 .cmd_tx
                                 .send(EngineCmd::ConnectRelay(peer.fp.clone()))
@@ -359,7 +370,7 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
                                 .ok();
                             engine_clone.dht_probe(&peer.fp);
                         }
-                        if !has_link {
+                        if !has_link && !peer_is_local(&engine_clone, &peer.fp) {
                             engine_clone
                                 .cmd_tx
                                 .send(EngineCmd::ConnectRelay(peer.fp.clone()))
@@ -605,6 +616,22 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
                         &presence.custom_emoji,
                     ).is_ok() {
                         engine.announce_presence();
+                    }
+                }
+                // Anúncio perdido não pode deixar o amigo offline até reabrir o
+                // app: puxa o quadro de quem está com presença ausente/velha.
+                let agora = crate::identity::now_ms();
+                for fp in engine.online_peer_fps() {
+                    if fp == me {
+                        continue;
+                    }
+                    let velho = engine
+                        .store
+                        .presence_get_live(&fp)
+                        .map(|p| super::presence_record_stale(p.updated_at, agora))
+                        .unwrap_or(true);
+                    if velho {
+                        engine.query_presence(&fp);
                     }
                 }
             }

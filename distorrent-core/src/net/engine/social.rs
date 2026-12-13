@@ -189,10 +189,41 @@ impl NetworkEngine {
         is_super: bool,
     ) -> Result<bool> {
         let me = self.identity.fingerprint.clone();
-        let added = self
+        let (added, removed) = self
             .store
-            .reaction_toggle_full(msg_id, conv_id, emoji, &me, is_super)
-            .unwrap_or(false);
+            .reaction_toggle_replace(msg_id, conv_id, emoji, &me, is_super)
+            .unwrap_or((false, Vec::new()));
+        // Emoji novo troca o anterior: os peers precisam remover o antigo.
+        for old in &removed {
+            self.events
+                .send(EngineEvent::ReactionChanged {
+                    msg_id: msg_id.into(),
+                    conv_id: conv_id.into(),
+                    emoji: old.clone(),
+                    add: false,
+                    reactor_fp: me.clone(),
+                    is_super: false,
+                })
+                .ok();
+            self.to_social_peers(
+                conv_id,
+                SecureFrame::React {
+                    conv_id: conv_id.into(),
+                    msg_id: msg_id.into(),
+                    emoji: old.clone(),
+                    add: false,
+                    reactor_fp: me.clone(),
+                    is_super: false,
+                },
+            );
+            for fp in self.social_peers_of(conv_id) {
+                if self.link_tx(&fp).is_none() {
+                    let _ = self
+                        .store
+                        .queue_pending_react_full(&fp, conv_id, msg_id, old, false, false);
+                }
+            }
+        }
         self.events
             .send(EngineEvent::ReactionChanged {
                 msg_id: msg_id.into(),

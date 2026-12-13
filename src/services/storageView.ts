@@ -3,12 +3,20 @@ import type { DeviceView, StorageContributionView, StorageGuardView } from './mo
 
 export const CONTRIBUTION_MIN_GB = 1
 export const CONTRIBUTION_MAX_GB = 10
+/** Sem valor no KV o core entrega 1 GiB; a UI nunca começa "não configurada". */
+export const CONTRIBUTION_DEFAULT_GB = 1
 
 /** Arredonda para o passo de 0,5 GB e mantém dentro dos limites do core. */
 export function clampContributionGb(gb: number): number {
   if (!Number.isFinite(gb)) return CONTRIBUTION_MIN_GB
   const passo = Math.round(gb * 2) / 2
   return Math.min(CONTRIBUTION_MAX_GB, Math.max(CONTRIBUTION_MIN_GB, passo))
+}
+
+/** GB efetivo: o valor do backend ou o padrão de 1 GB quando ele não veio. */
+export function effectiveContributionGb(c: StorageContributionView | null): number {
+  if (!c || !Number.isFinite(c.gb) || c.gb <= 0) return CONTRIBUTION_DEFAULT_GB
+  return clampContributionGb(c.gb)
 }
 
 export function formatBytes(bytes: number): string {
@@ -25,9 +33,10 @@ export function formatBytes(bytes: number): string {
 }
 
 export function contributionLabel(c: StorageContributionView | null): string {
-  if (!c) return 'não configurada'
-  if (!c.configured) return 'padrão (sem contribuição declarada)'
-  return `${formatBytes(c.bytes)} (${c.gb.toFixed(1).replace('.', ',')} GB)`
+  const gb = effectiveContributionGb(c)
+  const bytes = c && c.bytes > 0 ? c.bytes : gb * (1 << 30)
+  const base = `${formatBytes(bytes)} (${gb.toFixed(1).replace('.', ',')} GB)`
+  return c?.configured ? base : `${base} (padrão)`
 }
 
 /** 0–100; -1 (sem orçamento) vira null para a UI não inventar barra. */

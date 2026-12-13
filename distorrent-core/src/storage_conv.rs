@@ -382,6 +382,18 @@ impl Store {
         Ok(())
     }
 
+    /// `sent` só depois de o frame entrar de fato na fila do link. Condicional
+    /// para um Ack que já marcou `delivered`/`read` não regredir (retry e Ack
+    /// podem se cruzar).
+    pub fn mark_message_sent_if_unacked(&self, msg_id: &str) -> Result<bool> {
+        let n = self.locked().execute(
+            "UPDATE messages SET status='sent'
+              WHERE id=?1 AND direction='out' AND status IN ('pending','sending')",
+            params![msg_id],
+        )?;
+        Ok(n > 0)
+    }
+
     /// Grava o recibo de UM membro e devolve as mensagens que ficaram lidas por
     /// TODOS os outros. Sem isso um `read` de um participante já pintava o
     /// duplo check azul para o grupo inteiro.
@@ -555,6 +567,42 @@ impl Store {
         Ok(())
     }
 
+    /// Sessão recém-aberta: as tentativas antigas foram contra um link morto.
+    /// Sem zerar o backoff, a mensagem que chegou ao fim da fila esperava até
+    /// 8 min (ou já saía como `failed` pelo teto) logo depois do reconnect.
+    pub fn reset_outbox_backoff(&self, peer_fp: &str) -> Result<usize> {
+        Ok(self.locked().execute(
+            "UPDATE outbox SET attempts=0, next_try=0 WHERE peer_fp=?1",
+            params![peer_fp],
+        )?)
+    }
+
+    /// Mensagens `pending` de DM sem linha no outbox — crash entre gravar e
+    /// enfileirar, ou boot que reverteu `sending` sem reenfileirar. Sem isto
+    /// elas ficam "aguardando conexão" para sempre.
+    pub fn adopt_orphan_pending_dms(&self, me: &str, peer_fp: &str) -> Result<Vec<String>> {
+        let ids = {
+            let conn = self.locked();
+            let mut st = conn.prepare(
+                "SELECT m.id FROM messages m
+                   JOIN conversations c ON c.id = m.conv_id
+                   LEFT JOIN outbox o ON o.msg_id = m.id
+                  WHERE c.kind='dm' AND c.peer_fp=?1 AND m.direction='out'
+                    AND m.author_fp=?2 AND m.status='pending' AND o.msg_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM local_hidden h WHERE h.msg_id = m.id)
+                  ORDER BY m.ts ASC LIMIT 500",
+            )?;
+            let ids = st
+                .query_map(params![peer_fp, me], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            ids
+        };
+        for id in &ids {
+            self.enqueue_outbox(id, peer_fp)?;
+        }
+        Ok(ids)
+    }
+
     pub fn pending_outbox(&self, peer_fp: &str) -> Result<Vec<String>> {
         let conn = self.locked();
         let mut st = conn.prepare(
@@ -609,7 +657,12 @@ impl Store {
             ids
         };
         for id in &ids {
-            self.set_message_status(id, "failed")?;
+            // Ack atrasado pode ter marcado delivered/read: não regredir.
+            self.locked().execute(
+                "UPDATE messages SET status='failed'
+                  WHERE id=?1 AND status IN ('pending','sending','sent','failed')",
+                params![id],
+            )?;
             self.dequeue_outbox(id)?;
         }
         Ok(ids)

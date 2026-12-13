@@ -91,12 +91,17 @@ impl NetworkEngine {
     }
 
     pub fn online_peer_fps(&self) -> Vec<String> {
-        self.links
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|(_, l)| l.get_state() == PeerLinkState::Online)
-            .map(|(fp, _)| fp.clone())
+        let fps: Vec<String> = {
+            let links = self.links.lock().unwrap_or_else(|e| e.into_inner());
+            links
+                .iter()
+                .filter(|(_, l)| l.get_state() == PeerLinkState::Online)
+                .map(|(fp, _)| fp.clone())
+                .collect()
+        };
+        // link_health retoma o lock de `links`: filtrar fora do lock evita deadlock.
+        fps.into_iter()
+            .filter(|fp| !self.link_health(fp).is_dead())
             .collect()
     }
 
@@ -133,35 +138,8 @@ impl NetworkEngine {
     }
 
     pub fn peer_alive(&self, fp: &str) -> bool {
-        let now = crate::identity::now_ms();
-        let diag = self.peer_diag.lock().unwrap_or_else(|e| e.into_inner());
-        let info = match diag.get(fp) {
-            Some(d) => d,
-            None => return false,
-        };
-        let last_rx = info.last_rx_ms;
-        let online_desde = info.last_direct_ok_ms.max(info.last_relay_ok_ms);
-        drop(diag);
-        // Um link recém-conectado ainda não recebeu nada: isso NÃO é "vivo",
-        // é "não provado". Antes `last_rx == 0` devolvia `true` para sempre e a
-        // UI mostrava Conectado num par que nunca entregou um único frame.
-        if last_rx == 0 {
-            let graca_ms = FIRST_FRAME_GRACE.as_millis() as i64;
-            return online_desde > 0 && now.saturating_sub(online_desde) <= graca_ms;
-        }
-        let via_relay = self
-            .links
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(fp)
-            .map(|l| l.via_relay)
-            .unwrap_or(false);
-        let janela_ms = if via_relay {
-            RELAY_PING_TIMEOUT.as_millis() as i64
-        } else {
-            PING_TIMEOUT.as_millis() as i64
-        };
-        now.saturating_sub(last_rx) <= janela_ms
+        // Presença diz "online"; o link é quem prova o tráfego.
+        !self.link_health(fp).is_dead()
     }
 
     pub fn aggregated_state(&self) -> NetworkState {
@@ -174,13 +152,26 @@ impl NetworkEngine {
     /// dois locks diferentes: entre um e outro o conjunto de links mudava e a
     /// pílula mostrava o par impossível "DISCONNECTED com 1 pessoa online".
     pub fn network_snapshot(&self) -> (NetworkState, usize) {
-        let links = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        let links: Vec<(String, PeerLinkState)> = {
+            let links = self.links.lock().unwrap_or_else(|e| e.into_inner());
+            links
+                .iter()
+                .map(|(fp, l)| (fp.clone(), l.get_state()))
+                .collect()
+        };
         let mut online = 0usize;
         let mut reconnecting = false;
         let mut connecting = false;
-        for l in links.values() {
-            match l.get_state() {
-                PeerLinkState::Online => online += 1,
+        for (fp, estado) in links {
+            match estado {
+                PeerLinkState::Online => {
+                    if self.link_health(&fp).is_dead() {
+                        // Link mentiroso conta como reconexão, não como online.
+                        reconnecting = true;
+                    } else {
+                        online += 1;
+                    }
+                }
                 PeerLinkState::Reconnecting => reconnecting = true,
                 PeerLinkState::Connecting => connecting = true,
             }

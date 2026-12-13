@@ -284,10 +284,7 @@ pub(super) async fn handle_social(
         }
 
         SecureFrame::PresencePing => {
-            let p = engine
-                .store
-                .presence_get_live(&engine.identity.fingerprint)
-                .unwrap_or_default();
+            let p = engine.self_presence_view();
             // O ping não pode furar a visibilidade nem responder a bloqueado.
             if let Some(frame) = engine.presence_frame_for(peer_fp, &p) {
                 engine

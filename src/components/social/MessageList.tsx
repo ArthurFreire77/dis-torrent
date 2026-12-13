@@ -1,6 +1,13 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { services } from '../../services'
 import { FILE_PREFIX } from '../../services/fileSwarm'
+import {
+  cancelPendingMessage,
+  isPendingMessageCanceled,
+  isPendingMessageId,
+  pendingCanceledVersion,
+  subscribePendingCanceled,
+} from '../../services/pendingMessageCancel'
 import { isStickerBody } from '../../services/stickerBody'
 import type {
   BotView,
@@ -228,6 +235,10 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   }
 
   async function doDelete(id: string) {
+    if (isPendingMessageId(id)) {
+      cancelPendingMessage(id)
+      return
+    }
     if (!confirm('Apagar esta mensagem para todos?')) return
     try {
       await services.deleteMessage(convId, id)
@@ -254,11 +265,13 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     } catch { return 'up' }
   }
   useEffect(() => { if (unreadBefore) setUnreadBefore(null) }, [messages.length])
+  useSyncExternalStore(subscribePendingCanceled, pendingCanceledVersion)
 
   if (messages.length === 0) return <>{emptyBlock}</>
 
-  const visible = messages.filter(m => !(metas[m.id]?.deleted))
-  const deletedCount = messages.length - visible.length
+  const semCanceladas = messages.filter(m => !isPendingMessageCanceled(m.id))
+  const visible = semCanceladas.filter(m => !(metas[m.id]?.deleted))
+  const deletedCount = semCanceladas.length - visible.length
 
   return (
     <div ref={scrollRef} onScroll={e => {

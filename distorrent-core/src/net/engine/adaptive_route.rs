@@ -3,11 +3,15 @@
 // zero, que faria um dado faltoso parecer a melhor nota possível.
 // Privacidade é PISO, não bônus: rota abaixo do piso exigido pelo modo vigente
 // é recusada mesmo que seja a mais rápida do conjunto.
+// Política direto-primeiro: o relay só entra como fallback com evidência de
+// falha direta (ou sem endpoint direto); sessão direta saudável nunca abre relay.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use super::*;
 
 /// Piso de privacidade que a rota precisa oferecer, do menos ao mais exigente.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum PrivacyTier {
     /// Rota direta: o par vê meu IP.
     Direct = 0,
@@ -17,7 +21,7 @@ pub enum PrivacyTier {
     Anonymous = 2,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum RouteKind {
     DirectP2P,
     ViaPeer,
@@ -47,7 +51,7 @@ pub struct RouteCandidate {
 }
 
 /// Nota final da rota. `known_ratio` é a fração de métricas realmente medidas.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct RouteScore {
     pub total: f32,
     pub known_ratio: f32,
@@ -86,6 +90,157 @@ pub fn required_privacy(mode: &str) -> PrivacyTier {
         "full" => PrivacyTier::Anonymous,
         _ => PrivacyTier::Direct,
     }
+}
+
+/// Falhas diretas mínimas para liberar o relay como fallback. O chamador de
+/// diagnóstico só declara "inalcançável" com 8 falhas/20 s; aqui o fallback
+/// começa antes, para a sessão não ficar minutos sem rota.
+pub const DIRECT_FALLBACK_MIN_FAILURES: u32 = 3;
+/// Janela mínima de falhas diretas; 3 falhas em 2 s podem ser só DNS/porta má.
+pub const RELAY_FALLBACK_MIN_STALL_MS: i64 = 15_000;
+
+/// Classe do endereço observado do par. Decide se o relay pode servir de
+/// fallback: tráfego local não deve sair para a internet só porque o TCP falhou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum EndpointClass {
+    /// Sem endereço com porta: nada a discar diretamente.
+    Unknown,
+    /// Loopback: mesmo host.
+    Loopback,
+    /// RFC1918, link-local ou ULA IPv6.
+    Lan,
+    /// 100.64.0.0/10 (CGNAT do provedor); direto exige furo de NAT que não existe.
+    Cgnat,
+    /// Roteável na internet.
+    Public,
+}
+
+fn is_cgnat(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    o[0] == 100 && (64..=127).contains(&o[1])
+}
+
+/// Classificação pura; nenhum dado do par é aceito como prova de topologia.
+pub fn classify_ip(ip: IpAddr) -> EndpointClass {
+    if ip.is_unspecified() {
+        return EndpointClass::Unknown;
+    }
+    if ip.is_loopback() {
+        return EndpointClass::Loopback;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_private() || v4.is_link_local() {
+                EndpointClass::Lan
+            } else if is_cgnat(v4) {
+                EndpointClass::Cgnat
+            } else {
+                EndpointClass::Public
+            }
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return classify_ip(IpAddr::V4(v4));
+            }
+            let o = v6.octets();
+            let ula = o[0] & 0xfe == 0xfc;
+            let link_local = o[0] == 0xfe && o[1] & 0xc0 == 0x80;
+            if ula || link_local {
+                EndpointClass::Lan
+            } else {
+                EndpointClass::Public
+            }
+        }
+    }
+}
+
+/// Porta 0 não é endpoint discável; sem endereço é `Unknown`.
+pub fn classify_endpoint(addr: Option<SocketAddr>) -> EndpointClass {
+    match addr {
+        Some(a) if a.port() != 0 => classify_ip(a.ip()),
+        _ => EndpointClass::Unknown,
+    }
+}
+
+/// Fase da política direto-primeiro, exposta para diagnóstico honesto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum RoutePhase {
+    /// Sessão direta ativa: relay não é aberto.
+    DirectOnline,
+    /// Nenhuma falha ainda: continua tentando direto.
+    DirectFirst,
+    /// Algumas falhas, mas sem evidência suficiente para desistir do direto.
+    DirectRetry,
+    /// Sem endpoint direto conhecido: relay é a única rota endereçável.
+    NoDirectCandidate,
+    /// Falhas persistentes: relay liberado como fallback.
+    RelayFallback,
+    /// Sessão via relay ativa e direto ainda não subiu; mantém o que funciona.
+    RelayActive,
+    /// Privacidade proxy/Tor exige trânsito.
+    PrivacyRequired,
+    /// Relay desligado (modo somente direto ou sem backend).
+    RelayDisabled,
+    /// Par local: relay não é usado como fallback.
+    LanDirectOnly,
+}
+
+/// Tudo o que a política precisa saber; tudo observado pelo receptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct DirectFirstInput {
+    pub endpoint: EndpointClass,
+    pub direct_candidate: bool,
+    pub direct_online: bool,
+    pub relay_online: bool,
+    pub direct_failures: u32,
+    pub failure_span_ms: i64,
+    pub relay_available: bool,
+    pub required: PrivacyTier,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct DirectFirstDecision {
+    pub phase: RoutePhase,
+    pub allow_direct: bool,
+    pub allow_relay: bool,
+}
+
+/// Ordem da política. O relay NUNCA substitui um direto saudável; ele só é
+/// liberado quando o direto não é endereçável, acumulou falhas ou a privacidade
+/// exige trânsito.
+pub fn decide_direct_first(input: &DirectFirstInput) -> DirectFirstDecision {
+    let d = |phase, allow_direct, allow_relay| DirectFirstDecision {
+        phase,
+        allow_direct,
+        allow_relay,
+    };
+    if input.required > PrivacyTier::Direct {
+        return d(RoutePhase::PrivacyRequired, false, input.relay_available);
+    }
+    if !input.relay_available {
+        return d(RoutePhase::RelayDisabled, true, false);
+    }
+    if input.direct_online {
+        return d(RoutePhase::DirectOnline, true, false);
+    }
+    if input.relay_online {
+        return d(RoutePhase::RelayActive, true, true);
+    }
+    if matches!(input.endpoint, EndpointClass::Lan | EndpointClass::Loopback) {
+        return d(RoutePhase::LanDirectOnly, true, false);
+    }
+    if !input.direct_candidate {
+        return d(RoutePhase::NoDirectCandidate, false, true);
+    }
+    if input.direct_failures >= DIRECT_FALLBACK_MIN_FAILURES
+        && input.failure_span_ms >= RELAY_FALLBACK_MIN_STALL_MS
+    {
+        return d(RoutePhase::RelayFallback, false, true);
+    }
+    if input.direct_failures > 0 {
+        return d(RoutePhase::DirectRetry, true, false);
+    }
+    d(RoutePhase::DirectFirst, true, false)
 }
 
 pub fn score_candidate(c: &RouteCandidate, min_privacy: PrivacyTier) -> RouteScore {
@@ -150,6 +305,14 @@ pub fn select_route<'a>(
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RouteReport {
+    pub input: DirectFirstInput,
+    pub decision: DirectFirstDecision,
+    pub chosen: Option<(RouteKind, RouteScore)>,
+    pub rejected_unsafe: usize,
+}
+
 impl NetworkEngine {
     /// Trânsito de túnel/relay: anônimo quando passa por SOCKS, senão relayado.
     fn transit_privacy(&self) -> PrivacyTier {
@@ -160,9 +323,75 @@ impl NetworkEngine {
         }
     }
 
-    /// Candidatas construídas só com o que foi observado; rota indisponível
-    /// nem entra na lista — e métrica sem medição fica `None`.
-    pub fn adaptive_route_candidates(&self, peer_fp: &str) -> Vec<RouteCandidate> {
+    /// Classe do último endpoint conhecido no store; nada vem do peer.
+    pub fn peer_endpoint_class(&self, peer_fp: &str) -> EndpointClass {
+        let addr = self
+            .store
+            .get_peer(peer_fp)
+            .ok()
+            .flatten()
+            .and_then(|p| p.addr)
+            .and_then(|a| a.parse::<SocketAddr>().ok());
+        classify_endpoint(addr)
+    }
+
+    /// Fatos observados que alimentam a política direto-primeiro.
+    pub fn adaptive_route_input(&self, peer_fp: &str) -> DirectFirstInput {
+        let peer_addr = self
+            .store
+            .get_peer(peer_fp)
+            .ok()
+            .flatten()
+            .and_then(|p| p.addr);
+        let parsed = peer_addr
+            .as_deref()
+            .and_then(|a| a.parse::<SocketAddr>().ok());
+        let (direct_online, relay_online) = {
+            let links = self.links.lock().unwrap_or_else(|e| e.into_inner());
+            match links.get(peer_fp) {
+                Some(l) if l.get_state() == PeerLinkState::Online => (!l.via_relay, l.via_relay),
+                _ => (false, false),
+            }
+        };
+        let (direct_failures, failure_span_ms) = {
+            let map = self.dial_failures.lock().unwrap_or_else(|e| e.into_inner());
+            let (count, first_ms) = map.get(peer_fp).copied().unwrap_or((0, 0));
+            let span = if first_ms > 0 {
+                crate::identity::now_ms().saturating_sub(first_ms)
+            } else {
+                0
+            };
+            (count, span)
+        };
+        let announce_seen = self.peer_diag(peer_fp).announce_seen_ms > 0;
+        let addr_known = parsed.map(|a| a.port() != 0).unwrap_or(false);
+        DirectFirstInput {
+            endpoint: classify_endpoint(parsed),
+            direct_candidate: direct_online || addr_known || announce_seen,
+            direct_online,
+            relay_online,
+            direct_failures,
+            failure_span_ms,
+            relay_available: relay_allowed(self) || self.peer_relay_enabled(),
+            required: required_privacy(&self.privacy_mode()),
+        }
+    }
+
+    pub fn direct_first_decision(&self, peer_fp: &str) -> DirectFirstDecision {
+        decide_direct_first(&self.adaptive_route_input(peer_fp))
+    }
+
+    /// `true` quando abrir relay é permitido agora. Runtime e discagem devem
+    /// consultar isto antes de `ConnectRelay`; a política não disca sozinha.
+    pub fn relay_fallback_ready(&self, peer_fp: &str) -> bool {
+        self.direct_first_decision(peer_fp).allow_relay
+    }
+
+    fn adaptive_route_candidates_with(
+        &self,
+        peer_fp: &str,
+        policy: DirectFirstDecision,
+    ) -> Vec<RouteCandidate> {
         let mut out = Vec::new();
         let rtt = self.peer_rtt_ms(peer_fp);
         let via_relay_now = self.is_peer_via_relay(peer_fp);
@@ -173,14 +402,19 @@ impl NetworkEngine {
         } else {
             (rtt, None)
         };
-        out.push(RouteCandidate {
-            kind: RouteKind::DirectP2P,
-            privacy: PrivacyTier::Direct,
-            metrics: RouteMetrics {
-                latency_ms: direct_latency,
-                ..Default::default()
-            },
-        });
+        if policy.allow_direct {
+            out.push(RouteCandidate {
+                kind: RouteKind::DirectP2P,
+                privacy: PrivacyTier::Direct,
+                metrics: RouteMetrics {
+                    latency_ms: direct_latency,
+                    ..Default::default()
+                },
+            });
+        }
+        if !policy.allow_relay {
+            return out;
+        }
         if self.peer_relay_enabled()
             && self
                 .online_peer_fps()
@@ -216,6 +450,13 @@ impl NetworkEngine {
         out
     }
 
+    /// Candidatas construídas só com o que foi observado; rota indisponível
+    /// nem entra na lista — e métrica sem medição fica `None`.
+    pub fn adaptive_route_candidates(&self, peer_fp: &str) -> Vec<RouteCandidate> {
+        let policy = self.direct_first_decision(peer_fp);
+        self.adaptive_route_candidates_with(peer_fp, policy)
+    }
+
     /// Rota escolhida pelo Adaptive Delivery para o par, se houver candidata.
     pub fn adaptive_route_pick(&self, peer_fp: &str) -> Option<(RouteKind, RouteScore)> {
         let floor = required_privacy(&self.privacy_mode());
@@ -223,5 +464,20 @@ impl NetworkEngine {
         select_route(&cands, floor)
             .chosen
             .map(|c| (c.kind, score_candidate(c, floor)))
+    }
+
+    /// Retrato completo da decisão para diagnóstico; não abre rota.
+    pub fn adaptive_route_report(&self, peer_fp: &str) -> RouteReport {
+        let input = self.adaptive_route_input(peer_fp);
+        let decision = decide_direct_first(&input);
+        let floor = required_privacy(&self.privacy_mode());
+        let cands = self.adaptive_route_candidates_with(peer_fp, decision);
+        let selected = select_route(&cands, floor);
+        RouteReport {
+            input,
+            decision,
+            chosen: selected.chosen.map(|c| (c.kind, score_candidate(c, floor))),
+            rejected_unsafe: selected.rejected_unsafe,
+        }
     }
 }

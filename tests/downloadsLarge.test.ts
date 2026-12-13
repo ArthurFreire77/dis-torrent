@@ -135,3 +135,22 @@ test('arquivo com falha não mente "Baixado"', () => {
   assert.match(cardRules, /label: 'Tentar de novo'/, 'rótulo honesto')
   assert.match(queue, /if \(ev === 'fail'\) return 'failed'/, 'máquina de estados mantém falha')
 })
+
+test('download grande tem navegador de pastas real no prompt', () => {
+  const prompt = readFileSync('src/components/DownloadDirPrompt.tsx', 'utf8')
+  assert.match(prompt, /services\.downloadDirBrowse\(/, 'lista subpastas de verdade')
+  assert.match(prompt, /services\.downloadDirSet\(browse\.path\)/, 'grava a pasta escolhida')
+  assert.ok(prompt.includes('Trocar pasta'), 'o caminho não é só "Abrir pasta"')
+})
+
+test('Android mostra destino fixo e não finge seletor de pasta', () => {
+  const box = readFileSync('src/components/vault/DownloadTargetBox.tsx', 'utf8')
+  const prompt = readFileSync('src/components/DownloadDirPrompt.tsx', 'utf8')
+  assert.match(box, /isAndroidRuntime\(\)/, 'a caixa conhece a plataforma')
+  assert.ok(box.includes('Downloads do sistema'), 'mostra o destino real do MediaStore')
+  assert.ok(box.includes('Escolher outra pasta não está disponível'), 'não promete o que o Android não faz')
+  assert.ok(prompt.includes('Downloads do sistema (via MediaStore)'), 'prompt também é honesto')
+  assert.ok(prompt.includes('Baixar em Downloads'), 'rótulo confirma o destino fixo')
+  assert.match(target, /target_os = "android"/, 'o Rust separa o caminho Android')
+  assert.match(target, /escolher pasta não se aplica/, 'download_dir_set recusa com mensagem honesta')
+})

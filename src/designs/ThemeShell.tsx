@@ -30,7 +30,7 @@ import {
   type CallPanelSize,
 } from '../services/voiceLayout'
 import { parseVoiceCallId } from '../services/voiceChannelRef'
-import { faseExibida } from '../services/voiceCallPhase'
+import { faseExibida, aguardandoResposta } from '../services/voiceCallPhase'
 import { resolveBootPhase, showBootFallback } from '../services/bootPhase'
 import { windowMembers, LIMITE_MEMBROS } from '../services/memberWindow'
 import ScreenStage from '../components/calls/ScreenStage'
@@ -913,7 +913,7 @@ export default function ThemeShell({ designId }: {designId:string}){
   }
   function saveTurnUrl() {
     const v = turnInput.trim()
-    if (v !== '' && !isValidTurnUrl(v)) { setTurnMsg('formato inválido — use turn:host:porta (ex: turn:seu-vps:3478)'); return }
+    if (v !== '' && !isValidTurnUrl(v)) { setTurnMsg('formato inválido — use turn:host:porta ou turn:usuario:senha@host:porta (ex: turn:seu-vps:3478)'); return }
     try {
       if (v === '') localStorage.removeItem('distorrent:turn_url')
       else localStorage.setItem('distorrent:turn_url', v)
@@ -2117,6 +2117,36 @@ export default function ThemeShell({ designId }: {designId:string}){
 
   const canalVazio = inThisCall && channelCallPeers.filter((p) => !p.eu).length === 0
 
+  // 1:1 sem par é discagem aguardando resposta: não existe rota a diagnosticar.
+  const chamadaColetiva = activeCall ? callManager.isCallCollective() : false
+  const faseChamada = faseExibida({
+    callId: activeCall?.callId,
+    phase: activeCall?.phase,
+    participants: activeCall?.participants,
+    myFp: identity?.fingerprint,
+    invited: activeCall?.invited,
+    accepted: activeCall?.accepted,
+    collective: chamadaColetiva,
+  }) as any
+  const esperandoOutroLado = !!activeCall && aguardandoResposta({
+    callId: activeCall.callId,
+    phase: activeCall.phase,
+    participants: activeCall.participants,
+    myFp: identity?.fingerprint,
+    invited: activeCall.invited,
+    accepted: activeCall.accepted,
+    collective: chamadaColetiva,
+  })
+  const convidadosChamada = activeCall?.invited as { fp: string; nickname?: string }[] | undefined
+  const convidadoPendente = esperandoOutroLado
+    ? (convidadosChamada ?? []).find((i) => !!i.fp && i.fp !== identity?.fingerprint) ?? null
+    : null
+  const convChamada = activeCall ? conversations.find((c) => c.id === activeCall.convId) ?? null : null
+  const aguardandoNome = convChamada?.title
+    || (convidadoPendente ? (nameOfFp(convidadoPendente.fp) || convidadoPendente.nickname) : '')
+    || null
+  const rotaChamada = callManager.getRouteSummary()
+
   async function createThreadFrom(m: StoredMessage) {
     if (!selCommunity || !selConv) { setError('threads são de servidor — abra um canal de comunidade'); return }
     try {
@@ -3137,18 +3167,16 @@ export default function ThemeShell({ designId }: {designId:string}){
               }
               kind={selCallChannel.kind === 'video' ? 'video' : 'voice'}
               inCall={inThisCall}
-              phase={faseExibida({
-                callId: activeCall?.callId,
-                phase: activeCall?.phase,
-                participants: activeCall?.participants,
-                myFp: identity?.fingerprint,
-              }) as any}
+              phase={faseChamada}
               startAt={activeCall?.startAt ?? Date.now()}
               nowMs={nowMs}
               mediaLive={mediaLive}
               ringing={!!activeCall?.ringing}
-              noRoute={!!activeCall?.routeLost && !(activeCall as any)?.relayActive}
-              route={callManager.getRungSummary()}
+              noRoute={!!activeCall?.routeLost && !(activeCall as any)?.relayActive && !esperandoOutroLado}
+              route={rotaChamada.text}
+              routeTitle={rotaChamada.title}
+              relay={!!(activeCall as any)?.relayActive}
+              waitingFor={esperandoOutroLado ? aguardandoNome : null}
               media={
                 <CallTilesGrid
                   tiles={visibleCallTiles}
@@ -3167,7 +3195,7 @@ export default function ThemeShell({ designId }: {designId:string}){
                 />
               }
               peers={channelCallPeers}
-              waitingAlone={canalVazio}
+              waitingAlone={canalVazio && !esperandoOutroLado}
               unavailable={!callsOk ? callsUnavailableDetail : null}
               busy={callViva && !inThisCall}
               notice={notice}
@@ -4031,7 +4059,7 @@ export default function ThemeShell({ designId }: {designId:string}){
                 <span style={{ display: 'block', fontWeight: 800, color: t.heading, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{conversations.find(c=>c.id===activeCall.convId)?.title ?? peerTitle ?? 'Chamada'}</span>
                 {}
                 <span style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2, flexWrap: 'wrap' }}>
-                  <CallPhaseBadge phase={faseExibida({ callId: activeCall.callId, phase: activeCall.phase, participants: activeCall.participants, myFp: identity?.fingerprint }) as any} startAt={activeCall.startAt} nowMs={nowMs} mediaLive={mediaLive} ringing={activeCall.ringing} noRoute={!!activeCall.routeLost && !(activeCall as any)?.relayActive} />
+                  <CallPhaseBadge phase={faseChamada} startAt={activeCall.startAt} nowMs={nowMs} mediaLive={mediaLive} ringing={activeCall.ringing} noRoute={!!activeCall.routeLost && !(activeCall as any)?.relayActive && !esperandoOutroLado} relay={!!(activeCall as any)?.relayActive} waitingFor={esperandoOutroLado ? aguardandoNome : null} />
                 {}
                   <span style={{ fontSize: 11, color: muted, fontFamily: 'JetBrains Mono', fontWeight: 600 }}>{fmtDuration(callDuration)}</span>
                 </span>
@@ -4053,9 +4081,9 @@ export default function ThemeShell({ designId }: {designId:string}){
               >chamada não anônima</span>
             )}
             <span
-              title={callManager.getRungSummary() === 'TURN' ? 'Rota via TURN: os dois estão atrás de CGNAT e o tráfego WebRTC sai pelo servidor TURN' : callManager.getRungSummary() === 'LAN' ? 'Rota direta na rede local' : 'Rota direta via STUN (saiu do NAT)'}
-              style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, background: callManager.getRungSummary() === 'n/d' ? '#3a3a3c' : `${t.green}22`, color: callManager.getRungSummary() === 'n/d' ? muted : t.green, padding: '3px 8px', borderRadius: 99, whiteSpace: 'nowrap' }}
-            >{callManager.getRungSummary() === 'n/d' ? 'sem rota' : `rota ${callManager.getRungSummary()}`}</span>
+              title={rotaChamada.title}
+              style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, background: rotaChamada.tone === 'ok' ? `${t.green}22` : rotaChamada.tone === 'warn' ? `${t.yellow}22` : rotaChamada.tone === 'bad' ? '#3a2323' : '#3a3a3c', color: rotaChamada.tone === 'ok' ? t.green : rotaChamada.tone === 'warn' ? t.yellow : rotaChamada.tone === 'bad' ? '#ff9c9c' : muted, padding: '3px 8px', borderRadius: 99, whiteSpace: 'nowrap' }}
+            >{rotaChamada.text}</span>
             <label htmlFor="call-quality" style={{ fontSize: 11, color: muted, fontWeight: 700, marginLeft: 4 }}>Qualidade</label>
             <select id="call-quality" aria-label="Qualidade da chamada" value={(activeCall.quality as CallQuality | undefined) ?? callQuality} onChange={e => changeQuality(e.target.value as CallQuality)} style={{ background: '#1e1f22', color: t.text, border: `1px solid ${borderColor}`, borderRadius: 6, padding: '4px 6px', fontSize: 11 }}>
               <option value="480p">480p</option>
@@ -4089,7 +4117,11 @@ export default function ThemeShell({ designId }: {designId:string}){
           )}
           {((activeCall.qualityNotice as string | undefined) || qualityError || (activeCall as any)?.relayActive) && (
             <div style={{ background: '#232428', borderBottom: `1px solid ${borderColor}`, padding: '6px 16px', fontSize: 11, color: qualityError ? '#ff9c9c' : t.yellow }} role="status">
-              {qualityError ?? (activeCall.qualityNotice as string) ?? ((activeCall as any)?.relayActive ? `modo compatibilidade ativo (${(activeCall as any)?.relayReason ?? 'relay'}) — áudio via relay (latência alta)` : null)}
+              {qualityError ?? (activeCall.qualityNotice as string) ?? ((activeCall as any)?.relayActive
+                ? (esperandoOutroLado
+                  ? 'modo compatibilidade ativo — aguardando o outro lado; o áudio só começa quando o outro participante também ativar'
+                  : `modo compatibilidade ativo (${(activeCall as any)?.relayReason ?? 'relay'}) — áudio via relay (latência alta)`)
+                : null)}
               {(activeCall as any)?.relayActive && (
                 <button
                   type="button"
@@ -4099,7 +4131,7 @@ export default function ThemeShell({ designId }: {designId:string}){
               )}
             </div>
           )}
-          {!!activeCall.routeLost && !(activeCall as any)?.relayActive && !(activeCall as any)?.nativeMedia && (
+          {!!activeCall.routeLost && !(activeCall as any)?.relayActive && !(activeCall as any)?.nativeMedia && !esperandoOutroLado && (
             <div data-testid="call-route-lost" style={{ background: '#2b2323', borderBottom: `1px solid ${borderColor}`, padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }} role="status">
               <span style={{ flex: '1 1 220px', fontSize: 11, color: '#ffb4b4', lineHeight: 1.45 }}>
                 <strong>Sem rota de mídia.</strong>{' '}
@@ -4595,7 +4627,7 @@ export default function ThemeShell({ designId }: {designId:string}){
             <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: muted, marginBottom: 6 }}>CHAMADAS — QUALIDADE{relayDirectOnly ? '' : ' E TURN'}</div>
             <div style={{ fontSize: 11, color: muted, marginBottom: 8, lineHeight: 1.5 }}>
               Qualidade salva em <span style={{ fontFamily: 'JetBrains Mono' }}>distorrent:call_quality</span>
-              {!relayDirectOnly && <> • TURN em <span style={{ fontFamily: 'JetBrains Mono' }}>distorrent:turn_url</span> (formato <span style={{ fontFamily: 'JetBrains Mono' }}>turn:host:porta</span>)</>}.
+              {!relayDirectOnly && <> • TURN em <span style={{ fontFamily: 'JetBrains Mono' }}>distorrent:turn_url</span> (formato <span style={{ fontFamily: 'JetBrains Mono' }}>turn:usuario:senha@host:porta</span>)</>}.
             </div>
             <label htmlFor="call-quality-pref" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: muted, marginBottom: 6 }}>QUALIDADE PREFERIDA</label>
             <select id="call-quality-pref" aria-label="Qualidade preferida das chamadas" value={callQuality} onChange={e => changeQuality(e.target.value as CallQuality)} style={{ width: '100%', background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 10, padding: '12px 14px', color: text, fontSize: 14, marginBottom: 12 }}>
@@ -4607,12 +4639,12 @@ export default function ThemeShell({ designId }: {designId:string}){
             {qualityError && <div style={{ fontSize: 12, color: '#ff9c9c', marginBottom: 12 }}>{qualityError}</div>}
             {!relayDirectOnly && (
               <>
-                <label htmlFor="turn-url" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: muted, marginBottom: 6 }}>TURN URL (opcional — relay próprio)</label>
+                <label htmlFor="turn-url" style={{ display: 'block', fontSize: 11, fontWeight: 700, color: muted, marginBottom: 6 }}>TURN URL (opcional — relay próprio; credenciais embutidas ou servidor aberto)</label>
                 {!hasRelayConfigured([{ urls: turnInput } as any]) && (
                   <div role="status" style={{ fontSize: 11, color: t.yellow, marginBottom: 8, lineHeight: 1.5 }}>P2P puro: sem relay configurado — chamadas fora da LAN podem falhar em NAT restritivo/4G. Sem servidor público embutido por decisão do projeto.</div>
                 )}
                 <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-                  <input id="turn-url" value={turnInput} onChange={e => { setTurnInput(e.target.value); setTurnMsg(null) }} placeholder="turn:seu-vps:3478" spellCheck={false} autoCapitalize="none" style={{ flex: 1, background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 10, padding: '12px 14px', color: text, fontFamily: 'JetBrains Mono', fontSize: 14 }} />
+                  <input id="turn-url" value={turnInput} onChange={e => { setTurnInput(e.target.value); setTurnMsg(null) }} placeholder="turn:usuario:senha@seu-vps:3478" spellCheck={false} autoCapitalize="none" style={{ flex: 1, background: inputBg, border: `1px solid ${borderColor}`, borderRadius: 10, padding: '12px 14px', color: text, fontFamily: 'JetBrains Mono', fontSize: 14 }} />
                   <button onClick={saveTurnUrl} style={{ background: t.accent, color: '#fff', border: 'none', padding: '0 20px', borderRadius: 10, fontWeight: 800, cursor: 'pointer', fontSize: 14 }}>Salvar</button>
                 </div>
                 {turnMsg && <div style={{ fontSize: 12, color: turnMsg.startsWith('formato') ? '#ff9c9c' : '#8cf5b8', marginBottom: 24 }}>{turnMsg}</div>}

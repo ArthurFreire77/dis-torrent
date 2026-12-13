@@ -24,7 +24,31 @@ pub(super) async fn handle_message(
                     "assinatura da mensagem inválida".into(),
                 ));
             }
-            if engine.store.message_by_id(&env.id)?.is_some() {
+            if let Some(existing) = engine.store.message_by_id(&env.id)? {
+                // Mesmo id com outro conteúdo/conversa/autor é forjado: o Ack
+                // confirmaria uma entrega que nunca aconteceu.
+                if existing.conv_id != env.conv_id
+                    || existing.author_fp != env.author_fp
+                    || existing.body != env.body
+                    || existing.ts != env.ts
+                {
+                    return Err(DistorrentError::Protocol(
+                        "id de mensagem reutilizado em outra conversa".into(),
+                    ));
+                }
+                engine
+                    .cmd_tx
+                    .send(EngineCmd::SendToPeer(
+                        peer_fp.into(),
+                        SecureFrame::Ack { msg_id: env.id },
+                    ))
+                    .ok();
+                return Ok(());
+            }
+            // Apagada só na tela deste lado: confirma para o peer parar de
+            // reenviar, mas não recria bolha vazia nem consome crédito de
+            // introdução de novo a cada retry.
+            if engine.store.is_message_hidden(&env.id) {
                 engine
                     .cmd_tx
                     .send(EngineCmd::SendToPeer(
@@ -185,40 +209,38 @@ pub(super) async fn handle_message(
             engine.diag_update(peer_fp, |d| {
                 d.last_ack_ms = crate::identity::now_ms();
             });
-            if let Some(m) = engine.store.message_by_id(&msg_id)? {
-                if m.direction == "out" {
-                    let ack_ok = match engine
+            let Some(m) = engine.store.message_by_id(&msg_id)? else {
+                return Ok(());
+            };
+            if m.direction == "out" {
+                let ack_ok = match engine
+                    .store
+                    .get_conversation(&m.conv_id)?
+                    .map(|c| (c.kind, c.peer_fp))
+                {
+                    Some((kind, peer)) if kind == "dm" => peer == peer_fp,
+                    Some((kind, _)) if kind == "group" => engine
                         .store
-                        .get_conversation(&m.conv_id)?
-                        .map(|c| (c.kind, c.peer_fp))
-                    {
-                        Some((kind, peer)) if kind == "dm" => peer == peer_fp,
-                        Some((kind, _)) if kind == "group" => engine
-                            .store
-                            .list_group_members(&m.conv_id)?
-                            .iter()
-                            .any(|(fp, _)| fp == peer_fp),
-                        _ => false,
-                    };
-                    if !ack_ok {
-                        return Err(DistorrentError::Protocol(
-                            "Ack de peer não autorizado".into(),
-                        ));
-                    }
+                        .list_group_members(&m.conv_id)?
+                        .iter()
+                        .any(|(fp, _)| fp == peer_fp),
+                    _ => false,
+                };
+                if !ack_ok {
+                    return Err(DistorrentError::Protocol(
+                        "Ack de peer não autorizado".into(),
+                    ));
+                }
+                // Ack atrasado pode chegar depois de `failed` e deve valer; o
+                // que não pode é `read` regredir para `delivered`.
+                if m.status != "read" && m.status != "delivered" {
                     engine.store.set_message_status(&msg_id, "delivered")?;
-                    let is_group = engine
-                        .store
-                        .get_conversation(&m.conv_id)?
-                        .map(|c| c.kind == "group")
-                        .unwrap_or(false);
-                    if !is_group {
-                        engine.store.dequeue_outbox(&msg_id)?;
-                    }
                     let _ = engine.events.send(EngineEvent::MessageStatus {
-                        msg_id,
+                        msg_id: msg_id.clone(),
                         status: "delivered".into(),
                     });
                 }
+                engine.store.dequeue_outbox(&msg_id)?;
             }
         }
 
@@ -429,12 +451,19 @@ pub(super) async fn handle_message(
                 if !ack_ok {
                     return Err(DistorrentError::Protocol("ChannelAck fora do host".into()));
                 }
-                engine.store.set_message_status(&env_id, "delivered")?;
                 engine.store.dequeue_outbox(&env_id)?;
-                let _ = engine.events.send(EngineEvent::MessageStatus {
-                    msg_id: env_id,
-                    status: "delivered".into(),
-                });
+                let status = engine
+                    .store
+                    .message_by_id(&env_id)?
+                    .map(|m| m.status)
+                    .unwrap_or_default();
+                if status != "read" && status != "delivered" {
+                    engine.store.set_message_status(&env_id, "delivered")?;
+                    let _ = engine.events.send(EngineEvent::MessageStatus {
+                        msg_id: env_id,
+                        status: "delivered".into(),
+                    });
+                }
             }
         }
 

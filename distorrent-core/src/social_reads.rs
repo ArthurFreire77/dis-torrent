@@ -21,45 +21,74 @@ impl crate::storage::Store {
         reactor_fp: &str,
         is_super: bool,
     ) -> Result<bool, String> {
+        Ok(self
+            .reaction_toggle_replace(msg_id, conv_id, emoji, reactor_fp, is_super)?
+            .0)
+    }
+
+    /// Um reator tem no máximo uma reação por mensagem: emoji novo troca o anterior.
+    pub fn reaction_toggle_replace(
+        &self,
+        msg_id: &str,
+        conv_id: &str,
+        emoji: &str,
+        reactor_fp: &str,
+        is_super: bool,
+    ) -> Result<(bool, Vec<String>), String> {
         let conn = self.locked();
-        let existing: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM msg_reactions WHERE msg_id=?1 AND emoji=?2 AND reactor_fp=?3",
-                params![msg_id, emoji, reactor_fp],
-                |r| r.get(0),
-            )
-            .optional()
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut stmt = tx
+            .prepare("SELECT emoji FROM msg_reactions WHERE msg_id=?1 AND reactor_fp=?2")
             .map_err(|e| e.to_string())?;
-        let added = existing.is_none();
-        if added {
-            conn.execute(
-                "INSERT OR REPLACE INTO msg_reactions (msg_id, conv_id, emoji, reactor_fp, created_at, is_super)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    msg_id,
-                    conv_id,
-                    emoji,
-                    reactor_fp,
-                    crate::identity::now_ms(),
-                    is_super as i32
-                ],
+        let rows = stmt
+            .query_map(params![msg_id, reactor_fp], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let previous: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+        drop(stmt);
+        let had_target = previous.iter().any(|e| e == emoji);
+        if had_target {
+            tx.execute(
+                "DELETE FROM msg_reactions WHERE msg_id=?1 AND reactor_fp=?2",
+                params![msg_id, reactor_fp],
             )
             .map_err(|e| e.to_string())?;
-        } else {
-            conn.execute(
-                "DELETE FROM msg_reactions WHERE msg_id=?1 AND emoji=?2 AND reactor_fp=?3",
-                params![msg_id, emoji, reactor_fp],
-            )
-            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((false, Vec::new()));
         }
-        Ok(added)
+        tx.execute(
+            "DELETE FROM msg_reactions WHERE msg_id=?1 AND reactor_fp=?2",
+            params![msg_id, reactor_fp],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR REPLACE INTO msg_reactions (msg_id, conv_id, emoji, reactor_fp, created_at, is_super)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                msg_id,
+                conv_id,
+                emoji,
+                reactor_fp,
+                crate::identity::now_ms(),
+                is_super as i32
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((true, previous))
     }
 
     pub fn reactions_for_msg(&self, msg_id: &str) -> Result<Vec<ReactionSummary>, String> {
         let conn = self.locked();
         let mut stmt = conn
             .prepare(
-                "SELECT emoji, reactor_fp, is_super FROM msg_reactions WHERE msg_id=?1 ORDER BY emoji ASC, created_at ASC",
+                "SELECT emoji, reactor_fp, is_super FROM msg_reactions r
+                 WHERE r.msg_id=?1
+                   AND r.rowid = (
+                     SELECT x.rowid FROM msg_reactions x
+                     WHERE x.msg_id=r.msg_id AND x.reactor_fp=r.reactor_fp
+                     ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1
+                   )
+                 ORDER BY emoji ASC, created_at ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -106,8 +135,13 @@ impl crate::storage::Store {
         let conn = self.locked();
         let placeholders = vec!["?"; msg_ids.len()].join(",");
         let sql = format!(
-            "SELECT msg_id, emoji, reactor_fp, is_super FROM msg_reactions
-              WHERE msg_id IN ({placeholders})
+            "SELECT msg_id, emoji, reactor_fp, is_super FROM msg_reactions r
+              WHERE r.msg_id IN ({placeholders})
+                AND r.rowid = (
+                  SELECT x.rowid FROM msg_reactions x
+                  WHERE x.msg_id=r.msg_id AND x.reactor_fp=r.reactor_fp
+                  ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1
+                )
               ORDER BY msg_id, emoji, created_at ASC"
         );
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -179,30 +213,64 @@ impl crate::storage::Store {
         add: bool,
         is_super: bool,
     ) -> Result<bool, String> {
+        Ok(self
+            .reaction_apply_replace_full(msg_id, conv_id, emoji, reactor_fp, add, is_super)?
+            .0)
+    }
+
+    /// Aplica a reação remota mantendo uma única reação por reator.
+    pub fn reaction_apply_replace_full(
+        &self,
+        msg_id: &str,
+        conv_id: &str,
+        emoji: &str,
+        reactor_fp: &str,
+        add: bool,
+        is_super: bool,
+    ) -> Result<(bool, Vec<String>), String> {
         let conn = self.locked();
-        if add {
+        if !add {
             conn.execute(
-                "INSERT OR IGNORE INTO msg_reactions (msg_id, conv_id, emoji, reactor_fp, created_at, is_super)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    msg_id,
-                    conv_id,
-                    emoji,
-                    reactor_fp,
-                    crate::identity::now_ms(),
-                    is_super as i32
-                ],
+                "DELETE FROM msg_reactions WHERE msg_id=?1 AND reactor_fp=?2",
+                params![msg_id, reactor_fp],
             )
             .map_err(|e| e.to_string())?;
-            Ok(true)
-        } else {
-            conn.execute(
-                "DELETE FROM msg_reactions WHERE msg_id=?1 AND emoji=?2 AND reactor_fp=?3",
-                params![msg_id, emoji, reactor_fp],
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(false)
+            return Ok((false, Vec::new()));
         }
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut stmt = tx
+            .prepare(
+                "SELECT emoji FROM msg_reactions
+                 WHERE msg_id=?1 AND reactor_fp=?2 AND emoji<>?3",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![msg_id, reactor_fp, emoji], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?;
+        let previous: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+        drop(stmt);
+        tx.execute(
+            "DELETE FROM msg_reactions WHERE msg_id=?1 AND reactor_fp=?2 AND emoji<>?3",
+            params![msg_id, reactor_fp, emoji],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR IGNORE INTO msg_reactions (msg_id, conv_id, emoji, reactor_fp, created_at, is_super)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                msg_id,
+                conv_id,
+                emoji,
+                reactor_fp,
+                crate::identity::now_ms(),
+                is_super as i32
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((true, previous))
     }
 
     pub fn queue_pending_react(
@@ -242,7 +310,7 @@ impl crate::storage::Store {
         .map_err(|e| e.to_string())?;
         conn.execute(
             "DELETE FROM pending_reacts WHERE peer_fp=?1 AND rowid NOT IN
-             (SELECT rowid FROM pending_reacts WHERE peer_fp=?1 ORDER BY created_at DESC LIMIT 200)",
+             (SELECT rowid FROM pending_reacts WHERE peer_fp=?1 ORDER BY created_at DESC, rowid DESC LIMIT 200)",
             params![peer_fp],
         )
         .map_err(|e| e.to_string())?;
@@ -257,7 +325,7 @@ impl crate::storage::Store {
         let mut stmt = conn
             .prepare(
                 "SELECT conv_id, msg_id, emoji, is_add, is_super FROM pending_reacts
-                 WHERE peer_fp=?1 ORDER BY created_at ASC LIMIT 200",
+                 WHERE peer_fp=?1 ORDER BY created_at ASC, rowid ASC LIMIT 200",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt

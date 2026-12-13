@@ -103,6 +103,22 @@ async fn par_online() -> Par {
         e.set_punch_enabled(false);
         e.start_with_discovery(false).unwrap();
     }
+    // NA mesma máquina o anúncio LAN tornaria o peer alcançável direto; o
+    // cenário aqui é "só relay", então o dial anunciado fica bloqueado.
+    for e in [&a, &b] {
+        assert!(esperar(|| e.listen_port() != 0, 5_000).await);
+    }
+    let lan = local_lan_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "127.0.0.1".into());
+    for (de, para, porta) in [(&a, &fp_b, b.listen_port()), (&b, &fp_a, a.listen_port())] {
+        let mut set = de
+            .direct_maintains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set.insert(format!("{para}@{lan}:{porta}"));
+        set.insert(format!("{para}@127.0.0.1:{porta}"));
+    }
     a.store.set_friend(&fp_b, "B", "accepted").unwrap();
     b.store.set_friend(&fp_a, "A", "accepted").unwrap();
     a.cmd_tx

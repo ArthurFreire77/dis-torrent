@@ -22,6 +22,7 @@ import {
   clampContributionGb,
   contributionLabel,
   deviceStateLabel,
+  effectiveContributionGb,
   formatBytes,
   guardPressure,
   shortDeviceId,
@@ -219,6 +220,7 @@ export function StorageDeviceSettings({
   const ordenados = sortDevices(devices, self?.device_id)
   const nomePorId = new Map(devices.map((d) => [d.device_id, d.name]))
   const dispositivosVivos = aggregated?.devices ?? []
+  const contribuicaoEfetiva = effectiveContributionGb(contribution)
 
   return (
     <div data-testid="storage-device-settings">
@@ -226,17 +228,17 @@ export function StorageDeviceSettings({
       <div style={card}>
         <div style={{ fontSize: 11, color: muted, lineHeight: 1.55, marginBottom: 10 }}>
           Quanto deste aparelho o app pode usar para ajudar a guardar conteúdo da rede. A réplica é
-          opcional e nunca apaga a última cópia conhecida.
+          opcional e nunca apaga a última cópia conhecida. Sem escolha explícita, o padrão é 1 GB.
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
           {PRESETS.map((gb) => (
             <button
               key={gb}
               type="button"
-              aria-pressed={contribution?.configured === true && contribution.gb === gb}
+              aria-pressed={contribuicaoEfetiva === gb}
               disabled={carregando}
               onClick={() => void salvarContribuicao(gb)}
-              style={botao(contribution?.configured === true && contribution.gb === gb)}
+              style={botao(contribuicaoEfetiva === gb)}
             >
               {gb} GB
             </button>

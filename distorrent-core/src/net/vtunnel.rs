@@ -14,6 +14,49 @@ pub const TUN_FRAME_MAX: usize = 512 * 1024;
 pub const TAG_FULL: u8 = 0x01;
 pub const TAG_FRAG: u8 = 0x02;
 
+// Keepalive do túnel: parado, o túnel não se prova sozinho e um lado que
+// reiniciou continua recebendo frames selados numa chave que ninguém tem.
+pub const TUNNEL_KEEPALIVE_MS: i64 = 8_000;
+/// Sonda sem resposta por este tempo: descarta o túnel e renegocia.
+pub const TUNNEL_KEEPALIVE_DEAD_MS: i64 = 60_000;
+
+/// Saúde real de um link de peer, separada de "presença".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkHealth {
+    /// Recebeu frame dentro da janela de keepalive do transporte.
+    Alive,
+    /// Passou de dois keepalives sem frame: ainda pode voltar.
+    Suspect,
+    /// Sem prova de vida suficiente: não dá para entregar por aqui.
+    Dead,
+}
+
+impl LinkHealth {
+    pub fn is_alive(self) -> bool {
+        matches!(self, LinkHealth::Alive)
+    }
+
+    pub fn is_dead(self) -> bool {
+        matches!(self, LinkHealth::Dead)
+    }
+}
+
+/// Retrato da liveness de um peer (sem presença: só prova de tráfego).
+#[derive(Debug, Clone, Copy)]
+pub struct LinkLiveness {
+    pub health: LinkHealth,
+    pub via_relay: bool,
+    pub last_rx_ms: i64,
+    /// Último Pong recebido: prova de ida e volta (não só de recepção).
+    pub last_pong_ms: i64,
+    /// Uplink provado: o peer respondeu ao nosso Ping dentro do ciclo do
+    /// transporte. Sem isso, o link pode estar "só recebendo".
+    pub outbound_proven: bool,
+    pub since_ms: i64,
+    pub rtt_ms: Option<u64>,
+}
+
 pub fn virtual_ipv6(fp: &str) -> Ipv6Addr {
     let h = blake3::hash(format!("distorrent-vtun-v1:{fp}").as_bytes());
     let b = h.as_bytes();
@@ -117,6 +160,8 @@ pub struct TunnelSession {
     pub tx_bytes: AtomicU64,
     last_rx_ms: AtomicI64,
     last_tx_ms: AtomicI64,
+    /// Última sonda de keepalive enviada por nós.
+    last_probe_ms: AtomicI64,
     key: [u8; 32],
     send_ctr: AtomicU64,
     recv: std::sync::Mutex<RecvWindow>,
@@ -130,6 +175,7 @@ impl TunnelSession {
             tx_bytes: AtomicU64::new(0),
             last_rx_ms: AtomicI64::new(0),
             last_tx_ms: AtomicI64::new(0),
+            last_probe_ms: AtomicI64::new(0),
             key,
             send_ctr: AtomicU64::new(1),
             recv: std::sync::Mutex::new(RecvWindow {
@@ -148,25 +194,46 @@ impl TunnelSession {
         if now_ms.saturating_sub(self.created_ms) <= grace_ms {
             return true;
         }
-        if tx <= rx {
-            return true;
-        }
-        now_ms.saturating_sub(tx) <= probe_ms
+        // Ocioso não é sinônimo de vivo: a prova é rx recente ou uma sonda
+        // nossa ainda dentro da janela de resposta. O keepalive recompõe a
+        // prova; sem ele, o túnel devolve o tráfego ao caminho da sessão.
+        tx > 0 && now_ms.saturating_sub(tx) <= probe_ms
     }
 
     pub fn is_dead(&self, now_ms: i64, grace_ms: i64, dead_ms: i64) -> bool {
-        let tx = self.last_tx_ms.load(Ordering::SeqCst);
-        if tx == 0 {
-            return false;
-        }
-        let rx = self.last_rx_ms.load(Ordering::SeqCst);
-        if tx <= rx {
-            return false;
-        }
         if now_ms.saturating_sub(self.created_ms) <= grace_ms {
             return false;
         }
-        now_ms.saturating_sub(tx) > dead_ms
+        // Morte é ausência de *prova recebida*, não de envio: a sonda de
+        // keepalive atualiza o tx e mascararia o túnel morto se a conta fosse
+        // por tx. O keepalive mantém o rx fresco; sem ele, a janela vence.
+        let rx = self.last_rx_ms.load(Ordering::SeqCst);
+        if rx > 0 {
+            return now_ms.saturating_sub(rx) > dead_ms;
+        }
+        // Nunca houve rx: só acusa se já mandamos algo (há o que estar perdido).
+        if self.last_tx_ms.load(Ordering::SeqCst) == 0 {
+            return false;
+        }
+        now_ms.saturating_sub(self.created_ms) > dead_ms
+    }
+
+    /// Hora da última prova de vida recebida (0 = nenhuma ainda).
+    pub fn last_rx_ms(&self) -> i64 {
+        self.last_rx_ms.load(Ordering::SeqCst)
+    }
+
+    /// Sonda devida: sem contato (rx ou sonda) há um intervalo de keepalive.
+    pub fn keepalive_due(&self, now_ms: i64, interval_ms: i64) -> bool {
+        let contato = self
+            .last_rx_ms
+            .load(Ordering::SeqCst)
+            .max(self.last_probe_ms.load(Ordering::SeqCst));
+        contato == 0 || now_ms.saturating_sub(contato) >= interval_ms
+    }
+
+    pub fn note_probe(&self, now_ms: i64) {
+        self.last_probe_ms.store(now_ms, Ordering::SeqCst);
     }
 
     fn mark_rx(&self, now_ms: i64) {
@@ -447,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn tunel_so_carrega_depois_de_provar() {
+    fn tunel_so_carrega_com_prova_recente_e_keepalive() {
         const GRACE: i64 = 8_000;
         const TTL: i64 = 45_000;
         const PROBE: i64 = 10_000;
@@ -458,32 +525,62 @@ mod tests {
         assert!(s.is_proven(t0 + 7_000, GRACE, TTL, PROBE));
 
         assert!(
-            s.is_proven(t0 + 120_000, GRACE, TTL, PROBE),
-            "túnel ocioso não é túnel quebrado"
-        );
-
-        s.seal("eu", "peer", b"msg").unwrap();
-        assert!(
-            s.is_proven(t0, GRACE, TTL, PROBE),
-            "dentro da janela de resposta ainda dá tempo"
-        );
-        assert!(
-            !s.is_proven(t0 + 30_000, GRACE, TTL, PROBE),
-            "enviou e não voltou nada: rota morta, usa o caminho normal"
+            !s.is_proven(t0 + 120_000, GRACE, TTL, PROBE),
+            "ocioso sem prova não é vivo: devolve o tráfego ao caminho normal"
         );
 
         s.mark_rx(crate::identity::now_ms());
-        assert!(s.is_proven(crate::identity::now_ms(), GRACE, TTL, PROBE));
+        assert!(
+            s.is_proven(crate::identity::now_ms(), GRACE, TTL, PROBE),
+            "pong/keepalive recente prova o túnel"
+        );
+
+        let mudo = TunnelSession::new("peer".into(), [4u8; 32]);
+        mudo.seal("eu", "peer", b"msg").unwrap();
+        assert!(
+            mudo.is_proven(crate::identity::now_ms(), GRACE, TTL, PROBE),
+            "dentro da janela de resposta ainda dá tempo"
+        );
+        assert!(
+            !mudo.is_proven(crate::identity::now_ms() + 30_000, GRACE, TTL, PROBE),
+            "enviou e não voltou nada: rota morta, usa o caminho normal"
+        );
     }
 
     #[test]
-    fn tunel_so_e_morto_quando_envio_nao_volta_no_prazo() {
+    fn sonda_do_keepalive_e_agendada_e_reprova_o_tunel() {
+        let s = TunnelSession::new("peer".into(), [6u8; 32]);
+        let t0 = crate::identity::now_ms();
+
+        assert!(
+            s.keepalive_due(t0, TUNNEL_KEEPALIVE_MS),
+            "sem contato ainda, a primeira sonda é devida"
+        );
+        s.note_probe(t0);
+        assert!(
+            !s.keepalive_due(t0 + 1_000, TUNNEL_KEEPALIVE_MS),
+            "sonda recém-enviada não repete na hora"
+        );
+        assert!(s.keepalive_due(t0 + TUNNEL_KEEPALIVE_MS + 1, TUNNEL_KEEPALIVE_MS));
+
+        s.mark_rx(t0);
+        assert!(
+            !s.keepalive_due(t0 + TUNNEL_KEEPALIVE_MS - 1, TUNNEL_KEEPALIVE_MS),
+            "rx recente dispensa sonda"
+        );
+    }
+
+    #[test]
+    fn tunel_morre_por_falta_de_prova_recebida() {
         const GRACE: i64 = 8_000;
-        const DEAD: i64 = 120_000;
+        const DEAD: i64 = 60_000;
 
         let ocioso = TunnelSession::new("peer".into(), [7u8; 32]);
         let t0 = crate::identity::now_ms();
-        assert!(!ocioso.is_dead(t0 + 3_600_000, GRACE, DEAD));
+        assert!(
+            !ocioso.is_dead(t0 + 3_600_000, GRACE, DEAD),
+            "nunca enviei nada: não há prova pendente para acusar"
+        );
 
         let mudo = TunnelSession::new("peer".into(), [8u8; 32]);
         mudo.seal("eu", "peer", b"msg").unwrap();
@@ -497,21 +594,38 @@ mod tests {
             "mandei e nada voltou no prazo: renegocia"
         );
 
+        // A sonda de keepalive atualiza o tx; se a morte fosse medida por
+        // envio, um túnel morto se manteria "vivo" para sempre.
         let vivo = TunnelSession::new("peer".into(), [9u8; 32]);
-        vivo.seal("eu", "peer", b"msg").unwrap();
         vivo.mark_rx(crate::identity::now_ms());
-        assert!(!vivo.is_dead(crate::identity::now_ms() + DEAD * 5, GRACE, DEAD));
+        vivo.seal("eu", "peer", b"keepalive").unwrap();
+        assert!(
+            !vivo.is_dead(crate::identity::now_ms() + 30_000, GRACE, DEAD),
+            "rx recente mantém vivo mesmo com tráfego saindo"
+        );
+        assert!(
+            vivo.is_dead(crate::identity::now_ms() + DEAD + 1_000, GRACE, DEAD),
+            "rx congelado além do prazo é morte, mesmo com keepalive saindo"
+        );
     }
 
     #[test]
-    fn tunel_ocioso_nao_e_derrubado_mas_mudo_e() {
+    fn tunel_sem_prova_nao_carrega_e_rx_velho_morre() {
         const GRACE: i64 = 8_000;
         const TTL: i64 = 45_000;
         const PROBE: i64 = 10_000;
+        const DEAD: i64 = 60_000;
         let s = TunnelSession::new("peer".into(), [5u8; 32]);
         let t0 = crate::identity::now_ms();
 
-        assert!(s.is_proven(t0 + 600_000, GRACE, TTL, PROBE));
+        assert!(
+            !s.is_proven(t0 + 600_000, GRACE, TTL, PROBE),
+            "sem keepalive nem rx, o túnel não carrega (mas também não foi provado morto)"
+        );
+        assert!(
+            !s.is_dead(t0 + 600_000, GRACE, DEAD),
+            "ocioso não é morto: não há sonda pendente para acusar"
+        );
 
         s.seal("eu", "peer", b"x").unwrap();
         let agora = crate::identity::now_ms();
@@ -520,6 +634,14 @@ mod tests {
         s.mark_rx(agora);
         assert!(s.is_proven(agora, GRACE, TTL, PROBE));
         assert!(s.is_proven(agora + 30_000, GRACE, TTL, PROBE));
+        assert!(
+            !s.is_dead(agora + DEAD - 1_000, GRACE, DEAD),
+            "dentro do prazo ainda dá tempo do keepalive voltar"
+        );
+        assert!(
+            s.is_dead(agora + DEAD + 1_000, GRACE, DEAD),
+            "rx congelado além do prazo: a manutenção descarta e renegocia"
+        );
     }
 
     #[test]

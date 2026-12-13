@@ -1,4 +1,22 @@
 import type { NetDiag, NetworkState, PeerView, RelayLegStatus, RelayModeInfo } from './models'
+import { maskCandidateAddress } from './callConnectivity.ts'
+
+/** Resumo estrutural de uma conexão de mídia; evita importar o callManager aqui. */
+export interface CallIceSummary {
+  fp: string
+  connectionState?: string
+  iceConnectionState?: string
+  iceGatheringState?: string
+  localCandidateTypes?: string
+  remoteCandidateTypes?: string
+  localCandidateCount?: number
+  remoteCandidateCount?: number
+  pairStates?: string
+  selectedPair?: string | null
+  selectedPairAddress?: string | null
+  routeHint?: string | null
+  iceConfig?: string | null
+}
 
 export const stateLabel: Record<NetworkState, string> = {
   CONNECTED: 'CONECTADO',
@@ -27,6 +45,7 @@ export function buildDiagReport(args: {
   kind: string
   redactSensitive?: boolean
   relayMode?: Pick<RelayModeInfo, 'mode' | 'effective_mode' | 'relay_enabled'> | null
+  calls?: CallIceSummary[]
 }): string {
   const redact = args.redactSensitive === true
   const lines: string[] = []
@@ -64,6 +83,30 @@ export function buildDiagReport(args: {
       if (stuck) lines.push('  → rota direta ainda não estabelecida; firewall, NAT ou endpoint indisponível podem explicar as falhas')
       if (p.last_relay_error) lines.push(`  relay: ${redact ? 'falha observada (detalhe de rede ocultado)' : p.last_relay_error} (${p.relay_attempts ?? 0} tentativas)`)
       if (p.announce_seen_ms && Date.now() - p.announce_seen_ms < 10 * 60 * 1000) lines.push('  announce do peer visto há pouco')
+    }
+  }
+  lines.push('chamadas (ICE):')
+  const calls = args.calls ?? []
+  if (calls.length === 0) {
+    lines.push('- (nenhuma conexão de mídia WebRTC ativa)')
+  } else {
+    for (const [index, c] of calls.entries()) {
+      const name = redact ? `peer ${index + 1}` : shortFp(c.fp)
+      lines.push(`- ${name}: ice=${c.iceConnectionState ?? '?'} · conexão=${c.connectionState ?? '?'} · coleta=${c.iceGatheringState || '?'}`)
+      const locais = c.localCandidateTypes ?? 'nenhum'
+      const remotos = c.remoteCandidateTypes ?? 'nenhum'
+      lines.push(`  candidatos: locais ${locais} (${c.localCandidateCount ?? 0}) · remotos ${remotos} (${c.remoteCandidateCount ?? 0})`)
+      if (c.pairStates) lines.push(`  pares ICE: ${c.pairStates}`)
+      if (c.selectedPair) {
+        const endereco = c.selectedPairAddress
+          ? ` (${redact ? maskCandidateAddress(c.selectedPairAddress) : c.selectedPairAddress})`
+          : ''
+        lines.push(`  par selecionado: ${c.selectedPair}${endereco}`)
+      } else {
+        lines.push('  par selecionado: nenhum')
+      }
+      if (c.iceConfig) lines.push(`  configuração ICE: ${c.iceConfig}`)
+      if (c.routeHint) lines.push(`  diagnóstico: ${c.routeHint}`)
     }
   }
   lines.push(`relay (${args.legs.length}):`)

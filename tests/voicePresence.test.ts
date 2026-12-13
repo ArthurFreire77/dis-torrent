@@ -64,7 +64,7 @@ test('canal vazio espera para sempre (sem teto de postergações)', () => {
   assert.match(trecho, /this\.connectWatchdogGrants = 0/, 'zera o contador em vez de esgotar')
   assert.match(
     trecho,
-    /this\.pcs\.size === 0 && st\.callId\.startsWith\('voice-'\)/,
+    /this\.pcs\.size === 0 && this\.isCollectiveCall\(st\)/,
     'canal vazio reagenda sem falhar',
   )
   assert.doesNotMatch(trecho, /ninguém conectou a mídia ainda/, 'não declara desistência')
@@ -73,7 +73,7 @@ test('canal vazio espera para sempre (sem teto de postergações)', () => {
 test('canal de voz COM gente e sem conexão para de fingir e oferece ação (era o Conectando… infinito)', () => {
   const bloco = manager.slice(manager.indexOf('private onConnectWatchdogFire'))
   const trecho = bloco.slice(0, 3200)
-  assert.match(trecho, /participants/, 'olha quem está na call antes de reagendar')
+  assert.match(trecho, /outrosParticipantes\(st\)/, 'olha quem está na call antes de reagendar')
   assert.match(trecho, /setRouteLost\(true\)/, 'assume "sem rota" em vez de girar em Conectando…')
   assert.match(trecho, /sozinho/, 'separa explicitamente o caso canal vazio')
   assert.doesNotMatch(trecho, /applyPhase\('reconnect-timeout'\)/, 'canal de voz não vira falha terminal nem expulsa ninguém')

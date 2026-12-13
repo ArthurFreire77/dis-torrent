@@ -38,7 +38,8 @@ export function StickerCard({
   onToast?: (message: string) => void
 }) {
   const [localUrl, setLocalUrl] = useState('')
-  const [requested, setRequested] = useState(false)
+  const [visible, setVisible] = useState(false)
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [audioUrl, setAudioUrl] = useState('')
@@ -53,16 +54,31 @@ export function StickerCard({
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const urlRef = useRef('')
   const audioUrlRef = useRef('')
+  const boxRef = useRef<HTMLDivElement | null>(null)
 
   const video = isVideoSticker(meta)
   const shownUrl = imageUrl || localUrl
 
+  // Carrega sozinho ao ficar visível; o download continua sob demanda do swarm.
   useEffect(() => {
-    if (imageUrl || !requested) return
+    const el = boxRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') { setVisible(true); return }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '200px' })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (imageUrl || urlRef.current || !visible) return
     let alive = true
     setLoading(true)
     setError(null)
-    void loadStickerSwarmBlob(meta.image)
+    void loadStickerSwarmBlob(meta.image, loadAttempt > 0)
       .then((blob) => {
         if (!alive) return
         const ext = meta.image.name.split('.').pop() ?? ''
@@ -80,7 +96,7 @@ export function StickerCard({
         urlRef.current = ''
       }
     }
-  }, [imageUrl, meta.image.file_id, meta.image.name, requested])
+  }, [imageUrl, meta.image.file_id, meta.image.name, visible, loadAttempt])
 
   useEffect(() => () => {
     try { audioRef.current?.pause() } catch { }
@@ -157,7 +173,7 @@ export function StickerCard({
     setAudioBusy(true)
     setAudioError(null)
     try {
-      const blob = await loadStickerSwarmBlob(meta.audio)
+      const blob = await loadStickerSwarmBlob(meta.audio, !!audioError)
       const url = URL.createObjectURL(blob)
       audioUrlRef.current = url
       setAudioUrl(url)
@@ -209,7 +225,7 @@ export function StickerCard({
 
   return (
     <div style={{ marginTop: 6, display: 'inline-flex', flexDirection: 'column', gap: 5, maxWidth: 220 }}>
-      <div style={{ position: 'relative', width: 180, maxWidth: '100%', minHeight: 100 }}>
+      <div ref={boxRef} style={{ position: 'relative', width: 180, maxWidth: '100%', minHeight: 100 }}>
         {shownUrl ? (
           video ? (
             <video
@@ -230,23 +246,39 @@ export function StickerCard({
               style={{ width: 180, maxWidth: '100%', maxHeight: 180, objectFit: 'contain', borderRadius: 10, display: 'block', background: 'rgba(0,0,0,.16)' }}
             />
           )
-        ) : !requested ? (
-          <button
-            type="button"
-            onClick={() => setRequested(true)}
-            title="Buscar esta figurinha do swarm (ação explícita)"
-            style={{ ...pillStyle(pal, pal.accent), width: 180, height: 100, justifyContent: 'center', borderRadius: 10, borderStyle: 'dashed' }}
-          >
-            <Icon d={Icons.download} size={13} />
-            Ver figurinha
-          </button>
-        ) : (
+        ) : !visible && !error ? (
+          <div style={{
+            width: 180, height: 100, borderRadius: 10, background: pal.input,
+            border: `1px dashed ${pal.border}`, color: pal.muted,
+            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5, fontSize: 11, textAlign: 'center', padding: 8,
+          }}>
+            <Icon d={Icons.sticker} size={13} />
+            figurinha
+          </div>
+        ) : !error || loading ? (
           <div style={{
             width: 180, height: 100, borderRadius: 10, background: pal.input,
             border: `1px dashed ${pal.border}`, color: pal.muted,
             display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, textAlign: 'center', padding: 8,
           }}>
-            {loading ? 'carregando figurinha…' : error ?? 'figurinha indisponível'}
+            carregando figurinha…
+          </div>
+        ) : (
+          <div style={{
+            width: 180, height: 100, borderRadius: 10, background: pal.input,
+            border: `1px dashed ${pal.border}`, color: pal.muted,
+            display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center', justifyContent: 'center', fontSize: 11, textAlign: 'center', padding: 8,
+          }}>
+            <span>{error ?? 'figurinha indisponível'}</span>
+            <button
+              type="button"
+              onClick={() => { setError(null); setLoadAttempt((n) => n + 1) }}
+              title="Tentar baixar a figurinha de novo"
+              style={{ ...pillStyle(pal, pal.accent), borderRadius: 8 }}
+            >
+              <Icon d={Icons.download} size={11} />
+              Tentar de novo
+            </button>
           </div>
         )}
         {error && shownUrl && (

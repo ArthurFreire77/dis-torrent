@@ -4,6 +4,15 @@
 
 use super::*;
 
+/// Sem nenhum aceite em 40 s o chamador recebe um evento honesto de
+/// "sem resposta" (a UI desiste aos 45 s; o core não pode esperar para sempre).
+const CALL_RING_TIMEOUT_MS: u64 = 40_000;
+
+/// Chamadas encerradas por mim ficam marcadas: um invite repetido (retry do
+/// outro lado ou frame atrasado) não pode voltar a tocar.
+const CALL_ABANDONED_PREFIX: &str = "call.abandoned.";
+const CALL_ABANDONED_MAX: usize = 64;
+
 impl NetworkEngine {
     fn remember_call_target(&self, call_id: &str, fp: &str) {
         if call_id.is_empty() || fp.is_empty() {
@@ -33,6 +42,144 @@ impl NetworkEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(call_id);
+    }
+
+    /// O alvo do toque ainda não confirmou (aceite) nem desistiu.
+    pub(super) fn call_target_is_pending(&self, call_id: &str, fp: &str) -> bool {
+        self.remembered_call_targets(call_id)
+            .iter()
+            .any(|f| f == fp)
+    }
+
+    /// Aceite/recusa encerram a espera daquele alvo; sem isto o timeout de
+    /// toque dispararia depois de a chamada já estar andando.
+    pub(super) fn forget_call_target(&self, call_id: &str, fp: &str) {
+        let mut map = self.call_targets.lock().unwrap_or_else(|e| e.into_inner());
+        let vazio = match map.get_mut(call_id) {
+            Some(alvos) => {
+                alvos.retain(|f| f != fp);
+                alvos.is_empty()
+            }
+            None => false,
+        };
+        if vazio {
+            map.remove(call_id);
+        }
+    }
+
+    /// Registra que esta chamada acabou aqui: um toque repetido do outro lado
+    /// recebe recusa em vez de fazer a campainha tocar de novo.
+    fn remember_abandoned_call(&self, call_id: &str) {
+        if call_id.is_empty() {
+            return;
+        }
+        let chave = format!("{CALL_ABANDONED_PREFIX}{call_id}");
+        let _ = self
+            .store
+            .kv_set(&chave, &crate::identity::now_ms().to_string());
+        let Ok(mut lista) = self.store.kv_list_prefix(CALL_ABANDONED_PREFIX) else {
+            return;
+        };
+        if lista.len() <= CALL_ABANDONED_MAX {
+            return;
+        }
+        lista.sort_by_key(|(_, v)| v.parse::<i64>().unwrap_or(0));
+        let sobra = lista.len() - CALL_ABANDONED_MAX;
+        for (k, _) in lista.into_iter().take(sobra) {
+            let _ = self.store.kv_delete(&k);
+        }
+    }
+
+    pub(super) fn call_was_abandoned(&self, call_id: &str) -> bool {
+        !call_id.is_empty()
+            && self
+                .store
+                .kv_get(&format!("{CALL_ABANDONED_PREFIX}{call_id}"))
+                .is_some()
+    }
+
+    /// O peer pode falar por esta chamada? Vale participante, host, o alvo do
+    /// toque (memória ou `conv_id` da chamada que abri) e canal/voz autorizados.
+    /// Um terceiro não injeta SDP nem derruba a chamada dos outros.
+    pub(super) fn call_signal_authorized(&self, call_id: &str, peer_fp: &str) -> bool {
+        if self.voice_signal_allowed(call_id, peer_fp) {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        if self.voice_is_native(call_id, peer_fp) {
+            return true;
+        }
+        if self.store.is_in_call(call_id, peer_fp) {
+            return true;
+        }
+        let host = match self.store.get_call_host(call_id) {
+            Ok(host) => host,
+            Err(_) => return false,
+        };
+        if self.store.is_in_call(call_id, &self.identity.fingerprint) {
+            if self
+                .remembered_call_targets(call_id)
+                .iter()
+                .any(|f| f == peer_fp)
+            {
+                return true;
+            }
+            // Chamada criada por mim para este peer (`conv_id`): o convidado
+            // pode responder antes de entrar na lista de participantes.
+            return self
+                .store
+                .open_calls_targeting(&self.identity.fingerprint, peer_fp)
+                .map(|ids| ids.iter().any(|id| id == call_id))
+                .unwrap_or(false);
+        }
+        match host {
+            Some(host) => host == peer_fp,
+            // Sem linha de chamada não há estado a proteger: offer/ICE
+            // pré-aceite e sessão nativa antiga seguem para a mídia.
+            None => true,
+        }
+    }
+
+    /// Timeout de toque: se o alvo não aceitou (nem recusou) em N segundos,
+    /// avisa o chamador local e tira o invite da fila para não tocar depois.
+    fn spawn_call_ring_timeout(self: &Arc<Self>, call_id: &str, target_fp: &str) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let engine = Arc::clone(self);
+        let call_id = call_id.to_string();
+        let target_fp = target_fp.to_string();
+        handle.spawn(async move {
+            Self::ring_timeout_wait(engine, call_id, target_fp, CALL_RING_TIMEOUT_MS).await;
+        });
+    }
+
+    pub(super) async fn ring_timeout_wait(
+        engine: Arc<Self>,
+        call_id: String,
+        target_fp: String,
+        espera_ms: u64,
+    ) {
+        tokio::time::sleep(std::time::Duration::from_millis(espera_ms)).await;
+        if !engine
+            .store
+            .is_in_call(&call_id, &engine.identity.fingerprint)
+        {
+            return;
+        }
+        if !engine.call_target_is_pending(&call_id, &target_fp) {
+            return;
+        }
+        engine.purge_pending_call(&target_fp, &call_id);
+        engine.forget_call_target(&call_id, &target_fp);
+        let _ = engine.events.send(EngineEvent::CallRejected {
+            call_id,
+            from_fp: target_fp,
+            reason: format!(
+                "sem resposta em {}s — o toque não foi atendido",
+                espera_ms / 1000
+            ),
+        });
     }
 
     pub fn call_invite(self: &Arc<Self>, target_fp: &str, kind: &str) -> Result<String> {
@@ -88,6 +235,7 @@ impl NetworkEngine {
                 },
             )?;
         }
+        self.spawn_call_ring_timeout(&call_id, target_fp);
         Ok(call_id)
     }
 
@@ -122,6 +270,16 @@ impl NetworkEngine {
         self.is_accepted_friend(peer_fp) || self.calls_from_strangers_allowed()
     }
 
+    /// SDP/ICE não alteram o roster; exigem vínculo social (ou participação)
+    /// para barrar injeção de terceiros, mas toleram o roster defasado do
+    /// mesh em grupo quando um membro novo recebe offer de quem já estava.
+    pub(super) fn call_media_signal_allowed(&self, call_id: &str, peer_fp: &str) -> bool {
+        if self.call_signal_authorized(call_id, peer_fp) {
+            return true;
+        }
+        !self.is_blocked(peer_fp) && self.is_social_contact(peer_fp)
+    }
+
     pub fn call_ring_retry(&self, call_id: &str, target_fp: &str, kind: &str) -> Result<()> {
         self.call_ring_retry_ctx(call_id, target_fp, kind, false)
     }
@@ -149,6 +307,10 @@ impl NetworkEngine {
             return Err(DistorrentError::Protocol(
                 "só amigos aceitos podem ligar".into(),
             ));
+        }
+        // Alvo que já aceitou (ou cuja espera expirou) não pode voltar a tocar.
+        if !self.call_target_is_pending(call_id, target_fp) {
+            return Ok(());
         }
         self.remember_call_target(call_id, target_fp);
         self.queue_or_send_call_frame(
@@ -194,6 +356,10 @@ impl NetworkEngine {
         if !self.store.is_in_call(call_id, &self.identity.fingerprint) {
             self.store.end_call(call_id)?;
         }
+        // O retry do outro lado pode reenviar o invite logo depois da recusa:
+        // fica marcado e nada que ainda estava parado sai na reconexão.
+        self.remember_abandoned_call(call_id);
+        self.purge_pending_call(from_fp, call_id);
         self.queue_or_send_call_frame(
             from_fp,
             SecureFrame::CallReject {
@@ -207,6 +373,10 @@ impl NetworkEngine {
     pub fn call_end(&self, call_id: &str) -> Result<()> {
         #[cfg(target_os = "linux")]
         self.forget_held_call(call_id);
+        // Nada de invite/offer parado para ESTA chamada sobrevive ao fim: era
+        // isso que fazia o outro lado tocar depois de a chamada já ter morrido.
+        self.purge_pending_call_everywhere(call_id);
+        self.remember_abandoned_call(call_id);
         let participantes = self.store.call_participants(call_id).unwrap_or_default();
         // O alvo do toque ainda NÃO é participante: sem avisar, ele segue tocando.
         let alvos = self.remembered_call_targets(call_id);
@@ -295,6 +465,7 @@ impl NetworkEngine {
                     },
                 )?;
             }
+            self.spawn_call_ring_timeout(call_id, target_fp);
             return Ok(());
         }
         let _ = self.store.join_call(call_id, fp);

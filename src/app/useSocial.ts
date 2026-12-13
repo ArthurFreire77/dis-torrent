@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { services } from '../services'
+import { cancelPendingMessage, isPendingMessageId } from '../services/pendingMessageCancel'
 import type {
   EmojiView,
   MsgMetaView,
@@ -139,7 +140,13 @@ export function useMessageActions(onChanged?: (ids: string[]) => void) {
     busy, error, setError,
     toggleReaction: (convId: string, msgId: string, emoji: string) => run([msgId], () => services.react(convId, msgId, emoji)),
     edit: (convId: string, msgId: string, body: string) => run([msgId], () => services.editMessage(convId, msgId, body)),
-    remove: (convId: string, msgId: string) => run([msgId], () => services.deleteMessage(convId, msgId)),
+    remove: (convId: string, msgId: string) => {
+      if (isPendingMessageId(msgId)) {
+        cancelPendingMessage(msgId)
+        return Promise.resolve(true)
+      }
+      return run([msgId], () => services.deleteMessage(convId, msgId))
+    },
     setPinned: (convId: string, msgId: string, pinned: boolean) => run([msgId], () => services.pin(convId, msgId, pinned)),
     linkReply: (convId: string, msgId: string, replyTo: string) => run([msgId], () => services.reply(convId, msgId, replyTo)),
     forward: (srcMsgId: string, conv: string, channel: string, label: string) => run([srcMsgId], () => services.forward(srcMsgId, conv, channel, label)),

@@ -47,6 +47,8 @@ pub const RELAY_PING_TIMEOUT: Duration = Duration::from_secs(45);
 /// Tempo para o primeiro frame chegar depois de o link ficar online. Passou
 /// disso sem receber nada, o par não está vivo (ver `peer_alive`).
 pub const FIRST_FRAME_GRACE: Duration = Duration::from_secs(15);
+/// Presença guardada há mais que isso não decide "online": pede o quadro.
+pub const PRESENCE_PULL_STALE_MS: i64 = 60_000;
 pub const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(90);
 pub const RELAY_DIAL_ATTEMPT: Duration = Duration::from_secs(20);
 /// Janela em que o relay espera uma rota direta antes de discar no primeiro ciclo.
@@ -636,6 +638,9 @@ pub struct PeerDiagInfo {
     pub send_gave_up: u64,
     pub last_seen_ms: i64,
     pub last_rx_ms: i64,
+    /// Último Pong: prova de ida e volta (recebeu nosso Ping). `last_rx` só
+    /// prova que o peer fala; um uplink morto continua parecendo vivo.
+    pub last_pong_ms: i64,
     pub last_ack_ms: i64,
 }
 
@@ -833,6 +838,9 @@ mod resource_manager_tests;
 
 #[cfg(test)]
 mod peer_liveness_tests;
+#[cfg(test)]
+#[path = "engine/presence_sync_tests.rs"]
+mod presence_sync_tests;
 mod room_announce;
 #[cfg(test)]
 mod room_announce_tests;
@@ -2540,16 +2548,46 @@ impl NetworkEngine {
         }
     }
 
+    /// Quadro que este aparelho publica. Sem linha de presença ainda (app
+    /// acabou de subir) o estado honesto é online, nunca um offline falso.
+    pub fn self_presence_view(&self) -> crate::social::PresenceView {
+        let mut p = self
+            .store
+            .presence_get_live(&self.identity.fingerprint)
+            .unwrap_or_default();
+        if p.updated_at <= 0 || p.status.is_empty() {
+            p.fp = self.identity.fingerprint.clone();
+            p.status = "online".into();
+            p.updated_at = crate::identity::now_ms();
+        }
+        p
+    }
+
     pub fn announce_presence(&self) {
-        let Ok(p) = self.store.presence_get_live(&self.identity.fingerprint) else {
-            return;
-        };
+        let p = self.self_presence_view();
         for fp in self.online_peer_fps() {
             let Some(frame) = self.presence_frame_for(&fp, &p) else {
                 continue;
             };
             self.cmd_tx.send(EngineCmd::SendToPeer(fp, frame)).ok();
         }
+    }
+
+    /// Pede o quadro atual do peer. Presença não pode depender só do anúncio
+    /// do outro lado: um frame perdido o deixava offline até reabrir o app.
+    pub fn query_presence(&self, fp: &str) {
+        if fp.is_empty() || fp == self.identity.fingerprint || self.is_blocked(fp) {
+            return;
+        }
+        if !self.is_social_contact(fp) {
+            return;
+        }
+        self.cmd_tx
+            .send(EngineCmd::SendToPeer(
+                fp.to_string(),
+                SecureFrame::PresencePing,
+            ))
+            .ok();
     }
 }
 
@@ -2923,6 +2961,11 @@ fn short_diag_err(s: &str) -> String {
         t.truncate(120);
     }
     t
+}
+
+/// Sem linha (`updated_at <= 0`) ou antiga: o anúncio do peer se perdeu.
+fn presence_record_stale(updated_at: i64, now: i64) -> bool {
+    updated_at <= 0 || now.saturating_sub(updated_at) >= PRESENCE_PULL_STALE_MS
 }
 
 fn drop_link_if_dead(engine: &Arc<NetworkEngine>, fp: &str) {

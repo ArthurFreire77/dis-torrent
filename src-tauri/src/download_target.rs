@@ -47,13 +47,22 @@ fn valid_dir(path: &Path) -> bool {
 }
 
 pub(crate) fn target_dir_with_store(app: &AppHandle, store: &Store) -> Result<PathBuf, String> {
-    if let Some(p) = store.kv_get(KV_DIR) {
-        let path = PathBuf::from(p);
-        if valid_dir(&path) {
-            return Ok(path);
-        }
+    #[cfg(target_os = "android")]
+    {
+        // Android ignora a pasta escolhida: o arquivo sai pelo MediaStore.
+        let _ = store;
+        return default_dir(app);
     }
-    default_dir(app)
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(p) = store.kv_get(KV_DIR) {
+            let path = PathBuf::from(p);
+            if valid_dir(&path) {
+                return Ok(path);
+            }
+        }
+        return default_dir(app);
+    }
 }
 
 /// Pasta efetiva: a escolhida pelo usuário, se ainda existir; senão Downloads.
@@ -83,27 +92,38 @@ pub(crate) fn download_dir_set(
     path: String,
     state: State<AppState>,
 ) -> Result<DownloadDirView, String> {
-    let p = PathBuf::from(path.trim());
-    if !p.is_absolute() {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, path, state);
         return Err(
-            "escolha uma pasta com caminho completo (ex.: C:\\Users\\você\\Downloads)".into(),
+            "no Android o arquivo é salvo em Downloads do sistema (MediaStore); escolher pasta não se aplica"
+                .into(),
         );
     }
-    if !valid_dir(&p) {
-        return Err(format!("a pasta {} não existe", p.display()));
+    #[cfg(not(target_os = "android"))]
+    {
+        let p = PathBuf::from(path.trim());
+        if !p.is_absolute() {
+            return Err(
+                "escolha uma pasta com caminho completo (ex.: C:\\Users\\você\\Downloads)".into(),
+            );
+        }
+        if !valid_dir(&p) {
+            return Err(format!("a pasta {} não existe", p.display()));
+        }
+        // Teste real de escrita: pasta somente-leitura falharia só no fim do download.
+        let probe = p.join(format!(".distorrent-write-{}", std::process::id()));
+        std::fs::write(&probe, b"ok")
+            .map_err(|e| format!("sem permissão para gravar em {}: {e}", p.display()))?;
+        let _ = std::fs::remove_file(&probe);
+        let store = open_store(&state)?;
+        store.kv_set(KV_DIR, &p.to_string_lossy()).map_err(err)?;
+        let is_default = default_dir(&app).map(|d| d == p).unwrap_or(false);
+        return Ok(DownloadDirView {
+            dir: p.to_string_lossy().to_string(),
+            is_default,
+        });
     }
-    // Teste real de escrita: pasta somente-leitura falharia só no fim do download.
-    let probe = p.join(format!(".distorrent-write-{}", std::process::id()));
-    std::fs::write(&probe, b"ok")
-        .map_err(|e| format!("sem permissão para gravar em {}: {e}", p.display()))?;
-    let _ = std::fs::remove_file(&probe);
-    let store = open_store(&state)?;
-    store.kv_set(KV_DIR, &p.to_string_lossy()).map_err(err)?;
-    let is_default = default_dir(&app).map(|d| d == p).unwrap_or(false);
-    Ok(DownloadDirView {
-        dir: p.to_string_lossy().to_string(),
-        is_default,
-    })
 }
 
 #[tauri::command]
@@ -111,13 +131,26 @@ pub(crate) fn download_dir_reset(
     app: AppHandle,
     state: State<AppState>,
 ) -> Result<DownloadDirView, String> {
-    let store = open_store(&state)?;
-    let _ = store.kv_delete(KV_DIR);
-    let dir = default_dir(&app)?;
-    Ok(DownloadDirView {
-        dir: dir.to_string_lossy().to_string(),
-        is_default: true,
-    })
+    #[cfg(target_os = "android")]
+    {
+        // Não apaga o KV: a escolha feita noutra plataforma fica preservada.
+        let _ = state;
+        let dir = default_dir(&app)?;
+        return Ok(DownloadDirView {
+            dir: dir.to_string_lossy().to_string(),
+            is_default: true,
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let store = open_store(&state)?;
+        let _ = store.kv_delete(KV_DIR);
+        let dir = default_dir(&app)?;
+        return Ok(DownloadDirView {
+            dir: dir.to_string_lossy().to_string(),
+            is_default: true,
+        });
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -144,40 +177,51 @@ fn drives() -> Vec<String> {
 
 #[tauri::command]
 pub(crate) fn download_dir_browse(path: Option<String>) -> Result<BrowseView, String> {
-    let atual = match path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
-        Some(p) => {
-            let pb = PathBuf::from(&p);
-            if !pb.is_dir() {
-                return Err(format!("a pasta {p} não existe"));
-            }
-            pb
-        }
-        None => dirs::home_dir().ok_or("não achei a pasta do usuário")?,
-    };
-    let mut dirs_v: Vec<BrowseEntry> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&atual) {
-        for e in rd.flatten() {
-            let Ok(md) = e.metadata() else { continue };
-            if !md.is_dir() {
-                continue;
-            }
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name.starts_with('$') {
-                continue;
-            }
-            dirs_v.push(BrowseEntry {
-                name,
-                path: e.path().to_string_lossy().to_string(),
-            });
-        }
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        return Err(
+            "no Android não há navegador de pastas: os arquivos vão para Downloads do sistema"
+                .into(),
+        );
     }
-    dirs_v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(BrowseView {
-        path: atual.to_string_lossy().to_string(),
-        parent: atual.parent().map(|p| p.to_string_lossy().to_string()),
-        dirs: dirs_v,
-        drives: drives(),
-    })
+    #[cfg(not(target_os = "android"))]
+    {
+        let atual = match path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+            Some(p) => {
+                let pb = PathBuf::from(&p);
+                if !pb.is_dir() {
+                    return Err(format!("a pasta {p} não existe"));
+                }
+                pb
+            }
+            None => dirs::home_dir().ok_or("não achei a pasta do usuário")?,
+        };
+        let mut dirs_v: Vec<BrowseEntry> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&atual) {
+            for e in rd.flatten() {
+                let Ok(md) = e.metadata() else { continue };
+                if !md.is_dir() {
+                    continue;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') || name.starts_with('$') {
+                    continue;
+                }
+                dirs_v.push(BrowseEntry {
+                    name,
+                    path: e.path().to_string_lossy().to_string(),
+                });
+            }
+        }
+        dirs_v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        return Ok(BrowseView {
+            path: atual.to_string_lossy().to_string(),
+            parent: atual.parent().map(|p| p.to_string_lossy().to_string()),
+            dirs: dirs_v,
+            drives: drives(),
+        });
+    }
 }
 
 /// Abre a pasta no gerenciador de arquivos do sistema.

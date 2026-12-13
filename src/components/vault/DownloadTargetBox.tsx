@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { services } from '../../services'
 import { formatFileSize } from '../../shared/bytes'
+import { isAndroidRuntime } from '../../shared/runtime'
 import type { DownloadBrowseView, DownloadDirView } from '../../services/models'
 
 import { themedPalette } from '../../shared/theme'
@@ -41,9 +42,10 @@ export function DownloadTargetBox() {
   const [espaco, setEspaco] = useState<{ free_bytes: number; total_bytes: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const nativo = services.kind === 'native'
+  const android = isAndroidRuntime()
 
   const ler = useCallback(async () => {
-    if (!nativo) return
+    if (!nativo || android) return
     try {
       const d = await services.downloadDirGet()
       setDir(d)
@@ -55,7 +57,7 @@ export function DownloadTargetBox() {
     } catch (e) {
       setErro(String((e as Error)?.message ?? e))
     }
-  }, [nativo])
+  }, [nativo, android])
 
   useEffect(() => {
     void ler()
@@ -121,6 +123,23 @@ export function DownloadTargetBox() {
     } catch (e) {
       setErro(String((e as Error)?.message ?? e))
     }
+  }
+
+  if (android) {
+    return (
+      <div>
+        <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: t.muted, marginBottom: 6 }}>
+          ONDE SALVAR OS DOWNLOADS
+        </div>
+        <div style={{ background: t.input, border: `1px solid ${t.border}`, borderRadius: 8, padding: '8px 10px' }}>
+          <div style={{ fontSize: 11.5, fontWeight: 700, color: t.text }}>Downloads do sistema</div>
+          <div style={{ fontSize: 10.5, color: t.muted, marginTop: 4, lineHeight: 1.55 }}>
+            No Android o arquivo é gravado pelo MediaStore e aparece em Downloads/Arquivos.
+            Escolher outra pasta não está disponível nesta plataforma.
+          </div>
+        </div>
+      </div>
+    )
   }
 
   if (!nativo) {

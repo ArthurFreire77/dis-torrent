@@ -33,9 +33,9 @@ test('canal de voz sem rota não é encerrado nem fica preso em Reconectando…'
     /if \(callId && callId\.startsWith\('voice-'\)\) return/,
     'o watchdog não pode pular o canal de voz',
   )
-  assert.match(trecho, /st\.callId\.startsWith\('voice-'\)/, 'o canal de voz tem tratamento próprio')
+  assert.match(trecho, /if \(this\.isCollectiveCall\(st\)\)/, 'o canal de voz tem tratamento próprio')
   assert.match(trecho, /setRouteLost\(true\)/, 'assume a falta de rota')
-  const vozInicio = trecho.indexOf("st.callId.startsWith('voice-')")
+  const vozInicio = trecho.indexOf('if (this.isCollectiveCall(st))')
   const vozAteLeave = trecho.slice(vozInicio, trecho.indexOf('void this.leave()', vozInicio))
   assert.match(vozAteLeave, /return/, 'o ramo do canal de voz termina sem expulsar ninguém')
 })

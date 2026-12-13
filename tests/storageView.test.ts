@@ -3,9 +3,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { DeviceView, StorageContributionView, StorageGuardView } from '../src/services/models.ts'
 import {
+  CONTRIBUTION_DEFAULT_GB,
   clampContributionGb,
   contributionLabel,
   deviceStateLabel,
+  effectiveContributionGb,
   formatBytes,
   guardPressure,
   shortDeviceId,
@@ -51,8 +53,9 @@ test('contribuição fica entre 1 e 10 GB e arredonda para meio GB', () => {
   assert.equal(clampContributionGb(Number.NaN), 1)
 })
 
-test('contribuição declarada é exibida sem inventar quando não configurada', () => {
-  assert.equal(contributionLabel(null), 'não configurada')
+test('contribuição começa em 1 GB e não mostra "não configurada"', () => {
+  assert.equal(CONTRIBUTION_DEFAULT_GB, 1)
+  assert.equal(effectiveContributionGb(null), 1)
   const base: StorageContributionView = {
     configured: false,
     gb: 0,
@@ -60,11 +63,16 @@ test('contribuição declarada é exibida sem inventar quando não configurada',
     min_gb: 1,
     max_gb: 10,
   }
-  assert.match(contributionLabel(base), /padrão/)
+  assert.equal(effectiveContributionGb(base), 1)
+  assert.equal(contributionLabel(null), '1,00 GB (1,0 GB) (padrão)')
+  assert.equal(contributionLabel(base), '1,00 GB (1,0 GB) (padrão)')
+  assert.doesNotMatch(contributionLabel(base), /não configurada/i)
   assert.match(
     contributionLabel({ ...base, configured: true, gb: 2, bytes: 2 << 30 }),
-    /2,0 GB/,
+    /2,00 GB \(2,0 GB\)/,
   )
+  // Valor fora da faixa nunca vira orçamento inválido na tela.
+  assert.equal(effectiveContributionGb({ ...base, configured: true, gb: 99 }), 10)
 })
 
 test('bytes e percentual não prometem barra sem orçamento', () => {

@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Id de chamada aceitável: não vazio e curto. IDs gerados pelo app são
+/// `call-<fp6>-<ms>`; qualquer coisa enorme é lixo e não entra no store.
+fn valid_call_id(call_id: &str) -> bool {
+    let n = call_id.chars().count();
+    n > 0 && n <= 128
+}
+
 pub(super) async fn handle_calls(
     engine: &Arc<NetworkEngine>,
     peer_fp: &str,
@@ -16,6 +23,17 @@ pub(super) async fn handle_calls(
             target_fp,
             group,
         } => {
+            if !valid_call_id(&call_id) {
+                return Err(DistorrentError::Protocol(
+                    "CallInvite com call_id inválido".into(),
+                ));
+            }
+            let kind = crate::names::sanitize_text(kind.trim(), 16);
+            let kind = if kind.is_empty() {
+                "voice".to_string()
+            } else {
+                kind
+            };
             // `target_fp` vazio em versões antigas. Quando vem preenchido,
             // precisa ser eu: um convite endereçado a outra pessoa não pode
             // tocar a minha campainha.
@@ -23,6 +41,19 @@ pub(super) async fn handle_calls(
                 return Err(DistorrentError::Protocol(
                     "CallInvite endereçado a outro peer".into(),
                 ));
+            }
+            // Já recusei/encerrei esta chamada: o retry do outro lado não pode
+            // fazer a campainha tocar de novo. Responder recusa é idempotente
+            // e para o loop do chamador mais rápido.
+            if engine.call_was_abandoned(&call_id) {
+                engine.queue_or_send_call_frame(
+                    peer_fp,
+                    SecureFrame::CallReject {
+                        call_id,
+                        reason: "chamada já encerrada".into(),
+                    },
+                );
+                return Ok(());
             }
             // Barreira de verdade: a configuração de privacidade vale no motor,
             // não só no botão. Quem foi bloqueado recebe recusa e nada é criado.
@@ -54,10 +85,7 @@ pub(super) async fn handle_calls(
             // Já aceitei este invite antes: o CallAccept é one-shot e pode ter se
             // perdido. Reenviar aqui é idempotente e usa o retry de 6 s do
             // chamador como canal de recuperação.
-            if engine
-                .store
-                .is_in_call(&call_id, &engine.identity.fingerprint)
-            {
+            if ja_aceitei {
                 engine.queue_or_send_call_frame(
                     peer_fp,
                     SecureFrame::CallAccept {
@@ -74,8 +102,19 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallRinging { call_id } => {
+            if engine.call_was_abandoned(&call_id) {
+                return Ok(());
+            }
+            if !engine.call_signal_authorized(&call_id, peer_fp) {
+                return Err(DistorrentError::Protocol(
+                    "CallRinging de quem não é parte da chamada".into(),
+                ));
+            }
             let sou_host = engine.store.get_call_host(&call_id)?.as_deref()
-                == Some(engine.identity.fingerprint.as_str());
+                == Some(engine.identity.fingerprint.as_str())
+                && engine
+                    .store
+                    .is_in_call(&call_id, &engine.identity.fingerprint);
             let convite_em_grupo = engine
                 .store
                 .is_in_call(&call_id, &engine.identity.fingerprint)
@@ -93,8 +132,19 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallAccept { call_id } => {
+            if engine.call_was_abandoned(&call_id) {
+                return Ok(());
+            }
+            if !engine.call_signal_authorized(&call_id, peer_fp) {
+                return Err(DistorrentError::Protocol(
+                    "CallAccept de quem não é parte da chamada".into(),
+                ));
+            }
             let sou_host = engine.store.get_call_host(&call_id)?.as_deref()
-                == Some(engine.identity.fingerprint.as_str());
+                == Some(engine.identity.fingerprint.as_str())
+                && engine
+                    .store
+                    .is_in_call(&call_id, &engine.identity.fingerprint);
             // Em grupo quem convida pode não ser o host: aceitar exige apenas
             // que os dois já estejam na mesma chamada do meu registro.
             let convite_em_grupo = engine
@@ -107,6 +157,8 @@ pub(super) async fn handle_calls(
                 ));
             }
             engine.store.join_call(&call_id, peer_fp)?;
+            // Aceitou: o timeout de toque daquele alvo não vale mais.
+            engine.forget_call_target(&call_id, peer_fp);
             #[cfg(target_os = "linux")]
             if !engine.voice_is_native(&call_id, peer_fp) {
                 engine.native_pair_begin(&call_id, peer_fp);
@@ -118,6 +170,12 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallReject { call_id, reason } => {
+            if !engine.call_signal_authorized(&call_id, peer_fp) {
+                return Err(DistorrentError::Protocol(
+                    "CallReject de quem não é parte da chamada".into(),
+                ));
+            }
+            engine.forget_call_target(&call_id, peer_fp);
             // Revogação: só o host de um 1:1 sem mais ninguém sai ao ser
             // recusado. Em grupo a recusa de um convidado não derruba a sala.
             let sou_host = engine.store.get_call_host(&call_id)?.as_deref()
@@ -147,6 +205,16 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallEnd { call_id } => {
+            // Um terceiro não derruba a chamada alheia: só participante, host
+            // ou o alvo ainda tocando podem encerrar.
+            if !engine.call_signal_authorized(&call_id, peer_fp) {
+                return Err(DistorrentError::Protocol(
+                    "CallEnd de quem não é parte da chamada".into(),
+                ));
+            }
+            // Encerrou para mim: não reenvia offer/ringing parado na fila.
+            engine.purge_pending_call(peer_fp, &call_id);
+            engine.forget_call_target(&call_id, peer_fp);
             engine.store.leave_call(&call_id, peer_fp)?;
             let sozinho = engine
                 .store
@@ -173,6 +241,11 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallOffer { call_id, sdp } => {
+            if !engine.call_media_signal_allowed(&call_id, peer_fp) {
+                return Err(DistorrentError::Protocol(
+                    "CallOffer de quem não é parte da chamada".into(),
+                ));
+            }
             #[cfg(target_os = "linux")]
             {
                 if !engine.voice_is_native(&call_id, peer_fp) && engine.native_voice_available() {
@@ -195,6 +268,11 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallAnswer { call_id, sdp } => {
+            if !engine.call_media_signal_allowed(&call_id, peer_fp) {
+                return Err(DistorrentError::Protocol(
+                    "CallAnswer de quem não é parte da chamada".into(),
+                ));
+            }
             #[cfg(target_os = "linux")]
             if engine.voice_absorb_answer(&call_id, peer_fp, &sdp).await {
                 return Ok(());
@@ -211,6 +289,11 @@ pub(super) async fn handle_calls(
             candidate,
             mid,
         } => {
+            if !engine.call_media_signal_allowed(&call_id, peer_fp) {
+                return Err(DistorrentError::Protocol(
+                    "CallIce de quem não é parte da chamada".into(),
+                ));
+            }
             #[cfg(target_os = "linux")]
             {
                 if !engine.voice_is_native(&call_id, peer_fp)
@@ -242,6 +325,18 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::CallAddParticipant { call_id, fp, kind } => {
+            if !valid_call_id(&call_id) {
+                return Err(DistorrentError::Protocol(
+                    "CallAddParticipant com call_id inválido".into(),
+                ));
+            }
+            let kind = crate::names::sanitize_text(kind.trim(), 16);
+            let fp = fp.trim().to_string();
+            if fp.is_empty() || fp.chars().count() > 128 {
+                return Err(DistorrentError::Protocol(
+                    "CallAddParticipant com fp inválido".into(),
+                ));
+            }
             let estou_na_chamada = engine
                 .store
                 .is_in_call(&call_id, &engine.identity.fingerprint);
@@ -297,6 +392,12 @@ pub(super) async fn handle_calls(
         SecureFrame::CallRoom { .. } => {}
 
         SecureFrame::ScreenShareOffer { call_id, sdp } => {
+            // Só quem está na chamada (ou o canal de voz autorizado) sinaliza tela.
+            if !engine.call_signal_authorized(&call_id, peer_fp) {
+                return Err(DistorrentError::Protocol(
+                    "ScreenShareOffer de quem não é parte da chamada".into(),
+                ));
+            }
             let _ = engine.events.send(EngineEvent::ScreenShareOfferEv {
                 call_id,
                 from_fp: peer_fp.into(),
@@ -305,6 +406,11 @@ pub(super) async fn handle_calls(
         }
 
         SecureFrame::ScreenShareAnswer { call_id, sdp } => {
+            if !engine.call_signal_authorized(&call_id, peer_fp) {
+                return Err(DistorrentError::Protocol(
+                    "ScreenShareAnswer de quem não é parte da chamada".into(),
+                ));
+            }
             let _ = engine.events.send(EngineEvent::CallAnswerEv {
                 call_id,
                 from_fp: peer_fp.into(),

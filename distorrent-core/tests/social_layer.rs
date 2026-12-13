@@ -68,7 +68,7 @@ fn reacao_alterna_e_marca_como_minha() {
 }
 
 #[test]
-fn reacao_agrupa_por_emoji_e_por_reator() {
+fn reacao_unica_por_reator_migra_emoji() {
     let (e, _d) = engine("ana");
     let m = env(&Keypair::generate(), "c1", "oi");
     put(&e, &m);
@@ -77,19 +77,28 @@ fn reacao_agrupa_por_emoji_e_por_reator() {
     st.reaction_toggle(&m.id, "c1", "🔥", "aaa").unwrap();
     st.reaction_toggle(&m.id, "c1", "🔥", "bbb").unwrap();
     st.reaction_toggle(&m.id, "c1", "🔥", "ccc").unwrap();
-    st.reaction_toggle(&m.id, "c1", "👍", "aaa").unwrap();
-    assert!(!st.reaction_toggle(&m.id, "c1", "🔥", "aaa").unwrap());
-    assert_eq!(
-        st.reaction_toggle(&m.id, "c1", "🔥", "aaa").unwrap(),
-        true,
-        "reagir de novo volta a adicionar"
+    assert!(
+        st.reaction_toggle(&m.id, "c1", "👍", "aaa").unwrap(),
+        "emoji novo troca o anterior do mesmo reator"
     );
 
     let rs = st.reactions_for_msg(&m.id).unwrap();
     assert_eq!(rs.len(), 2, "um agrupamento por emoji");
     let fogo = rs.iter().find(|r| r.emoji == "🔥").unwrap();
-    assert_eq!(fogo.count, 3, "as três reações de 🔥 num grupo só");
-    assert_eq!(fogo.reactors.len(), 3);
+    assert_eq!(fogo.count, 2, "aaa saiu do 🔥 ao escolher 👍");
+    let joinha = rs.iter().find(|r| r.emoji == "👍").unwrap();
+    assert_eq!(joinha.reactors, vec!["aaa".to_string()]);
+
+    assert!(!st.reaction_toggle(&m.id, "c1", "👍", "aaa").unwrap());
+    assert_eq!(st.reactions_for_msg(&m.id).unwrap().len(), 1);
+    assert_eq!(
+        st.reaction_toggle(&m.id, "c1", "🔥", "aaa").unwrap(),
+        true,
+        "reagir de novo volta a adicionar"
+    );
+    let rs = st.reactions_for_msg(&m.id).unwrap();
+    assert_eq!(rs.len(), 1);
+    assert_eq!(rs[0].count, 3, "as três reações de 🔥 num grupo só");
 }
 
 #[test]
@@ -121,6 +130,33 @@ fn reacao_apply_e_idempotente_no_reenvio() {
     assert!(
         st.reaction_apply(&m.id, "c1", "👍", "peer1", true).unwrap(),
         "reagir de novo volta a adicionar"
+    );
+}
+
+#[test]
+fn reacao_remota_troca_emoji_e_limpa_duplicata_legada() {
+    let s = Store::open_in_memory().unwrap();
+    let kp = Keypair::generate();
+    let env = env(&kp, "c1", "oi");
+    s.insert_message(&env, "out", "ok").unwrap();
+
+    s.reaction_apply(&env.id, "c1", "🔥", "peer1", true)
+        .unwrap();
+    s.reaction_apply(&env.id, "c1", "👍", "peer1", true)
+        .unwrap();
+    let rs = s.reactions_for_msg(&env.id).unwrap();
+    assert_eq!(
+        rs.len(),
+        1,
+        "emoji remoto novo troca o antigo do mesmo reator"
+    );
+    assert_eq!(rs[0].emoji, "👍");
+
+    s.reaction_apply(&env.id, "c1", "👍", "peer1", false)
+        .unwrap();
+    assert!(
+        s.reactions_for_msg(&env.id).unwrap().is_empty(),
+        "remover limpa qualquer linha legada do reator"
     );
 }
 

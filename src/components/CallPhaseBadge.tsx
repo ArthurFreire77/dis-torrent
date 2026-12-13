@@ -17,7 +17,7 @@ function formatDuration(nowMs: number, startAt: number): string {
   return `${mm}:${ss}`
 }
 
-export default function CallPhaseBadge({ phase, startAt, nowMs, mediaLive, ringing, noRoute }: {
+export default function CallPhaseBadge({ phase, startAt, nowMs, mediaLive, ringing, noRoute, relay, waitingFor }: {
   phase: CallPhase
   startAt: number
   nowMs: number
@@ -25,6 +25,10 @@ export default function CallPhaseBadge({ phase, startAt, nowMs, mediaLive, ringi
   ringing?: boolean
   /** Sem par ICE selecionado: o rótulo não pode prometer conexão eterna. */
   noRoute?: boolean
+  /** Áudio pela sinalização: latência alta, não é a rota P2P normal. */
+  relay?: boolean
+  /** Nome de quem ainda não atendeu/entrou (chamada 1:1). */
+  waitingFor?: string | null
 }) {
   if (phase === 'idle') return null
 
@@ -32,7 +36,18 @@ export default function CallPhaseBadge({ phase, startAt, nowMs, mediaLive, ringi
   let color = '#fff'
   let text = CALL_PHASE_LABELS[phase]
   let hint = text
-  if (noRoute === true && (phase === 'connecting' || phase === 'reconnecting')) {
+  const finalizada = phase === 'ended' || phase === 'rejected' || phase === 'failed' || phase === 'missed'
+  if (relay === true && !finalizada) {
+    background = t.yellow
+    color = '#000'
+    if (phase === 'connected') {
+      text = `Via relay • ${formatDuration(nowMs, startAt)}`
+      hint = 'Áudio pela sinalização (modo compatibilidade): latência alta e sem vídeo. Desligue o modo quando a rota P2P abrir.'
+    } else {
+      text = waitingFor ? `Aguardando ${waitingFor} (relay)` : 'Aguardando o outro lado (relay)'
+      hint = 'O modo compatibilidade só funciona se o outro lado também ativá-lo. Enquanto isso não há áudio remoto.'
+    }
+  } else if (noRoute === true && (phase === 'connecting' || phase === 'reconnecting')) {
     background = t.red
     text = 'Sem rota de mídia'
     hint = 'Nenhum par ICE selecionado: as redes não abriram um caminho P2P. O app continua tentando; use "Tentar de novo", configure um TURN ou ative o modo compatibilidade nos dois lados.'
@@ -46,7 +61,10 @@ export default function CallPhaseBadge({ phase, startAt, nowMs, mediaLive, ringi
     }
   } else if (phase === 'outgoing') {
     background = t.accent
-    text = ringing ? 'Chamando…' : 'Discando…'
+    text = ringing
+      ? (waitingFor ? `Chamando ${waitingFor}…` : 'Chamando…')
+      : (waitingFor ? `Aguardando ${waitingFor}…` : 'Aguardando resposta…')
+    hint = 'A chamada ainda não foi atendida: não há par para negociar mídia.'
   } else if (phase === 'incoming') {
     background = t.accent
     text = 'Recebendo chamada'

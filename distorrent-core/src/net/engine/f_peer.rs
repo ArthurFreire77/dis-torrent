@@ -22,6 +22,12 @@ pub(super) async fn handle_peer(
 
         SecureFrame::Pong { ts } => {
             let now = crate::identity::now_ms();
+            // Pong pode chegar por dentro do túnel; a prova de saída vale
+            // igual e a fila de chamadas esperando isso precisa acordar.
+            engine.diag_update(peer_fp, |d| {
+                d.last_pong_ms = now;
+            });
+            engine.flush_pending_calls(peer_fp);
             if now >= ts {
                 let rtt = (now - ts) as u64;
                 if rtt <= RELAY_PING_TIMEOUT.as_millis() as u64 {

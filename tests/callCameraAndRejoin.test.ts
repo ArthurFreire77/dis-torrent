@@ -162,10 +162,10 @@ test('inverter câmera é AO VIVO, não só na próxima transmissão', () => {
   // `trocarFeedDeCamera` publica para todos e devolve a track nova.
   const feed = manager.slice(manager.indexOf('private async trocarFeedDeCamera'))
   assert.match(feed.slice(0, 3000), /publicarCameraEmTodos\(track\)/, 'manda a track nova para os pares')
-  assert.doesNotMatch(
+  assert.match(
     feed.slice(0, 3000),
     /videoConstraintsFromPrefs\(getCallMediaPrefs\(\)\)/,
-    'constraints montadas à mão esquecem facingMode e a câmera não muda',
+    'a troca lê as prefs atualizadas, que carregam facingMode e deviceId',
   )
 })
 

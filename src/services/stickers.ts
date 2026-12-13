@@ -4,6 +4,7 @@ import { bytesToBase64, tryBase64ToBytes } from '../shared/base64'
 import { isTauriRuntime } from '../shared/runtime'
 import { readString, writeJson } from './browserStore'
 import { fileSwarm } from './fileSwarm'
+import { services } from './index'
 import type { FileMsgMeta } from './fileRules'
 import {
   STICKER_MAX_AUDIO_BYTES,
@@ -15,6 +16,10 @@ import {
   sanitizeStickerName,
   stickerAudioFileName,
   stickerAudioMime,
+  stickerCacheKeyForMeta,
+  stickerCacheKind,
+  stickerFileMetaValid,
+  stickerMaxBytes,
   stickerMediaFileName,
   stickerMediaMime,
 } from './stickerRules'
@@ -259,18 +264,125 @@ export async function stickerEmbeddedAudio(view: StickerView, image: Blob): Prom
   }
 }
 
-/** Traz os bytes da figurinha pelo swarm; arquivos pequenos ficam em memória. */
-export async function loadStickerSwarmBlob(meta: FileMsgMeta): Promise<Blob> {
-  const sf = fileSwarm.files.get(meta.file_id)
-  if (!sf) throw new Error('o anúncio da figurinha ainda não chegou — aguarde um instante')
-  if (sf.size !== meta.size || sf.chunks !== meta.chunks) throw new Error('anúncio da figurinha divergente — recusado')
-  if (sf.have.size !== sf.chunks) {
-    await fileSwarm.fetchOnly(sf.file_id, undefined, 30_000)
+const STICKER_MEMORY_MAX_BYTES = 48 * 1024 * 1024
+const STICKER_MEMORY_MAX_ENTRIES = 24
+const STICKER_ANNOUNCE_WAIT_MS = 5000
+const STICKER_FETCH_TIMEOUT_MS = 20_000
+
+const stickerMemory = new Map<string, { blob: Blob; size: number }>()
+let stickerMemoryBytes = 0
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function stickerHashMatches(bytes: Uint8Array, hash: string): boolean {
+  const h = String(hash ?? '').toLowerCase()
+  if (!/^[0-9a-f]{8,128}$/.test(h)) return false
+  return toHex(blake3(bytes)).slice(0, h.length) === h
+}
+
+function rememberStickerBlob(key: string, blob: Blob): void {
+  const old = stickerMemory.get(key)
+  if (old) stickerMemoryBytes -= old.size
+  stickerMemory.delete(key)
+  stickerMemory.set(key, { blob, size: blob.size })
+  stickerMemoryBytes += blob.size
+  while (
+    stickerMemory.size > 1
+    && (stickerMemory.size > STICKER_MEMORY_MAX_ENTRIES || stickerMemoryBytes > STICKER_MEMORY_MAX_BYTES)
+  ) {
+    const first = stickerMemory.keys().next().value
+    if (first === undefined) break
+    const entry = stickerMemory.get(first)
+    stickerMemory.delete(first)
+    stickerMemoryBytes -= entry?.size ?? 0
   }
-  const blob = await fileSwarm.ensureBlobFor(sf.file_id)
+}
+
+async function readStickerCache(key: string | null, meta: FileMsgMeta): Promise<Blob | null> {
+  if (!key) return null
+  const mem = stickerMemory.get(key)
+  if (mem) {
+    rememberStickerBlob(key, mem.blob)
+    return mem.blob
+  }
+  try {
+    const b64 = await services.cacheGet(key)
+    if (!b64) return null
+    const bytes = tryBase64ToBytes(b64)
+    if (!bytes || bytes.length !== meta.size || !stickerHashMatches(bytes, meta.hash)) {
+      void services.cacheDelete(key).catch(() => {})
+      return null
+    }
+    const blob = new Blob([new Uint8Array(bytes)])
+    rememberStickerBlob(key, blob)
+    return blob
+  } catch {
+    return null
+  }
+}
+
+async function writeStickerCache(key: string | null, meta: FileMsgMeta, blob: Blob): Promise<void> {
+  if (!key) return
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    if (bytes.length !== meta.size || !stickerHashMatches(bytes, meta.hash)) return
+    rememberStickerBlob(key, new Blob([new Uint8Array(bytes)]))
+    await services.cachePut(key, bytesToBase64(bytes))
+  } catch {
+    // Cache é melhor-esforço: falha no disco não pode impedir a figurinha.
+  }
+}
+
+function stickerMetaMaxBytes(meta: FileMsgMeta): number {
+  if (stickerCacheKind(meta) === 'audio') return STICKER_MAX_AUDIO_BYTES
+  return stickerMaxBytes(String(meta?.name ?? '').split('.').pop() ?? '')
+}
+
+/** Traz os bytes da figurinha: cache por hash primeiro, swarm depois. */
+export async function loadStickerSwarmBlob(meta: FileMsgMeta, force = false): Promise<Blob> {
+  if (!stickerFileMetaValid(meta, stickerMetaMaxBytes(meta))) {
+    throw new Error('anúncio de figurinha inválido — recusado')
+  }
+  const key = stickerCacheKeyForMeta(meta)
+  if (!force) {
+    const hit = await readStickerCache(key, meta)
+    if (hit) return hit
+  }
+
+  const sf = fileSwarm.ensureFromMeta(meta)
+  if (sf.have.size < sf.chunks && sf.seeders.size === 0) {
+    const until = Date.now() + STICKER_ANNOUNCE_WAIT_MS
+    while (sf.seeders.size === 0 && Date.now() < until) await sleep(150)
+  }
+  let recoverError = ''
+  if (sf.have.size < sf.chunks && sf.seeders.size === 0 && services.kind === 'native') {
+    try {
+      await fileSwarm.recover(meta)
+    } catch (e) {
+      recoverError = String((e as Error)?.message ?? e)
+    }
+  }
+  if (sf.have.size < sf.chunks && sf.seeders.size === 0) {
+    throw new Error(recoverError || 'ninguém com esta figurinha está online agora — tente quando o autor voltar')
+  }
+
+  if (force) fileSwarm.resetForRetry(meta.file_id)
+  if (sf.have.size < sf.chunks) {
+    await fileSwarm.fetchOnly(meta.file_id, undefined, STICKER_FETCH_TIMEOUT_MS)
+  }
+  const blob = await fileSwarm.ensureBlobFor(meta.file_id)
   if (!blob) throw new Error('figurinha incompleta — tente de novo em alguns segundos')
   if (blob.size !== meta.size) throw new Error('figurinha com tamanho divergente — recusada')
-  return blob
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  if (!stickerHashMatches(bytes, meta.hash)) {
+    fileSwarm.invalidateChunks(meta.file_id)
+    throw new Error('figurinha corrompida (hash não confere) — recusada')
+  }
+  const out = new Blob([new Uint8Array(bytes)])
+  void writeStickerCache(key, meta, out)
+  return out
 }
 
 export async function saveStickerFromBlob(

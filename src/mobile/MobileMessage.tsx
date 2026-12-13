@@ -1,5 +1,6 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { MsgMetaView, ReactionSummary, StoredMessage } from '../services/models'
+import { isPendingMessageCanceled, subscribePendingCanceled } from '../services/pendingMessageCancel'
 import { Icon, Icons } from '../shared/icons'
 import { RichText, type InlineCtx } from '../shared/richText'
 import { EmojiPicker } from '../shared/EmojiPicker'
@@ -97,6 +98,10 @@ const MobileMessage = memo(function MobileMessage(props: MobileMessageProps) {
   const deleted = !!meta?.deleted
   const edited = !!meta?.edited_at && !deleted
 
+  const pendingCanceled = useSyncExternalStore(
+    subscribePendingCanceled,
+    () => isPendingMessageCanceled(m.id),
+  )
   const roster = useConversationRoster(m.conv_id, ctx.myFp)
   const [quemViu, setQuemViu] = useState(false)
   // Recibos reais por membro: o azul só acende com TODOS, e o painel mostra nomes.
@@ -125,6 +130,8 @@ const MobileMessage = memo(function MobileMessage(props: MobileMessageProps) {
   const cancelPress = () => {
     if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null }
   }
+
+  if (pendingCanceled) return null
 
   if (deleted) {
     return (

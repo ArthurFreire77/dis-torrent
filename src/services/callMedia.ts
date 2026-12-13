@@ -45,6 +45,73 @@ export function setCallVideoSending(
   return true
 }
 
+export interface CallVideoTransceiverLike {
+  mid?: string | null
+  direction: CallVideoDirection
+  sender?: { track?: { kind?: string } | null } | null
+  receiver?: { track?: { kind?: string } | null } | null
+}
+
+/**
+ * A m-line de vídeo já negociada vence a transceiver órfã (`mid` nulo).
+ * Escolher a órfã criava uma m-line extra e a câmera saía numa trilha que o
+ * outro lado não lia.
+ */
+export function pickCallVideoTransceiver<T extends CallVideoTransceiverLike>(
+  transceivers: readonly T[],
+): T | null {
+  const videos = transceivers.filter((item) => {
+    const kind = item.sender?.track?.kind ?? item.receiver?.track?.kind
+    return kind === 'video'
+  })
+  if (videos.length === 0) return null
+  const anexada = (item: T): boolean => item.mid != null
+  return videos.find((item) => anexada(item) && item.sender?.track?.kind === 'video')
+    ?? videos.find(anexada)
+    ?? videos[0]
+}
+
+export interface RemoteVideoFlagTarget {
+  stream?: { getVideoTracks?: () => Array<{ id?: string }> } | null
+  screenStream?: { getVideoTracks?: () => Array<{ id?: string }> } | null
+  cameraOn?: boolean
+  sharing?: boolean
+}
+
+function streamContemTrack(
+  stream: RemoteVideoFlagTarget['stream'],
+  trackId: string,
+): boolean {
+  try {
+    return !!stream?.getVideoTracks?.().some((track) => track.id === trackId)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * O `ontrack` pode chegar num stream que depois é mesclado em outro objeto.
+ * Marcar pela pertinência da track mantém `cameraOn`/`sharing` corretos mesmo
+ * quando `participant.stream` já não é o stream do evento.
+ */
+export function applyRemoteVideoActivity(
+  target: RemoteVideoFlagTarget,
+  trackId: string,
+  active: boolean,
+): boolean {
+  if (!trackId) return false
+  let changed = false
+  if (streamContemTrack(target.stream, trackId) && target.cameraOn !== active) {
+    target.cameraOn = active
+    changed = true
+  }
+  if (streamContemTrack(target.screenStream, trackId) && target.sharing !== active) {
+    target.sharing = active
+    changed = true
+  }
+  return changed
+}
+
 export interface OfferSession {
   readonly signalingState: string
   createOffer(options?: { iceRestart?: boolean }): Promise<{ type: string; sdp?: string }>

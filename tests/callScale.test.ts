@@ -122,8 +122,8 @@ test('o celular tem o mesmo teto', () => {
 test('CANAL DE VOZ nunca é encerrado por tempo', () => {
   const bloco = manager.slice(manager.indexOf('private startReconnectWatchdog'))
   const trecho = bloco.slice(0, 2400)
-  assert.match(trecho, /if \(st\.callId\.startsWith\('voice-'\)\)/, 'o canal tem ramo próprio')
-  const voz = trecho.slice(trecho.indexOf("st.callId.startsWith('voice-')"))
+  assert.match(trecho, /if \(this\.isCollectiveCall\(st\)\)/, 'o canal tem ramo próprio')
+  const voz = trecho.slice(trecho.indexOf('if (this.isCollectiveCall(st))'))
   assert.match(voz.slice(0, 900), /setRouteLost\(true\)/, 'assume a falta de rota')
   assert.match(voz.slice(0, 900), /return/, 'sai do watchdog sem expulsar ninguém')
   const antesDoLeave = voz.slice(0, voz.indexOf('void this.leave()'))
@@ -136,7 +136,7 @@ test('o watchdog de conexão não desiste no canal vazio', () => {
   assert.match(trecho, /this\.connectWatchdogGrants = 0/, 'zera o contador em vez de esgotar')
   assert.match(
     trecho,
-    /this\.pcs\.size === 0 && st\.callId\.startsWith\('voice-'\)/,
+    /this\.pcs\.size === 0 && this\.isCollectiveCall\(st\)/,
     'canal vazio reagenda sem marcar falha',
   )
   assert.doesNotMatch(trecho, /ninguém conectou a mídia ainda/, 'não declara desistência')

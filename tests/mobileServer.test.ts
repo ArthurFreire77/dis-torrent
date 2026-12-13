@@ -105,3 +105,23 @@ test('celular gerencia cargos (criar e dar a membros), não só ver as tags', ()
   assert.match(painel, /map\(\(\[fp, nickname\]\)/, 'members é tupla, não objeto')
   assert.doesNotMatch(painel, /members\.map\(\(m\) => \(\s*<option key=\{m\.fp\}/)
 })
+
+test('o modal de perfil é montado também fora da conversa (aba Perfil)', () => {
+  const shell = readFileSync('src/mobile/MobileShell.tsx', 'utf8')
+  // Regressão: os sheets só existiam no return da conversa, então "Editar perfil" não abria.
+  const principal = /return \(\r?\n {4}<div className="m-root"/.exec(shell)
+  assert.ok(principal, 'achou o return do shell principal')
+  const montagem = shell.indexOf('{renderMobileSheets()}', principal!.index)
+  assert.ok(montagem > principal!.index, 'renderMobileSheets também é montado no shell principal')
+  assert.match(shell, /myFp=\{myFp\}/, 'o modal recebe o fingerprint da identidade atual')
+  assert.match(shell, /fp=\{identity\.fingerprint\}/, 'a aba Perfil abre o próprio perfil')
+})
+
+test('configurações do celular têm paridade com o desktop', () => {
+  const shell = readFileSync('src/mobile/MobileShell.tsx', 'utf8')
+  assert.match(shell, /services\.friendRequestsSet\(/, 'toggle de solicitações também nas configurações')
+  assert.match(shell, /services\.identityRename\(/, 'renomear a conta no celular')
+  assert.match(shell, /services\.vaultChange\(/, 'trocar senha do cofre')
+  assert.match(shell, /services\.connectAddr\(/, 'conectar por IP manual')
+  assert.match(shell, /Aceitar solicitações de amizade/, 'rótulo igual ao do desktop')
+})

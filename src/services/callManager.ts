@@ -1,12 +1,18 @@
 import { services } from './index'
 import { isAndroidRuntime } from './screenShare'
 import { isWindowsRuntime, isIOSRuntime } from '../shared/runtime'
-import { applyMuteToAudioStreams, setCallVideoSending } from './callMedia'
+import {
+  applyMuteToAudioStreams,
+  applyRemoteVideoActivity,
+  pickCallVideoTransceiver,
+  setCallVideoSending,
+} from './callMedia'
 import { getParticipantPlaybackSettings, playbackStreamGain } from './callPlayback'
 import { effectsAudioKey, participantTileId } from './callTiles'
 import { addVoiceParticipant, removeVoiceParticipant, setParticipantNickname, updateVoiceParticipantState, type CallParticipantView } from './callParticipants'
 import { isCollectiveRoom, leaveOutcome } from './callRoomRules'
 import { shouldInitiatePair } from './callRepair'
+import { nextIceRestartDelay } from './callConnectivity'
 import { callEventTargetsMe } from './callSignalRouting'
 import { isDirectOnlyMode } from './relayMode'
 import { mergeRemoteStream, type RemoteStreamLike, type RemoteTrackLike } from './callRemoteTracks'
@@ -130,6 +136,8 @@ export interface CallState {
   nativeMedia?: boolean
   invited?: { fp: string; nickname: string }[]
   ringing?: boolean
+  /** O outro lado atendeu (call_accepted) ou deu prova de par vivo. */
+  accepted?: boolean
 }
 
 export {
@@ -665,15 +673,13 @@ export class CallManager {
   private iceRestarts = new Map<string, number>()
   private ultimaTrocaDeRede = 0
   private netOff: (() => void) | null = null
-  private static readonly MAX_ICE_RESTARTS = 3
-  private static readonly ICE_RESTART_BACKOFF_MS = [1000, 4000, 9000]
   private iceRestartTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private offerQueue = new Map<string, Promise<unknown>>()
   private iceServersUsed: RTCIceServer[] | null = null
   private iceReports = new Map<string, IceMediaReport>()
   private distorrentNat: DistorrentNatEndpoint | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
-  private static readonly RECONNECT_TIMEOUT_MS = 30_000
+  private static readonly RECONNECT_TIMEOUT_MS = 45_000
   private static readonly RELAY_CONNECT_GRACE_MS = 2_500
   private relayFallbackTimer: ReturnType<typeof setTimeout> | null = null
   private nativeVoiceTimer: ReturnType<typeof setInterval> | null = null
@@ -698,6 +704,8 @@ export class CallManager {
   private static readonly CONNECT_TIMEOUT_MS = 20_000
   private outgoingTimer: ReturnType<typeof setTimeout> | null = null
   private static readonly OUTGOING_TIMEOUT_MS = 45_000
+  /** Prorrogação quando o link do convidado está sendo reaberto (relay/Pong). */
+  private static readonly OUTGOING_LINK_GRACE_MS = 20_000
   private incomingTimer: ReturnType<typeof setTimeout> | null = null
   private static readonly INCOMING_TIMEOUT_MS = 60_000
   private static readonly NATIVE_VOICE_TIMEOUT_MS = 45_000
@@ -871,6 +879,7 @@ export class CallManager {
             startAt: Date.now(),
             quality: this.quality,
             ...(nativeVoiceAvailable === true ? { nativeMedia: true } : {}),
+            accepted: false,
           } as unknown as CallState
           this.collectiveRoom = false
           this.stopMicRecovery()
@@ -881,6 +890,7 @@ export class CallManager {
       }
       if (ev.type === 'call_accepted') {
         if (this.state && this.state.callId === ev.call_id) {
+          this.state.accepted = true
           this.applyPhase('accept')
           this.announceSelfToRoom(ev.call_id)
         }
@@ -918,7 +928,8 @@ export class CallManager {
           } else {
             this.applyPhase('remote-reject')
             this.onIncomingGone?.(String(ev.call_id))
-            this.onCallNotice?.('chamada recusada')
+            const motivo = String((ev as { reason?: string }).reason ?? '').trim()
+            this.onCallNotice?.(motivo || 'chamada recusada')
             void this.leave()
           }
         }
@@ -981,10 +992,14 @@ export class CallManager {
     })
     try { this.iceFailOff?.() } catch {  }
     this.iceFailOff = subscribeIceFailures((info) => {
-      try { this.onIceFailed?.(info) } catch {  }
+      const st = this.state
+      const aguardando = !!st && info.callId === st.callId
+        && st.accepted !== true
+        && this.outrosParticipantes(st) === 0
+        && !this.isCollectiveCall(st)
+      try { if (!aguardando) this.onIceFailed?.(info) } catch {  }
       try {
-        const st = this.state
-        if (st && info.callId === st.callId) {
+        if (st && info.callId === st.callId && !aguardando) {
           this.setFailureCause(
             info.state === 'failed'
               ? `ICE failed com ${info.fp.slice(0, 8)} (sem rota direta nem via TURN; NAT restritivo/CGNAT ou TURN fora)`
@@ -1048,19 +1063,27 @@ export class CallManager {
           st.routeLost = false
           this.setFailureCause(null)
         }
+        // 1:1 ainda sem aceite continua sendo discagem mesmo se um sinal
+        // espúrio empurrou a fase para connecting/reconnecting.
+        const esperandoAtendimento = next !== 'incoming'
+          && st.accepted !== true
+          && this.outrosParticipantes(st) === 0
+          && !this.isCollectiveCall(st)
         if (next === 'outgoing') this.startOutgoingWatchdog()
-        else this.stopOutgoingWatchdog()
-        if (next !== 'outgoing' && next !== 'connecting') this.stopRingRetry()
+        else if (!esperandoAtendimento || (next !== 'connecting' && next !== 'reconnecting')) {
+          this.stopOutgoingWatchdog()
+        }
+        if (
+          next !== 'outgoing'
+          && next !== 'connecting'
+          && !(next === 'reconnecting' && esperandoAtendimento)
+        ) this.stopRingRetry()
         if (next === 'incoming') this.startIncomingWatchdog()
         else this.stopIncomingWatchdog()
         if (next === 'reconnecting') this.startReconnectWatchdog()
         if (next === 'connected' || next === 'failed') this.stopReconnectWatchdog()
         if (next === 'connecting') this.startConnectWatchdog()
         if (next !== 'connecting') this.stopConnectWatchdog()
-        if (next === 'connecting' || next === 'connected') {
-          this.stopOutgoingWatchdog()
-          this.stopIncomingWatchdog()
-        }
         if (next === 'ended' || next === 'rejected' || next === 'failed' || next === 'missed') {
           this.stopOutgoingWatchdog()
           this.stopIncomingWatchdog()
@@ -1075,22 +1098,77 @@ export class CallManager {
     return null
   }
 
-  private startOutgoingWatchdog() {
+  private startOutgoingWatchdog(grace = false) {
     this.stopOutgoingWatchdog()
     try {
       const callId = this.state?.callId
       this.outgoingTimer = setTimeout(() => {
         this.outgoingTimer = null
-        try {
-          const st = this.state
-          if (!st || st.callId !== callId || st.phase !== 'outgoing') return
-          this.setFailureCause('sem resposta do outro lado em 45s (peer offline, não atendeu, ou sinalização call_accepted/offer se perdeu)')
-          this.onCallNotice?.('sem resposta — o outro lado não atendeu em 45s')
-          this.applyPhase('reconnect-timeout')
-          void this.leave()
-        } catch {  }
-      }, CallManager.OUTGOING_TIMEOUT_MS)
+        void this.checkOutgoingTimeout(callId, grace)
+      }, grace ? CallManager.OUTGOING_LINK_GRACE_MS : CallManager.OUTGOING_TIMEOUT_MS)
     } catch {  }
+  }
+
+  private async checkOutgoingTimeout(callId: string | undefined, grace: boolean) {
+    try {
+      const st = this.state
+      if (!st || st.callId !== callId) return
+      const ativo = st.phase === 'outgoing' || st.phase === 'connecting' || st.phase === 'reconnecting'
+      if (!ativo) return
+      const esperando = st.accepted !== true
+        && this.outrosParticipantes(st) === 0
+        && !this.isCollectiveCall(st)
+      if (!esperando && st.phase !== 'outgoing') return
+      // Engano caro: o link pode estar em RECONNECTING via relay (Pong até 60s);
+      // desistir antes disso acusa "não atendeu" quem só está reabrindo a rota.
+      if (!grace && await this.linkDoConvidadoReabrindo()) {
+        const agora = this.state
+        if (!agora || agora.callId !== callId) return
+        const aindaEsperando = agora.accepted !== true
+          && this.outrosParticipantes(agora) === 0
+          && !this.isCollectiveCall(agora)
+          && (agora.phase === 'outgoing' || agora.phase === 'connecting' || agora.phase === 'reconnecting')
+        if (!aindaEsperando) return
+        try {
+          this.onCallNotice?.('ainda tentando alcançar o outro lado — a rota está sendo reaberta (relay/Pong)')
+        } catch {  }
+        this.startOutgoingWatchdog(true)
+        return
+      }
+      const fim = this.state
+      if (!fim || fim.callId !== callId) return
+      if (fim.accepted === true || this.outrosParticipantes(fim) > 0 || this.isCollectiveCall(fim)) return
+      const segundos = grace ? 65 : 45
+      this.setFailureCause(`não foi possível chamar: o outro lado não atendeu em ${segundos}s (offline, ocupado ou sinalização perdida)`)
+      this.onCallNotice?.(`não foi possível chamar — o outro lado não atendeu em ${segundos}s`)
+      this.applyPhase('reconnect-timeout')
+      void this.leave()
+    } catch {  }
+  }
+
+  /** O convidado tem link vivo/em reparo? Só a prova do próprio peer evita a desistência. */
+  private async linkDoConvidadoReabrindo(): Promise<boolean> {
+    try {
+      const st = this.state
+      if (!st) return false
+      const alvos = new Set(
+        (st.invited ?? []).map((i) => i.fp).filter((fp) => !!fp && fp !== this.myFp),
+      )
+      if (alvos.size === 0) return false
+      const lista = await services.peersList()
+      let encontrado = false
+      for (const p of lista) {
+        if (!alvos.has(p.fp)) continue
+        encontrado = true
+        if (p.state === 'CONNECTING' || p.state === 'RECONNECTING') return true
+      }
+      if (encontrado) return false
+      // Sem entrada do convidado na lista, o estado agregado é a única pista de
+      // que o engine ainda está reabrindo alguma rota (relay/Pong).
+      const net = await services.networkStatus().catch(() => null)
+      return net?.state === 'CONNECTING' || net?.state === 'RECONNECTING'
+    } catch {  }
+    return false
   }
   private stopOutgoingWatchdog() {
     try { if (this.outgoingTimer) clearTimeout(this.outgoingTimer) } catch {  }
@@ -1106,7 +1184,11 @@ export class CallManager {
       this.ringTimer = setInterval(() => {
         const r = this.ringRetry
         const st = this.state
-        const buscando = !!st && (st.phase === 'outgoing' || st.phase === 'connecting')
+        const buscando = !!st && (
+          st.phase === 'outgoing'
+          || st.phase === 'connecting'
+          || (st.phase === 'reconnecting' && st.accepted !== true)
+        )
         if (!r || !st || st.callId !== r.callId || !buscando) {
           this.stopRingRetry()
           return
@@ -1130,6 +1212,7 @@ export class CallManager {
         const desc = pc.localDescription
         if (!desc || desc.type !== 'offer') continue
         await services.callOffer(fp, callId, this.serializeDescription(pc, desc)).catch(() => {})
+        this.replayLocalIce(fp, pc, callId)
       } catch {  }
     }
   }
@@ -1172,7 +1255,15 @@ export class CallManager {
     try {
       const st = this.state
       if (!st || st.callId !== callId) return
-      if (st.phase === 'outgoing') this.applyPhase('signal')
+      if (st.phase !== 'outgoing') return
+      // ICE/sinal antes do aceite não prova que o outro lado atendeu: sem
+      // participante e sem `accepted`, continua sendo uma discagem.
+      if (
+        st.accepted !== true
+        && this.outrosParticipantes(st) === 0
+        && !this.isCollectiveCall(st)
+      ) return
+      this.applyPhase('signal')
     } catch {  }
   }
 
@@ -1215,6 +1306,13 @@ export class CallManager {
       if (!st || st.phase !== 'connecting') return
       if (this.relayActive) return
       if ((st as any)?.nativeMedia) return
+      const outros = this.outrosParticipantes(st)
+      if (outros === 0 && st.accepted !== true && !this.isCollectiveCall(st)) {
+        // 1:1 esperando o outro lado atender. Sem par não existe "sem rota":
+        // o watchdog de discagem (45 s) é quem encerra se ninguém aparecer.
+        this.stopConnectWatchdog()
+        return
+      }
       let anyAlive = false
       for (const pc of this.pcs.values()) {
         if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
@@ -1223,10 +1321,8 @@ export class CallManager {
         }
       }
       if (anyAlive) { this.setRouteLost(false); return }
-      if (this.pcs.size === 0 && st.callId.startsWith('voice-')) {
-        const sozinho = !(st.participants ?? []).some(
-          (p: { fp?: string }) => !!p.fp && p.fp !== this.myFp,
-        )
+      if (this.pcs.size === 0 && this.isCollectiveCall(st)) {
+        const sozinho = outros === 0
         if (sozinho) {
           // Sozinho no canal não há par para negociar: "conectando" eterno era
           // mentira. Sem ninguém, o estado correto é conectado (só você), e o
@@ -1245,14 +1341,6 @@ export class CallManager {
         this.onCallNotice?.('não foi possível abrir a conexão com quem está na call — use "Tentar de novo"')
         this.applyPhase('ice-failed')
         return
-      }
-      // A partir daqui já se sabe que não há par selecionado. O selo não pode
-      // continuar dizendo "Conectando…" durante as prorrogações do watchdog.
-      this.setRouteLost(true)
-      if (!this.lastFailureCause) {
-        this.setFailureCause(
-          'sem par ICE selecionado ainda — tentando rota direta/STUN; sem TURN próprio, NAT restritivo ou CGNAT pode impedir o áudio',
-        )
       }
       let stillGathering = false
       for (const pc of this.pcs.values()) {
@@ -1277,6 +1365,14 @@ export class CallManager {
         this.connectTimer = setTimeout(() => this.onConnectWatchdogFire(callId), CallManager.CONNECT_TIMEOUT_MS)
         return
       }
+      // Prorrogações esgotadas: agora sim "sem rota" é factual. Antes disso o
+      // selo dizia "Conectando…" + "sem rota" aos ~20s, ainda coletando/checando.
+      this.setRouteLost(true)
+      if (!this.lastFailureCause) {
+        this.setFailureCause(
+          'sem par ICE selecionado ainda — tentando rota direta/STUN; sem TURN próprio, NAT restritivo ou CGNAT pode impedir o áudio',
+        )
+      }
       try { this.onCallNotice?.('sem rota P2P — reiniciando ICE sem trocar para relay') } catch {  }
       this.setFailureCause('sem rota P2P após o prazo de conexão (ICE preso em checking/gathering sem par selecionado; NAT/CGNAT — ver painel)')
       this.restartIceAll(st.callId)
@@ -1299,6 +1395,12 @@ export class CallManager {
           const st = this.state
           if (callId && (!st || st.callId !== callId)) return
           if (!st || !isCallPhaseActive(st.phase)) return
+          const outros = this.outrosParticipantes(st)
+          if (outros === 0 && st.accepted !== true && !this.isCollectiveCall(st)) {
+            // Continua uma discagem aguardando resposta: não há reconexão.
+            this.stopReconnectWatchdog()
+            return
+          }
           let anyAlive = false
           for (const pc of this.pcs.values()) {
             const s = pc.iceConnectionState
@@ -1309,12 +1411,12 @@ export class CallManager {
             this.applyPhase('media-reconnected')
             return
           }
-          if (st.callId.startsWith('voice-')) {
-            // Canal de servidor não é encerrado por falta de rota: ninguém é
+          if (this.isCollectiveCall(st)) {
+            // Sala persistente não é encerrada por falta de rota: ninguém é
             // expulso do canal, mas o selo assume "sem rota" e o reparo segue.
             const mudou = this.setRouteLost(true)
             this.setFailureCause(
-              `sem rota de mídia após 30s de reparo — o canal segue aberto; ${relayRouteHint()}`,
+              `sem rota de mídia após 45s de reparo — o canal segue aberto; ${relayRouteHint()}`,
             )
             if (mudou) {
               this.onCallNotice?.(
@@ -1323,9 +1425,9 @@ export class CallManager {
             }
             return
           }
-          this.setFailureCause('reconexão P2P falhou — sem rota de mídia após 30s (ICE restarts esgotados; NAT/CGNAT)')
+          this.setFailureCause('reconexão P2P falhou — sem rota de mídia após 45s (ICE restarts esgotados; NAT/CGNAT)')
           this.applyPhase('reconnect-timeout')
-          this.onCallNotice?.('reconexão falhou — sem rota de mídia após 30s')
+          this.onCallNotice?.('reconexão falhou — sem rota de mídia após 45s')
           void this.leave()
         } catch {  }
       }, CallManager.RECONNECT_TIMEOUT_MS)
@@ -1494,7 +1596,7 @@ export class CallManager {
     }
     this.dropInvite(fp)
     if (removed) {
-      if (callId.startsWith('voice-') && !st.participants.some((p) => !!p.fp && p.fp !== this.myFp)) {
+      if (!st.participants.some((p) => !!p.fp && p.fp !== this.myFp)) {
         st.routeLost = false
       }
       this.syncCollabSession()
@@ -1655,7 +1757,7 @@ export class CallManager {
         callId,
         kind,
         convId,
-        phase: 'connecting',
+        phase: 'outgoing',
         startedAt: Date.now(),
         startAt: Date.now(),
         quality: this.quality,
@@ -1667,6 +1769,7 @@ export class CallManager {
         participants: [{ fp: me.fingerprint, nickname: me.nickname, muted: false }],
         invited: convidados.map(fp => ({ fp, nickname: fp.slice(0, 6) })),
         nativeMedia: true,
+        accepted: false,
       } as unknown as CallState
       this.state.ringing = this.pendingRingings.delete(callId)
       this.startNativeVoiceMonitor(callId)
@@ -1697,10 +1800,14 @@ export class CallManager {
       relayActive: false,
       relayManual: false,
       relayReason: null,
+      accepted: false,
     }
     this.startOutgoingWatchdog()
     this.onUpdate({ ...this.state })
-    if (this.pendingAccepts.delete(callId)) this.applyPhase('accept')
+    if (this.pendingAccepts.delete(callId)) {
+      this.state.accepted = true
+      this.applyPhase('accept')
+    }
 
     const qOrVideo: MediaTrackConstraints | boolean = kind === 'video' ? { ...CAMERA_CONSTRAINTS } : false
     const constraints: MediaStreamConstraints = kind === 'video' ? { audio: true, video: qOrVideo } : { audio: true, video: false }
@@ -1849,6 +1956,7 @@ export class CallManager {
       relayActive: false,
       relayManual: false,
       relayReason: null,
+      accepted: true,
     }
     try {
       const states = await services.voiceStates(communityId, channelId)
@@ -2003,6 +2111,7 @@ export class CallManager {
 
   getRungSummary(): string {
     try {
+      if (this.relayActive) return 'relay'
       if (nativeRoute && nativeRoute !== 'n/d') return nativeRoute
       const reports = [...this.iceReports.values()]
       if (!reports.length) return 'n/d'
@@ -2015,6 +2124,51 @@ export class CallManager {
       const uniq = [...new Set(routes)]
       return uniq.join('+') || 'n/d'
     } catch { return 'n/d' }
+  }
+
+  /**
+   * Rótulo do chip de rota. "sem rota" só depois de uma tentativa real de par;
+   * aguardando resposta não há par para diagnosticar.
+   */
+  getRouteSummary(): { text: string; tone: 'ok' | 'warn' | 'bad' | 'muted'; title: string } {
+    try {
+      const st = this.state
+      const rota = this.getRungSummary()
+      const aguardando = !st
+        || st.phase === 'outgoing'
+        || st.phase === 'incoming'
+        || (st.accepted !== true && this.outrosParticipantes(st) === 0 && !this.isCollectiveCall(st))
+      if (rota === 'relay') {
+        return {
+          text: 'rota relay',
+          tone: 'warn',
+          title: 'Áudio pela sinalização (modo compatibilidade): latência alta e sem vídeo',
+        }
+      }
+      if (rota !== 'n/d') {
+        const title = rota === 'TURN'
+          ? 'Rota via TURN: os dois estão atrás de CGNAT e o tráfego WebRTC sai pelo servidor TURN'
+          : rota === 'LAN'
+            ? 'Rota direta na rede local'
+            : 'Rota direta via STUN (saiu do NAT)'
+        return { text: `rota ${rota}`, tone: 'ok', title }
+      }
+      if (aguardando) {
+        return {
+          text: 'rota aguardando par',
+          tone: 'muted',
+          title: 'Ainda não há par para negociar: a chamada está aguardando o outro lado.',
+        }
+      }
+      if (st?.routeLost) {
+        return {
+          text: 'sem rota',
+          tone: 'bad',
+          title: 'Nenhum par ICE selecionado após o prazo: o app continua tentando rota direta/STUN/TURN.',
+        }
+      }
+      return { text: 'rota —', tone: 'muted', title: 'Sem par ICE selecionado ainda.' }
+    } catch { return { text: 'rota —', tone: 'muted', title: '' } }
   }
 
   private resetRelayForNewCall() {
@@ -2059,6 +2213,7 @@ export class CallManager {
     if (nativeVoiceAvailable === true) {
       this.lastFailureCause = null
       if (this.state && this.state.callId === callId) {
+        this.state.accepted = true
         if (this.state.phase === 'incoming') this.applyPhase('accept')
         this.stopConnectWatchdog()
         if (!this.state.convId && convId) this.state.convId = convId
@@ -2088,6 +2243,7 @@ export class CallManager {
         startAt: Date.now(),
         quality: this.quality,
         nativeMedia: true,
+        accepted: true,
       } as unknown as CallState
       this.stopConnectWatchdog()
       this.startNativeVoiceMonitor(callId)
@@ -2096,6 +2252,7 @@ export class CallManager {
       return this.state
     }
     if (this.state && this.state.callId === callId) {
+      this.state.accepted = true
       if (this.state.phase === 'incoming') this.applyPhase('accept')
       this.collectiveRoom = false
       if (!this.state.convId && convId) this.state.convId = convId
@@ -2154,6 +2311,7 @@ export class CallManager {
       relayActive: false,
       relayManual: false,
       relayReason: null,
+      accepted: true,
     }
     this.startConnectWatchdog()
     this.startQualityMonitor()
@@ -3491,9 +3649,7 @@ export class CallManager {
 
   private findVideoTransceiver(pc: RTCPeerConnection): RTCRtpTransceiver | null {
     try {
-      const withTrack = pc.getTransceivers().find(t => t.sender?.track?.kind === 'video')
-      if (withTrack) return withTrack
-      return pc.getTransceivers().find(t => (t as any)?.receiver?.track?.kind === 'video') ?? null
+      return pickCallVideoTransceiver(pc.getTransceivers())
     } catch { return null }
   }
 
@@ -3572,7 +3728,7 @@ export class CallManager {
       if (antigo && this.localStream) try { this.localStream.removeTrack(antigo) } catch {  }
       await new Promise<void>((r) => setTimeout(r, 60))
     }
-    const constraints: MediaTrackConstraints = {}
+    const constraints: MediaTrackConstraints = { ...videoConstraintsFromPrefs(getCallMediaPrefs()) }
     let novo: MediaStream | null = null
     try {
       novo = await getLocalMedia({ video: constraints })
@@ -3591,19 +3747,23 @@ export class CallManager {
         try { antigo?.stop() } catch {  }
         if (antigo && this.localStream) try { this.localStream.removeTrack(antigo) } catch {  }
       }
+      this.broadcastScreenSignal(!!st.sharing, true)
       return true
     } catch (e) {
       try { novo?.getTracks().forEach((t) => { try { t.stop() } catch {  } }) } catch {  }
       if (antigo) {
         try { opts.reverter?.() } catch {  }
         try {
-          const volta = await getLocalMedia({ video: constraints })
+          const volta = await getLocalMedia({
+            video: { ...videoConstraintsFromPrefs(getCallMediaPrefs()) },
+          })
           const track = volta?.getVideoTracks()[0] ?? null
           if (track) {
             if (!this.localStream) this.localStream = new MediaStream([track])
             else try { this.localStream.addTrack(track) } catch {  }
             await this.publicarCameraEmTodos(track)
             st.cameraOn = true
+            this.broadcastScreenSignal(!!st.sharing, true)
           }
         } catch {  }
       }
@@ -3655,27 +3815,31 @@ export class CallManager {
         const track = vs?.getVideoTracks()[0]
         if (!track) {
           this.state.cameraOn = false
-          return
-        }
-        try { vs?.getTracks().forEach((t) => { if (t !== track) t.stop() }) } catch {  }
-        if (!this.localStream) {
-          try { this.localStream = new MediaStream([track]) }
-          catch { this.localStream = null }
-        } else {
-          try { this.localStream.addTrack(track) } catch {  }
-        }
-        setCameraContentHint(track)
-        if (!this.localStream) return
-        const sent = await this.publicarCameraEmTodos(track)
-        if (this.pcs.size > 0 && sent === 0) {
-          try { track.stop() } catch {  }
-          try { this.localStream?.removeTrack(track) } catch {  }
-          this.state.cameraOn = false
           try {
-            this.onCallNotice?.('não foi possível enviar a câmera — a negociação com os outros não completou')
+            this.onCallNotice?.('a câmera não entregou imagem — verifique a permissão ou escolha outra câmera')
           } catch {  }
         } else {
-          this.state.cameraOn = true
+          try { vs?.getTracks().forEach((t) => { if (t !== track) t.stop() }) } catch {  }
+          if (!this.localStream) {
+            try { this.localStream = new MediaStream([track]) }
+            catch { this.localStream = null }
+          } else {
+            try { this.localStream.addTrack(track) } catch {  }
+          }
+          setCameraContentHint(track)
+          if (this.localStream) {
+            const sent = await this.publicarCameraEmTodos(track)
+            if (this.pcs.size > 0 && sent === 0) {
+              try { track.stop() } catch {  }
+              try { this.localStream?.removeTrack(track) } catch {  }
+              this.state.cameraOn = false
+              try {
+                this.onCallNotice?.('não foi possível enviar a câmera — a negociação com os outros não completou')
+              } catch {  }
+            } else {
+              this.state.cameraOn = true
+            }
+          }
         }
       }
     } catch (e) {
@@ -4613,16 +4777,9 @@ export class CallManager {
             const participant = current?.participants.find(p => p.fp === fp)
             if (!current || !participant) return
             const active = track.readyState === 'live' && track.enabled && !track.muted
-            let changed = false
-            if (participant.stream === st) {
-              participant.cameraOn = active
-              changed = true
+            if (applyRemoteVideoActivity(participant, track.id, active)) {
+              this.onUpdate({ ...current })
             }
-            if (participant.screenStream === st) {
-              participant.sharing = active
-              changed = true
-            }
-            if (changed) this.onUpdate({ ...current })
           }
           track.addEventListener('ended', sync)
           track.addEventListener('mute', sync)
@@ -4696,6 +4853,26 @@ export class CallManager {
       list.push(cand)
       this.localIce.set(fp, list)
       void services.callIce(fp, callId, JSON.stringify(cand), cand.sdpMid ?? '0').catch(() => {})
+    } catch {  }
+  }
+
+  /**
+   * Reenvia os candidatos locais do ufrag atual: `call_ice` é best-effort e um
+   * frame perdido deixava o outro lado sem rota até o ICE restart.
+   */
+  private replayLocalIce(fp: string, pc: RTCPeerConnection, callId: string) {
+    try {
+      if (this.state?.callId !== callId || this.pcs.get(fp) !== pc) return
+      const sdp = pc.localDescription?.sdp ?? ''
+      const ufrag = /a=ice-ufrag:(\S+)/.exec(sdp)?.[1] ?? ''
+      if (!ufrag) return
+      for (const cand of this.localIce.get(fp) ?? []) {
+        const linha = typeof cand.candidate === 'string' ? cand.candidate : ''
+        const dono = typeof cand.usernameFragment === 'string' ? cand.usernameFragment : ''
+        if (dono && dono !== ufrag) continue
+        if (!dono && !linha.includes(`ufrag ${ufrag}`)) continue
+        void services.callIce(fp, callId, JSON.stringify(cand), cand.sdpMid ?? '0').catch(() => {})
+      }
     } catch {  }
   }
 
@@ -4815,9 +4992,9 @@ export class CallManager {
       if (pc.connectionState === 'closed' || pc.iceConnectionState === 'closed') return
       if (this.iceRestartTimers.has(fp)) return
       const n = this.iceRestarts.get(fp) ?? 0
-      if (n >= CallManager.MAX_ICE_RESTARTS) return
+      const wait = nextIceRestartDelay(n)
+      if (wait === null) return
       this.iceRestarts.set(fp, n + 1)
-      const wait = CallManager.ICE_RESTART_BACKOFF_MS[Math.min(n, CallManager.ICE_RESTART_BACKOFF_MS.length - 1)]
       const t = setTimeout(() => {
         this.iceRestartTimers.delete(fp)
         void this.doIceRestart(fp, callId, force, pc).catch(() => {})
@@ -4851,6 +5028,8 @@ export class CallManager {
     this.ultimaTrocaDeRede = agora
     try { this.onCallNotice?.(`rede mudou (${motivo}) — refazendo a rota da chamada`) } catch {  }
     this.setFailureCause(null)
+    this.clearIceRestartTimers()
+    this.iceRestarts.clear()
     this.restartIceAll(st.callId, true)
     if (this.state) this.onUpdate({ ...this.state })
   }
@@ -4899,6 +5078,7 @@ export class CallManager {
         if (!offer) return false
         if ((this.state && this.state.callId !== callId) || this.pcs.get(fp) !== pc) return false
         await services.callOffer(fp, callId, this.serializeDescription(pc, offer))
+        this.replayLocalIce(fp, pc, callId)
         await this.flushPendingAnswer(fp, pc, callId)
         return true
       })
@@ -5100,6 +5280,15 @@ export class CallManager {
       .catch(() => {  })
   }
 
+  private outrosParticipantes(st: { participants?: { fp?: string }[] }): number {
+    return (st.participants ?? []).filter((p) => !!p.fp && p.fp !== this.myFp).length
+  }
+
+  /** Sala persistente (canal/grupo): sozinho não é falha de conexão. */
+  isCallCollective(): boolean {
+    try { return !!this.state && this.isCollectiveCall(this.state) } catch { return false }
+  }
+
   private isCollectiveCall(st: { callId: string; participants?: { fp: string }[]; invited?: { fp: string }[] }): boolean {
     return isCollectiveRoom({
       callId: st.callId,
@@ -5113,6 +5302,7 @@ export class CallManager {
     try {
       if (!this.state || !fp || fp === this.myFp) return
       // Prova de par vivo também tira o chamador de "Discando…".
+      this.state.accepted = true
       if (this.state.phase === 'outgoing') this.applyPhase('signal')
       const st = this.state
       if (!st) return
@@ -5690,6 +5880,7 @@ export class CallManager {
           ...alvos.map((fp) => ({ fp, nickname: fp.slice(0, 6), muted: false })),
         ],
         nativeMedia: true,
+        accepted: true,
       } as unknown as CallState
       this.startNativeVoiceMonitor(callId)
       this.announceSelfToRoom(callId)
@@ -5726,6 +5917,7 @@ export class CallManager {
       relayActive: false,
       relayManual: false,
       relayReason: null,
+      accepted: true,
     }
     this.startConnectWatchdog()
     this.startQualityMonitor()
