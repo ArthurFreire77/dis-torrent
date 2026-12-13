@@ -12,9 +12,11 @@ export interface MigrationPalette {
 }
 
 /** Pareamento na LAN: dois papéis no cofre, só o destino na criação de conta. */
-export function IdentityMigration({ palette, hostOnly = false }: {
+export function IdentityMigration({ palette, hostOnly = false, sourceOnly = false }: {
   palette: MigrationPalette
   hostOnly?: boolean
+  /** Aparelho que já tem conta: só pode enviar, nunca receber. */
+  sourceOnly?: boolean
 }) {
   const p = palette
   const green = p.green ?? '#23a559'
@@ -169,13 +171,15 @@ export function IdentityMigration({ palette, hostOnly = false }: {
       </div>
       {!hostOnly && (
         <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-          <button
-            onClick={() => choose('host')}
-            disabled={busy}
-            style={{ ...btn(role === 'host' ? p.accent : p.input, role === 'host' ? '#fff' : p.text), border: `1px solid ${p.border}`, flex: 1, minWidth: 180 }}
-          >
-            Este é o dispositivo novo
-          </button>
+          {!sourceOnly && (
+            <button
+              onClick={() => choose('host')}
+              disabled={busy}
+              style={{ ...btn(role === 'host' ? p.accent : p.input, role === 'host' ? '#fff' : p.text), border: `1px solid ${p.border}`, flex: 1, minWidth: 180 }}
+            >
+              Este é o dispositivo novo
+            </button>
+          )}
           <button
             onClick={() => choose('source')}
             disabled={busy}
@@ -250,7 +254,9 @@ export function IdentityMigration({ palette, hostOnly = false }: {
 
       {!hostOnly && role === 'idle' && (
         <div style={{ fontSize: 11, color: p.muted, lineHeight: 1.5 }}>
-          No aparelho NOVO (sem conta), gere o código. No aparelho ANTIGO (com a conta), cole o código e envie.
+          {sourceOnly
+            ? 'Este aparelho já tem uma conta: use “Este é o dispositivo antigo” e cole o código gerado no aparelho novo.'
+            : 'No aparelho NOVO (sem conta), gere o código. No aparelho ANTIGO (com a conta), cole o código e envie.'}{' '}
           O código vale por até 5 minutos e uma única tentativa.
         </div>
       )}

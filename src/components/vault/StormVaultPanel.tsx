@@ -277,7 +277,7 @@ export function StormVaultPanel() {
       </div>
 
       <div style={{ ...label, marginTop: 18, paddingTop: 12, borderTop: `1px solid ${t.border}` }}>MIGRAR IDENTIDADE PARA OUTRO DISPOSITIVO</div>
-      <IdentityMigration palette={t} />
+      <IdentityMigration palette={t} sourceOnly />
 
       <div style={{ ...label, marginTop: 18, paddingTop: 12, borderTop: `1px solid ${t.border}` }}>ARQUIVOS E MÍDIA</div>
       <DownloadTargetBox />
