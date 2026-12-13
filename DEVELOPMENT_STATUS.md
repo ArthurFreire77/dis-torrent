@@ -12,20 +12,23 @@
 - Correção no commit `89206fc`: índice de `files` depois do `ALTER`, teste de
   regressão com schema v15 sem `community_id`, tela de erro + retry no boot dos
   dois shells e confirmação do keyring antes de apagar o segredo do SQLite.
-- `1.2.1-alpha` foi gerada a partir de `27dd736` e instalada nesta máquina por
-  cima da 1.2.0; a conta existente abriu com a identidade `f2dbd8491229` e o
-  banco real foi migrado sem perda. A publicação dos assets ainda não ocorreu.
+- `1.2.1-alpha` foi instalada nesta máquina por cima da 1.2.0; a conta existente
+  abriu com a identidade `f2dbd8491229` e o banco real foi migrado sem perda.
 - Correção de UI no commit `6e47046`: no painel do cofre de um aparelho que já
   tem conta, a migração só oferece o papel de aparelho antigo; o papel de
   aparelho novo continua restrito à tela de criação de conta. O teste
-  `tests/migrationRole.test.ts` cobre esse encadeamento. Os assets locais da
-  1.2.1 foram gerados antes desse commit e precisam de rebuild antes de publicar.
+  `tests/migrationRole.test.ts` cobre esse encadeamento.
+- Assets Windows, Linux e Android foram reconstruídos do zero a partir de
+  `4c182f2` (worktree limpo) e publicados na tag `v1.2.1`: `.exe`, `.deb`,
+  AppImage, APK arm64 e `distorrent-manifest.bin` assinado 2-de-3 com `PASS`.
+  O `.exe` público foi baixado, conferido por SHA256, com MOTW e Defender sem
+  ameaças; a release ficou Latest (`draft:false`, `prerelease:false`).
 - A especificação citava `1.1.83`; essa versão não existia no código nem em tags.
 - Decisão do dono (2026-12-12): o marco DI é `1.2.0-alpha`, tag limpa
   `v1.2.0`, com atualização automática. O bump e a publicação foram autorizados
   depois de todos os blocos validados.
-- `origin/main` está em `ecf32d7`; a release `v1.2.0` foi criada a partir do
-  commit `019929a`.
+- A release `v1.2.1` foi criada a partir do commit `4c182f2`, que era
+  `origin/main` na publicação; a `v1.2.0` saiu de `019929a`.
 - Commits locais relevantes:
   - `5e14b33` — privacidade de chamadas 1:1 no motor;
   - `3313def` — autorização de estado de comunidade e PEX;
@@ -610,10 +613,10 @@ em runtime isolado, build Linux/Android nem instalação de auto-update nesta et
 | 18 | Updates Linux/Android | Completa no código; builds reais executados | código de update/rollback, gate de manifesto, docs, `.deb`/AppImage e APK gerados nesta etapa | instalação real de update nesses sistemas |
 | 19 | Segurança contra abusos | Completa no código | quotas, reputação, limites, integridade, TLS dos brokers e recusa de réplica por consentimento/quota | auditoria contínua e teste de abuso entre peers reais |
 | 20 | Interface e experiência | Parcial | Activity/Memory/Network Map/diagnóstico/armazenamento/dispositivos/presença/quadro colaborativo/apps | runtime de apps e validação em dispositivos reais |
-| 21 | Testes e validação | Parcial | 540 core + 115 Tauri + 1127 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
+| 21 | Testes e validação | Parcial | 540 core + 115 Tauri + 1130 TS verdes | dois peers, três dispositivos, Áudio/Vídeo, Linux/Android |
 | 22 | Implantação e distribuição | Completa no código; release publicada | workflows em `.local-ci/`, scripts de release, nota `1.2.0`, bump enviado, quatro assets e manifesto | validação do auto-update instalado |
 | — | Release 1.2.0 + auto-update | Publicada; auto-update instalado não validado | tag `v1.2.0`, quatro assets, manifesto 2-de-3, `PASS`, `.exe` público conferido e Latest | instalação de uma versão anterior atualizando sozinha |
-| — | Correção 1.2.1 (conta existente) | Instalada localmente; assets precisam de rebuild antes de publicar | commits `89206fc` e `6e47046`, bump `27dd736`, teste de regressão de schema v15, banco real migrado com identidade preservada | atualizar de 1.2.0 para 1.2.1 pelo auto-update |
+| — | Correção 1.2.1 (conta existente) | Publicada | commits `89206fc`, `6e47046` e `4c182f2`; tag `v1.2.1` com quatro assets e manifesto 2-de-3, `PASS`, `.exe` público com SHA256 conferido, MOTW/Defender sem ameaças e Latest; banco real migrado com identidade preservada | atualizar de 1.2.0 para 1.2.1 pelo auto-update instalado |
 
 ## Próximas tarefas
 
