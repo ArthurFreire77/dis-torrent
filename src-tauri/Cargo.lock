@@ -1612,7 +1612,7 @@ dependencies = [
 
 [[package]]
 name = "distorent-cli"
-version = "1.2.3-alpha"
+version = "1.2.4-alpha"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
