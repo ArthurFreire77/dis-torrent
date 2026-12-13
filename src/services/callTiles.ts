@@ -1,3 +1,5 @@
+import type { CallViewPrefsMap } from './callViewPrefs'
+
 export type CallTileKind = 'participant' | 'screen'
 
 export interface CallTileParticipantInput {
@@ -30,6 +32,8 @@ export interface BuildCallTilesInput {
   local?: CallTileLocalInput | null
   /** No relay não há track de efeitos no DOM; o mute por pessoa ainda vale. */
   relayActive?: boolean
+  /** Preferências locais de exibição por fingerprint (nunca saem do aparelho). */
+  view?: CallViewPrefsMap | null
 }
 
 export interface CallTile {
@@ -58,6 +62,8 @@ export interface CallTile {
   connectionQuality?: 'good' | 'medium' | 'bad'
   /** Rótulo legível da qualidade. */
   qualityLabel?: string
+  /** Vídeo oculto só para você (o áudio e o peer continuam normais). */
+  videoHidden?: boolean
 }
 
 export function participantTileId(fp: string): string {
@@ -130,6 +136,7 @@ export function buildCallTiles(input: BuildCallTilesInput): CallTile[] {
   const myFp = typeof input.myFp === 'string' && input.myFp ? input.myFp : null
   const local = input.local ?? null
   const relayActive = input.relayActive === true
+  const view = input.view ?? {}
   const participants = Array.isArray(input.participants) ? input.participants : []
 
   const byFp = new Map<string, CallTileParticipantInput>()
@@ -172,6 +179,7 @@ export function buildCallTiles(input: BuildCallTilesInput): CallTile[] {
     const sharing = isLocal
       ? pickBoolean(local?.sharing, p.sharing)
       : pickBoolean(p.sharing)
+    const hiddenVideo = !isLocal && view[p.fp]?.videoOff === true
 
     const localCameraStream = isLocal ? local?.stream ?? null : null
     const remoteCameraStream = !isLocal ? p.stream ?? null : null
@@ -221,23 +229,24 @@ export function buildCallTiles(input: BuildCallTilesInput): CallTile[] {
       fp: p.fp,
       nickname,
       label: nickname,
-      stream: participantStream ?? undefined,
+      stream: hiddenVideo ? undefined : participantStream ?? undefined,
       audioStream: personAudioStream ?? undefined,
       audioKey: participantTileId(p.fp),
       effectsAudioStream: !isLocal && streamHasEffectsTrack(p.fxStream) ? p.fxStream ?? undefined : undefined,
       effectsAudioKey: effectsAudioKey(p.fp),
       hasEffectsAudio: !isLocal && (relayActive || streamHasEffectsTrack(p.fxStream)),
-      videoUrl: participantVideoUrl,
+      videoUrl: hiddenVideo ? undefined : participantVideoUrl,
       isLocal,
       sharing,
       muted: isLocal ? pickBoolean(local?.muted, p.muted) : pickBoolean(p.muted),
       speaking: p.speaking === true,
       disconnected: p.disconnected === true && !isLocal,
-      cameraOn,
+      cameraOn: hiddenVideo ? false : cameraOn,
       localPreviewUnavailable: isLocal && !participantStream && !participantVideoUrl && !!local?.nativeMedia && cameraOn,
       hasAudio: !isLocal && !!personAudioStream,
       connectionQuality: p.disconnected ? 'bad' : undefined,
       qualityLabel: p.disconnected ? 'offline' : undefined,
+      videoHidden: hiddenVideo,
     })
 
     if (sharing) {
@@ -247,8 +256,8 @@ export function buildCallTiles(input: BuildCallTilesInput): CallTile[] {
         fp: p.fp,
         nickname,
         label: screenTileLabel(nickname, isLocal),
-        stream: screenStream ?? undefined,
-        videoUrl: screenVideoUrl,
+        stream: hiddenVideo ? undefined : screenStream ?? undefined,
+        videoUrl: hiddenVideo ? undefined : screenVideoUrl,
         audioStream: screenAudioStream ?? undefined,
         audioKey: screenTileId(p.fp),
         isLocal,
@@ -261,6 +270,7 @@ export function buildCallTiles(input: BuildCallTilesInput): CallTile[] {
         hasAudio: !isLocal && !!screenAudioStream,
         connectionQuality: p.disconnected ? 'bad' : undefined,
         qualityLabel: p.disconnected ? 'offline' : undefined,
+        videoHidden: hiddenVideo,
       })
     }
   }

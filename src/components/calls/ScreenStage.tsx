@@ -23,6 +23,7 @@ export interface ScreenStageProps {
   onToggleCamera?: () => void
   onLeave?: () => void
   callTitle?: string
+  onOpenMenu?: (tile: CallTileModel, at: { x: number; y: number }) => void
 }
 
 const CHROME_HIDE_MS = 2600
@@ -38,6 +39,7 @@ export function ScreenStage({
   onToggleCamera,
   onLeave,
   callTitle,
+  onOpenMenu,
 }: ScreenStageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const [chromeVisible, setChromeVisible] = useState(true)
@@ -85,6 +87,12 @@ export function ScreenStage({
       aria-label={`Tela cheia: ${tile.label}`}
       onMouseMove={showChrome}
       onMouseEnter={showChrome}
+      onContextMenu={(event) => {
+        if (tile.isLocal || !onOpenMenu) return
+        event.preventDefault()
+        event.stopPropagation()
+        onOpenMenu(tile, { x: event.clientX, y: event.clientY })
+      }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -175,6 +183,25 @@ export function ScreenStage({
         </span>
 
         <span style={{ flex: 1 }} />
+
+        {onOpenMenu && !tile.isLocal && (
+          <button
+            type="button"
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect()
+              onOpenMenu(tile, { x: rect.left, y: rect.bottom })
+            }}
+            title="Opções da transmissão"
+            aria-label={`Opções de ${tile.label}`}
+            style={{
+              height: 38, padding: '0 12px', borderRadius: 8, border: '1px solid rgba(255,255,255,.28)',
+              background: 'rgba(255,255,255,.14)', color: '#fff', cursor: 'pointer',
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 17,
+            }}
+          >
+            ⋯
+          </button>
+        )}
 
         {onToggleMute && (
           <button

@@ -432,3 +432,67 @@ test('stream so-de-audio do remoto nao vira quadrado preto', () => {
   assert.equal(peer.stream, undefined, "primeiro ontrack costuma ser áudio")
   assert.equal(peer.audioStream, soAudio)
 })
+
+test('desativar vídeo esconde imagem mas mantém voz, tela e efeitos tocando', () => {
+  const cam = fakeStream()
+  const screen = fakeStream()
+  const effects = fakeStream({ video: false })
+  const tiles = buildCallTiles({
+    myFp: ME,
+    participants: [{
+      fp: PEER, nickname: 'Bob', stream: cam, screenStream: screen, fxStream: effects,
+      sharing: true, cameraOn: true,
+    }],
+    view: { [PEER]: { videoOff: true } },
+  })
+  const person = tiles.find((t) => t.kind === 'participant' && t.fp === PEER)!
+  const shared = tiles.find((t) => t.kind === 'screen' && t.fp === PEER)!
+  assert.equal(person.stream, undefined, 'sem <video> no card da pessoa')
+  assert.equal(person.videoHidden, true)
+  assert.equal(person.cameraOn, false, 'o selo de câmera não aparece por engano')
+  assert.equal(person.audioStream, cam, 'o microfone continua — só o vídeo é local')
+  assert.equal(person.effectsAudioStream, effects)
+  assert.equal(person.audioKey, `p:${PEER}`)
+  assert.equal(shared.stream, undefined, 'a tela também some')
+  assert.equal(shared.videoHidden, true)
+  assert.equal(shared.audioStream, screen, 'o som do sistema continua no card')
+  assert.equal(shared.audioKey, `s:${PEER}`)
+})
+
+test('preferência de vídeo oculto vale só para o fingerprint escolhido', () => {
+  const cam = fakeStream()
+  const tiles = buildCallTiles({
+    myFp: ME,
+    participants: [{ fp: PEER, nickname: 'Bob', stream: cam, cameraOn: true }],
+    view: { 'outro-fp': { videoOff: true } },
+  })
+  const peer = tiles.find((t) => t.fp === PEER)!
+  assert.equal(peer.stream, cam)
+  assert.equal(peer.videoHidden, false)
+})
+
+test('não dá para esconder o próprio vídeo pelo menu (só remotos)', () => {
+  const cam = fakeStream()
+  const tiles = buildCallTiles({
+    myFp: ME,
+    participants: [{ fp: ME, nickname: 'Eu' }],
+    local: { stream: cam, cameraOn: true },
+    view: { [ME]: { videoOff: true } },
+  })
+  const mine = tiles.find((t) => t.isLocal)!
+  assert.equal(mine.stream, cam)
+  assert.equal(mine.videoHidden, false)
+})
+
+test('vídeo remoto por URL (nativo) também some ao desativar', () => {
+  const tiles = buildCallTiles({
+    myFp: ME,
+    participants: [{
+      fp: PEER, nickname: 'Bob', videoUrl: 'blob:camera', screenVideoUrl: 'blob:tela',
+      sharing: true,
+    }],
+    view: { [PEER]: { videoOff: true } },
+  })
+  assert.equal(tiles.find((t) => t.kind === 'participant')!.videoUrl, undefined)
+  assert.equal(tiles.find((t) => t.kind === 'screen')!.videoUrl, undefined)
+})

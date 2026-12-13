@@ -30,6 +30,8 @@ export interface CallTileProps {
   avatarColor: (fp: string) => string
   avatarB64?: Record<string, string | undefined>
   onOpenProfile?: (fp: string) => void
+  /** Abre o painel de contexto (botão direito, ou menu no toque). */
+  onOpenMenu?: (tile: CallTileModel, at: { x: number; y: number }) => void
 }
 
 function readAspect(el: HTMLVideoElement | null): string | null {
@@ -107,6 +109,7 @@ export function CallTile({
   avatarColor,
   avatarB64,
   onOpenProfile,
+  onOpenMenu,
 }: CallTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -181,6 +184,12 @@ export function CallTile({
       data-call-tile={tile.id}
       data-call-participant={tile.kind === 'participant' ? tile.fp : undefined}
       data-call-screen-fp={tile.kind === 'screen' ? tile.fp : undefined}
+      onContextMenu={(event) => {
+        if (tile.isLocal || !onOpenMenu) return
+        event.preventDefault()
+        event.stopPropagation()
+        onOpenMenu(tile, { x: event.clientX, y: event.clientY })
+      }}
       style={{
         background: isScreen ? '#000' : `radial-gradient(120% 90% at 50% 20%, #31343a 0%, #22242a 70%)`,
         borderRadius: 12,
@@ -305,15 +314,17 @@ export function CallTile({
             </button>
             <div style={{ fontWeight: 700, color: c.heading, marginTop: 12, fontSize: 15 }}>{tile.label}</div>
             <div style={{ fontSize: 11, color: c.muted, marginTop: 2 }}>
-              {isScreen
-                ? 'aguardando o primeiro quadro…'
-                : tile.localPreviewUnavailable
-                  ? 'câmera ativa no motor nativo — prévia indisponível nesta tela'
-                  : tile.isLocal
-                    ? 'sua câmera está desligada'
-                    : tile.cameraOn === false
-                      ? 'câmera desligada'
-                      : 'conectando o vídeo…'}
+              {tile.videoHidden
+                ? 'vídeo desativado por você'
+                : isScreen
+                  ? 'aguardando o primeiro quadro…'
+                  : tile.localPreviewUnavailable
+                    ? 'câmera ativa no motor nativo — prévia indisponível nesta tela'
+                    : tile.isLocal
+                      ? 'sua câmera está desligada'
+                      : tile.cameraOn === false
+                        ? 'câmera desligada'
+                        : 'conectando o vídeo…'}
             </div>
           </div>
         )}
@@ -344,13 +355,27 @@ export function CallTile({
         )
       )}
 
-      {!isScreen && !tile.cameraOn && (
+      {!isScreen && !tile.cameraOn && !tile.videoHidden && (
         <span
           title="Câmera desligada"
           aria-label="Câmera desligada"
           style={{ position: 'absolute', top: 8, left: 8, background: '#111a', color: '#fff', fontSize: 10, padding: '3px 6px', borderRadius: 4 }}
         >
           ▣̸
+        </span>
+      )}
+
+      {tile.videoHidden && (
+        <span
+          title="Vídeo desativado só para você"
+          aria-label="Vídeo desativado só para você"
+          style={{
+            position: 'absolute', top: 8, left: 8, background: '#111a', color: '#fff',
+            fontSize: 10, fontWeight: 700, padding: '3px 6px', borderRadius: 4,
+            display: 'inline-flex', alignItems: 'center', gap: 4,
+          }}
+        >
+          <Icon d={Icons.eyeOff} size={11} /> VÍDEO OCULTO
         </span>
       )}
 
@@ -408,6 +433,27 @@ export function CallTile({
             }}
           >
             <Icon d={expanded ? Icons.collapse : Icons.expand} size={touch ? 16 : 13} />
+          </button>
+        )}
+        {touch && !tile.isLocal && onOpenMenu && (
+          <button
+            type="button"
+            aria-label={`Opções de ${tile.label}`}
+            title="Opções"
+            onClick={(event) => {
+              event.stopPropagation()
+              const rect = event.currentTarget.getBoundingClientRect()
+              onOpenMenu(tile, { x: rect.left, y: rect.bottom })
+            }}
+            style={{
+              border: '1px solid #ffffff44', borderRadius: 6,
+              background: '#111c', color: '#fff', cursor: 'pointer',
+              width: 34, height: 34, padding: 0,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              fontSize: 17, lineHeight: 1,
+            }}
+          >
+            ⋯
           </button>
         )}
       </div>

@@ -12,7 +12,10 @@ import ConnectionDiagnostics from '../components/ConnectionDiagnostics'
 import CallDiagnostics from '../components/CallDiagnostics'
 import CollabBoard from '../components/calls/CollabBoard'
 import ScreenStage from '../components/calls/ScreenStage'
-import { buildCallTiles, sortTilesForPin } from '../services/callTiles'
+import CallParticipantMenu from '../components/calls/CallParticipantMenu'
+import { buildCallTiles, sortTilesForPin, type CallTile } from '../services/callTiles'
+import { readCallViewPrefs, saveCallViewPrefs } from '../services/callViewPrefs'
+import { menuAppsForBots } from '../services/callMenuApps'
 import { callRooms, salaTemAlguemParaEntrar, syncCallRooms, ROOM_SYNC_MS, type CallRoomView } from '../services/callRooms'
 import { FileCard } from '../components/FileCard'
 import { StickerCard } from '../components/social/StickerCard'
@@ -43,7 +46,7 @@ import { cameraCycleLabel, shouldShowCameraFlip } from '../services/callCameras'
 import { useCallCameras } from '../services/useCallCameras'
 import { parseVoiceCallId } from '../services/voiceChannelRef'
 import { resolveBootPhase, showBootFallback } from '../services/bootPhase'
-import { isAndroidRuntime, isIOSRuntime } from '../shared/runtime'
+import { isAndroidRuntime, isIOSRuntime, isTauriRuntime } from '../shared/runtime'
 import { windowMembers, LIMITE_MEMBROS } from '../services/memberWindow'
 import { isCallableChannel } from '../app/channels'
 import {
@@ -424,6 +427,8 @@ export default function MobileShell() {
   const [callPanelSize, setCallPanelSize] = useState<'compact' | 'normal' | 'expanded'>('normal')
   const [pinnedTileId, setPinnedTileId] = useState<string | null>(null)
   const [expandedTileId, setExpandedTileId] = useState<string | null>(null)
+  const [callViewPrefs, setCallViewPrefs] = useState(() => readCallViewPrefs())
+  const [callMenu, setCallMenu] = useState<{ tile: CallTile; x: number; y: number } | null>(null)
   const [isMuted, setIsMuted] = useState(false)
   const [isDeafened, setIsDeafened] = useState(false)
   const [callQuality, setCallQuality] = useState<CallQuality>(() => getStoredQuality())
@@ -646,6 +651,7 @@ export default function MobileShell() {
     participants: (activeCall?.participants ?? []) as any[],
     myFp: identity?.fingerprint ?? null,
     relayActive: !!(activeCall as any)?.relayActive,
+    view: callViewPrefs,
     local: activeCall ? {
       stream: (activeCall as any).localStream ?? null,
       screenStream: (activeCall as any).localScreenStream ?? null,
@@ -664,6 +670,7 @@ export default function MobileShell() {
     (activeCall as any)?.nativeMedia,
     (activeCall as any)?.relayActive,
     identity?.fingerprint,
+    callViewPrefs,
   ])
 
   const mediaLiveMobile = useMemo(() => (activeCall ? callMediaLive({
@@ -696,6 +703,83 @@ export default function MobileShell() {
   useEffect(() => {
     if (expandedTileId && !callTilesMobile.some((tile) => tile.id === expandedTileId)) setExpandedTileId(null)
   }, [callTilesMobile, expandedTileId])
+
+  const callMenuTile = useMemo(
+    () => (callMenu ? callTilesMobile.find((tile) => tile.id === callMenu.tile.id) ?? null : null),
+    [callTilesMobile, callMenu],
+  )
+  const callMenuFp = callMenu?.tile.fp ?? null
+  const callMenuVideoOff = !!(callMenuFp && callViewPrefs[callMenuFp]?.videoOff)
+  const callMenuIsFriend = !!callMenuFp && friendsAccepted.some((f) => f.fp === callMenuFp)
+  const callMenuChannelId = useMemo(() => {
+    if (!selCommunity || !selConv) return null
+    const noServidor = communities.some((c) => c.id === selCommunity && c.channels.some(([cid]) => cid === selConv))
+    return noServidor ? selConv : null
+  }, [selCommunity, selConv, communities])
+  const callMenuApps = useMemo(
+    () => (callMenuFp && callMenuChannelId ? menuAppsForBots(bots, callMenuFp, callMenuChannelId) : []),
+    [callMenuFp, callMenuChannelId, bots],
+  )
+  const callMenuServers = useMemo(() => {
+    if (!callMenuFp) return []
+    return communities
+      .filter((c) => !c.members.some(([m]) => m === callMenuFp))
+      .map((c) => ({ id: c.id, name: c.name }))
+  }, [callMenuFp, communities])
+
+  useEffect(() => {
+    if (callMenu && !callTilesMobile.some((tile) => tile.id === callMenu.tile.id)) setCallMenu(null)
+  }, [callMenu, callTilesMobile])
+
+  function updateCallViewVideo(fp: string, videoOff: boolean) {
+    const next = saveCallViewPrefs(fp, { videoOff })
+    setCallViewPrefs((prev) => ({ ...prev, [fp]: next }))
+    if (videoOff) {
+      setExpandedTileId((cur) => (cur === `p:${fp}` || cur === `s:${fp}` ? null : cur))
+    }
+  }
+
+  async function inviteCallParticipant(serverId: string) {
+    const alvo = callMenu?.tile
+    if (!alvo) throw new Error('participante não está mais na chamada')
+    const servidor = communities.find((c) => c.id === serverId)
+    if (!servidor) throw new Error('servidor não encontrado')
+    const tok = await services.makeInvite(serverId)
+    const link = isTauriRuntime()
+      ? `distorrent://invite?invite=${encodeURIComponent(tok)}`
+      : `${window.location.origin}/invite/${encodeURIComponent(tok)}`
+    const conv = await services.dmOpen(alvo.fp, alvo.nickname || alvo.fp)
+    await services.messageSend(conv.id, `Entra no meu servidor ${servidor.name}: ${link}`)
+    refreshConvos()
+    setNotice(`Convite de ${servidor.name} enviado para ${alvo.nickname || alvo.fp.slice(0, 8)}`)
+  }
+
+  async function sendCallMenuAppCommand(message: string) {
+    const convId = selConv
+    if (!convId || !selCommunity) throw new Error('abra um canal do servidor antes de usar Apps')
+    const noServidor = communities.some((c) => c.id === selCommunity && c.channels.some(([cid]) => cid === convId))
+    if (!noServidor) throw new Error('abra um canal do servidor antes de usar Apps')
+    await services.sendChannelMessage(selCommunity, convId, message)
+    setNotice('Comando enviado ao app')
+  }
+
+  async function removeCallMenuFriend() {
+    const alvo = callMenu?.tile
+    if (!alvo) return
+    await services.friendRemove(alvo.fp)
+    refreshFriends()
+    refreshConvos()
+    setNotice('Amigo removido')
+  }
+
+  async function blockCallParticipant() {
+    const alvo = callMenu?.tile
+    if (!alvo) return
+    await services.friendBlock(alvo.fp)
+    refreshFriends()
+    refreshConvos()
+    setNotice('Participante bloqueado')
+  }
 
   const camerasMobile = useCallCameras(!!activeCall)
   const cameraSwitchLabelMobile = cameraCycleLabel(camerasMobile, callMediaPrefsState.videoInputId)
@@ -2114,6 +2198,7 @@ export default function MobileShell() {
         avatarColor={avatarColor}
         avatarB64={mobileCallAvatars}
         onOpenProfile={(fp) => setProfilePeer({ fp, name: resolveMemberName(fp) || fp.slice(0, 8) })}
+        onOpenMenu={(tile, at) => { if (!tile.isLocal) setCallMenu({ tile, x: at.x, y: at.y }) }}
         strip={strip}
       />
     )
@@ -2469,6 +2554,7 @@ export default function MobileShell() {
             onToggleCamera={() => { void callManager.toggleCamera() }}
             onLeave={() => { void callManager.leave() }}
             callTitle={peerTitle ?? channelName ?? undefined}
+            onOpenMenu={(tile, at) => { if (!tile.isLocal) setCallMenu({ tile, x: at.x, y: at.y }) }}
           />
         )}
 
@@ -3480,6 +3566,26 @@ export default function MobileShell() {
           setOwnerOffer(null)
         }}
       />
+
+      {callMenu && callMenuTile && !callMenuTile.isLocal && (
+        <CallParticipantMenu
+          tile={callMenuTile}
+          x={callMenu.x}
+          y={callMenu.y}
+          callDeafened={!!activeCall?.deafened}
+          videoOff={callMenuVideoOff}
+          isFriend={callMenuIsFriend}
+          servers={callMenuServers}
+          apps={callMenuApps}
+          palette={{ panel: t.sidebar, border: t.border, text: t.text, muted: t.muted, heading: t.heading, accent: t.accent, red: t.red }}
+          onClose={() => setCallMenu(null)}
+          onVideoOffChange={(next) => updateCallViewVideo(callMenuTile.fp, next)}
+          onInviteToServer={inviteCallParticipant}
+          onSendAppCommand={sendCallMenuAppCommand}
+          onRemoveFriend={removeCallMenuFriend}
+          onBlock={blockCallParticipant}
+        />
+      )}
 
       <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, background: t.rail, borderTop: `1px solid ${t.border}`, display: 'flex', padding: '6px 0 calc(6px + env(safe-area-inset-bottom))', zIndex: 10 }}>
         {([

@@ -14,6 +14,7 @@ export interface MobileCallStageProps {
   avatarColor: (fp: string) => string
   avatarB64?: Record<string, string | undefined>
   onOpenProfile?: (fp: string) => void
+  onOpenMenu?: (tile: CallTile, at: { x: number; y: number }) => void
   maxHeight?: number
   /**
    * Tira horizontal de altura fixa, usada DENTRO da conversa (aba de amigos):
@@ -35,6 +36,7 @@ export default function MobileCallStage({
   avatarColor,
   avatarB64,
   onOpenProfile,
+  onOpenMenu,
   strip = false,
   stripHeight = 132,
 }: MobileCallStageProps) {
@@ -99,6 +101,7 @@ export default function MobileCallStage({
       avatarColor={avatarColor}
       avatarB64={avatarB64}
       onOpenProfile={onOpenProfile}
+      onOpenMenu={onOpenMenu}
     />
   )
 

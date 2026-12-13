@@ -22,6 +22,7 @@ export interface CallTilesGridProps {
   avatarColor: (fp: string) => string
   avatarB64?: Record<string, string | undefined>
   onOpenProfile?: (fp: string) => void
+  onOpenMenu?: (tile: CallTile, at: { x: number; y: number }) => void
   background?: string
   padding?: number
   maxTileHeight?: number
@@ -74,6 +75,7 @@ export default function CallTilesGrid({
   avatarColor,
   avatarB64,
   onOpenProfile,
+  onOpenMenu,
   background = '#1a1a1a',
   padding = 12,
   maxTileHeight = 420,
@@ -98,6 +100,7 @@ export default function CallTilesGrid({
       avatarColor={avatarColor}
       avatarB64={avatarB64}
       onOpenProfile={onOpenProfile}
+      onOpenMenu={onOpenMenu}
     />
   )
 
