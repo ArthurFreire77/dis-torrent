@@ -2521,7 +2521,9 @@ export class CallManager {
     try {
       let sender = this.fxSenders.get(pc) ?? pc.getSenders().find(s => s.track === track) ?? null
       if (!sender) {
-        sender = pc.addTransceiver(track, { direction: 'sendrecv', streams: [stream] }).sender
+        // addTrack publica a m-line já na primeira answer; com addTransceiver o
+        // Chrome criava outro transceiver no respondente e o efeito não saía.
+        sender = pc.addTrack(track, stream)
       } else if (sender.track !== track) {
         void sender.replaceTrack(track).catch(() => {  })
       }
@@ -2583,7 +2585,10 @@ export class CallManager {
     this.ensureSoundboardSink()
     try { if (this.sfxCtx?.state === 'suspended') await this.sfxCtx.resume() } catch {  }
     if (this.relayActive) this.ensureRelayFxRecorder()
-    else void this.publishEffectsIntoPeers().catch(() => {  })
+    else {
+      // O som não pode começar antes de a m-line de efeitos existir no PC.
+      try { await this.publishEffectsIntoPeers() } catch {  }
+    }
     return soundboard.play(meta, !!this.fxDestination)
   }
 

@@ -1,6 +1,9 @@
 import { test, expect, chromium } from '@playwright/test'
 
-test('voz e efeitos usam tracks e mutes independentes em WebRTC real', async () => {
+// Regressão do bug real: no respondente o efeito não chegava. Com
+// `addTransceiver` o Chrome criava outro transceiver na answer e a m-line de
+// efeitos ficava sem mid; `addTrack` publica voz e efeitos já na 1ª negociação.
+test('respondente também envia voz e efeitos na primeira answer', async () => {
   const browser = await chromium.launch({ headless: false, args: ['--use-fake-ui-for-media-stream', '--no-sandbox', '--autoplay-policy=no-user-gesture-required'] })
   const page = await browser.newPage()
   const errors: string[] = []
@@ -13,13 +16,10 @@ test('voz e efeitos usam tracks e mutes independentes em WebRTC real', async () 
         import { parseWireSdp } from '/src/services/callWire.ts'
         const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
         const context = new AudioContext()
-        const pcs = []
-        const streams = []
-        const sources = []
-        const mediaElements = []
+        const elements = []
         async function playRemote(stream) {
           const element = new Audio()
-          mediaElements.push(element)
+          elements.push(element)
           element.srcObject = stream
           element.autoplay = true
           element.volume = 0.01
@@ -30,13 +30,11 @@ test('voz e efeitos usam tracks e mutes independentes em WebRTC real', async () 
           const samples = buffer.getChannelData(0)
           for (let i = 0; i < samples.length; i++) samples[i] = Math.sin(2 * Math.PI * frequency * i / context.sampleRate) * 0.6
           const source = context.createBufferSource()
-          sources.push(source)
           source.buffer = buffer
           source.loop = true
           const destination = context.createMediaStreamDestination()
           source.connect(destination)
           source.start()
-          streams.push(destination.stream)
           return destination.stream
         }
         function analyser(stream) {
@@ -50,87 +48,85 @@ test('voz e efeitos usam tracks e mutes independentes em WebRTC real', async () 
           silent.connect(context.destination)
           return analyser
         }
-        function measurement(analyser) {
-          const frequencies = new Float32Array(analyser.frequencyBinCount)
+        function rms(analyser) {
           const samples = new Float32Array(analyser.fftSize)
-          analyser.getFloatFrequencyData(frequencies)
           analyser.getFloatTimeDomainData(samples)
-          let peak = 0
-          let index = 0
-          let rms = 0
-          for (let i = 0; i < frequencies.length; i++) {
-            if (frequencies[i] > peak) { peak = frequencies[i]; index = i }
-          }
-          for (const sample of samples) rms += sample * sample
-          return { hz: Math.round(index * context.sampleRate / analyser.fftSize), rms: Math.sqrt(rms / samples.length) }
-        }
-        async function audioStats(pc) {
-          const report = await pc.getStats()
-          const out = []
-          report.forEach(item => {
-            if (item.type === 'inbound-rtp' && item.kind === 'audio') out.push({
-              audioLevel: item.audioLevel ?? null,
-              packetsReceived: item.packetsReceived ?? 0,
-              trackIdentifier: item.trackIdentifier ?? '',
-              muted: item.muted ?? null,
-            })
-          })
-          return out
+          let sum = 0
+          for (const sample of samples) sum += sample * sample
+          return Math.sqrt(sum / samples.length)
         }
         async function run() {
           await context.resume()
-          const voice = tone(220)
-          const effects = tone(880)
-          const voiceTrack = voice.getAudioTracks()[0]
-          const effectsTrack = effects.getAudioTracks()[0]
-          const localVoiceAnalyser = analyser(voice)
-          const localEffectsAnalyser = analyser(effects)
+          const voiceA = tone(220)
+          const effectsA = tone(330)
+          const voiceB = tone(440)
+          const effectsB = tone(880)
           const a = new RTCPeerConnection()
           const b = new RTCPeerConnection()
-          pcs.push(a, b)
-          a.addTransceiver(voiceTrack, { direction: 'sendrecv', streams: [voice] })
-          a.addTransceiver(effectsTrack, { direction: 'sendrecv', streams: [effects] })
           a.onicecandidate = event => { if (event.candidate) void b.addIceCandidate(event.candidate) }
           b.onicecandidate = event => { if (event.candidate) void a.addIceCandidate(event.candidate) }
-          let remoteFxId = ''
-          let remoteVoiceStream = null
-          let remoteFxStream = null
-          let tracks = 0
+          // Mesma ordem do callManager: voz, vídeo recvonly, efeitos.
+          a.addTrack(voiceA.getAudioTracks()[0], voiceA)
+          a.addTransceiver('video', { direction: 'recvonly' })
+          a.addTrack(effectsA.getAudioTracks()[0], effectsA)
+          b.addTrack(voiceB.getAudioTracks()[0], voiceB)
+          b.addTransceiver('video', { direction: 'recvonly' })
+          b.addTrack(effectsB.getAudioTracks()[0], effectsB)
+          let remoteEffectsA = ''
+          let remoteEffectsB = ''
+          let voiceFromA = null
+          let voiceFromB = null
+          let fxFromA = null
+          let fxFromB = null
+          a.ontrack = event => {
+            const stream = event.streams[0]
+            if (stream.id === remoteEffectsB) fxFromB = stream
+            else if (stream.getAudioTracks().length > 0) voiceFromB = stream
+          }
           b.ontrack = event => {
             const stream = event.streams[0]
-            if (stream.id === remoteFxId) remoteFxStream = stream
-            else remoteVoiceStream = stream
-            tracks++
+            if (stream.id === remoteEffectsA) fxFromA = stream
+            else if (stream.getAudioTracks().length > 0) voiceFromA = stream
           }
           const offer = await a.createOffer()
           await a.setLocalDescription(offer)
-          const wire = JSON.stringify({ type: 'offer', sdp: offer.sdp, fxStreamId: effects.id })
-          const parsed = parseWireSdp(wire, 'offer')
-          remoteFxId = parsed.fxStreamId
-          await b.setRemoteDescription(parsed)
+          const wireOffer = JSON.stringify({ type: 'offer', sdp: offer.sdp, fxStreamId: effectsA.id })
+          const parsedOffer = parseWireSdp(wireOffer, 'offer')
+          remoteEffectsA = parsedOffer.fxStreamId
+          await b.setRemoteDescription(parsedOffer)
           const answer = await b.createAnswer()
           await b.setLocalDescription(answer)
-          await a.setRemoteDescription(answer)
-          for (let i = 0; i < 100 && (!remoteVoiceStream || !remoteFxStream || a.iceConnectionState !== 'connected'); i++) await sleep(100)
-          if (!remoteVoiceStream || !remoteFxStream) return { ok: false, why: 'streams não chegaram', tracks, ice: a.iceConnectionState }
-          await playRemote(remoteVoiceStream)
-          await playRemote(remoteFxStream)
-          const voiceAnalyser = analyser(remoteVoiceStream)
-          const effectsAnalyser = analyser(remoteFxStream)
-          await sleep(700)
-          const initial = { voice: measurement(voiceAnalyser), effects: measurement(effectsAnalyser), localVoice: measurement(localVoiceAnalyser), localEffects: measurement(localEffectsAnalyser), stats: await audioStats(b) }
-          voiceTrack.enabled = false
+          const wireAnswer = JSON.stringify({ type: 'answer', sdp: answer.sdp, fxStreamId: effectsB.id })
+          const parsedAnswer = parseWireSdp(wireAnswer, 'answer')
+          remoteEffectsB = parsedAnswer.fxStreamId
+          await a.setRemoteDescription(parsedAnswer)
+          for (let i = 0; i < 100 && (a.iceConnectionState !== 'connected' || !fxFromA || !fxFromB); i++) await sleep(100)
+          if (!fxFromA || !fxFromB) return { ok: false, why: 'm-line de efeitos não chegou', fromA: !!fxFromA, fromB: !!fxFromB }
+          await playRemote(voiceFromA)
+          await playRemote(fxFromA)
+          await playRemote(voiceFromB)
+          await playRemote(fxFromB)
+          const voiceAAnalyser = analyser(voiceFromA)
+          const fxAAnalyser = analyser(fxFromA)
+          const voiceBAnalyser = analyser(voiceFromB)
+          const fxBAnalyser = analyser(fxFromB)
+          await sleep(900)
+          const initial = {
+            aHearsVoiceB: rms(voiceBAnalyser), aHearsFxB: rms(fxBAnalyser),
+            bHearsVoiceA: rms(voiceAAnalyser), bHearsFxA: rms(fxAAnalyser),
+          }
+          voiceA.getAudioTracks()[0].enabled = false
           await sleep(500)
-          const voiceMuted = { voice: measurement(voiceAnalyser), effects: measurement(effectsAnalyser) }
-          voiceTrack.enabled = true
-          effectsTrack.enabled = false
+          const voiceAMuted = { aHearsVoiceB: rms(voiceBAnalyser), aHearsFxB: rms(fxBAnalyser), bHearsVoiceA: rms(voiceAAnalyser), bHearsFxA: rms(fxAAnalyser) }
+          voiceA.getAudioTracks()[0].enabled = true
+          effectsA.getAudioTracks()[0].enabled = false
           await sleep(500)
-          const effectsMuted = { voice: measurement(voiceAnalyser), effects: measurement(effectsAnalyser) }
+          const effectsAMuted = { aHearsVoiceB: rms(voiceBAnalyser), aHearsFxB: rms(fxBAnalyser), bHearsVoiceA: rms(voiceAAnalyser), bHearsFxA: rms(fxAAnalyser) }
           return {
             ok: true,
-            audioMlines: (offer.sdp.match(/m=audio/g) || []).length,
-            distinctStreams: remoteVoiceStream.id !== remoteFxStream.id,
-            initial, voiceMuted, effectsMuted, contextState: context.state,
+            answerHasEffectsB: answer.sdp.includes(effectsB.id),
+            distinctStreams: fxFromA.id !== voiceFromA.id && fxFromB.id !== voiceFromB.id,
+            initial, voiceAMuted, effectsAMuted,
           }
         }
         window.__fxProbe = { result: null, error: null }
@@ -143,14 +139,16 @@ test('voz e efeitos usam tracks e mutes independentes em WebRTC real', async () 
     console.log('fx-probe', JSON.stringify(probe))
     expect(probe.error).toBeNull()
     expect(probe.result?.ok).toBe(true)
-    expect(probe.result?.audioMlines).toBe(2)
+    expect(probe.result?.answerHasEffectsB).toBe(true)
     expect(probe.result?.distinctStreams).toBe(true)
-    expect(probe.result?.initial.voice.rms).toBeGreaterThan(0.01)
-    expect(probe.result?.initial.effects.rms).toBeGreaterThan(0.01)
-    expect(probe.result?.voiceMuted.voice.rms).toBeLessThan(0.01)
-    expect(probe.result?.voiceMuted.effects.rms).toBeGreaterThan(0.01)
-    expect(probe.result?.effectsMuted.effects.rms).toBeLessThan(0.01)
-    expect(probe.result?.effectsMuted.voice.rms).toBeGreaterThan(0.01)
+    expect(probe.result?.initial.aHearsVoiceB).toBeGreaterThan(0.01)
+    expect(probe.result?.initial.aHearsFxB).toBeGreaterThan(0.01)
+    expect(probe.result?.initial.bHearsVoiceA).toBeGreaterThan(0.01)
+    expect(probe.result?.initial.bHearsFxA).toBeGreaterThan(0.01)
+    expect(probe.result?.voiceAMuted.bHearsVoiceA).toBeLessThan(0.01)
+    expect(probe.result?.voiceAMuted.bHearsFxA).toBeGreaterThan(0.01)
+    expect(probe.result?.effectsAMuted.bHearsFxA).toBeLessThan(0.01)
+    expect(probe.result?.effectsAMuted.bHearsVoiceA).toBeGreaterThan(0.01)
     expect(errors).toEqual([])
   } finally {
     await browser.close()

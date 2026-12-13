@@ -15,7 +15,7 @@ describe('soundboard: mixagem na chamada', () => {
   test('WebRTC manda efeitos numa trilha própria e o relay grava voz/efeitos separados', () => {
     assert.match(callManager, /ensureSoundboardSink\(\)/, 'cria o nó de mixagem')
     assert.match(callManager, /createMediaStreamDestination\(\)/, 'usa Web Audio')
-    assert.match(callManager, /addTransceiver\(track, \{ direction: 'sendrecv', streams: \[stream\] \}\)/, 'WebRTC cria a m-line de efeitos')
+    assert.match(callManager, /addTrack\(track, stream\)/, 'WebRTC cria a m-line de efeitos com addTrack')
     const fxRecorder = callManager.slice(callManager.indexOf('private ensureRelayFxRecorder'))
     assert.match(fxRecorder.slice(0, 1400), /const stream = this\.fxDestination\?\.stream/, 'relay grava só os efeitos')
     assert.match(fxRecorder.slice(0, 1400), /track: 'fx'/, 'chunk de efeitos é identificado no relay')
@@ -105,7 +105,7 @@ describe('soundboard: mixagem na chamada', () => {
     const mix = callManager.slice(callManager.indexOf('private mixSoundboardIntoPeers'))
     assert.match(mix.slice(0, 900), /publishEffectsIntoPeers\(\)/, 'WebRTC publica a trilha própria')
     const prepare = callManager.slice(callManager.indexOf('private prepareFxSender'))
-    assert.match(prepare.slice(0, 900), /pc\.addTransceiver\(track, \{ direction: 'sendrecv', streams: \[stream\] \}\)/)
+    assert.match(prepare.slice(0, 900), /pc\.addTrack\(track, stream\)/)
     assert.match(prepare.slice(0, 900), /this\.fxSenders\.set\(pc, sender\)/)
   })
 
@@ -115,6 +115,18 @@ describe('soundboard: mixagem na chamada', () => {
     assert.match(publish.slice(0, 1200), /pc\.signalingState !== 'stable'/, 'respeita o estado do PC')
     assert.match(publish.slice(0, 1200), /marcarRenegociacaoPendente\(fp, 'new'\)/)
     assert.match(publish.slice(0, 1200), /await this\.renegotiate\(fp, pc\)/)
+  })
+
+  test('respondente publica efeitos na primeira answer e só toca depois de preparar a m-line', () => {
+    // Bug real: `addTransceiver` deixava o transceiver sem mid no respondente;
+    // o Chrome criava outro na answer e o efeito só saía (tarde) após renegociar.
+    const prepare = callManager.slice(callManager.indexOf('private prepareFxSender'))
+    assert.match(prepare.slice(0, 900), /pc\.addTrack\(track, stream\)/)
+    assert.doesNotMatch(prepare.slice(0, 900), /pc\.addTransceiver\(/)
+    const play = callManager.slice(callManager.indexOf('async playSound'), callManager.indexOf('soundboardLive()'))
+    const prepara = play.indexOf('await this.publishEffectsIntoPeers()')
+    const toca = play.lastIndexOf('soundboard.play(meta')
+    assert.ok(prepara > 0 && prepara < toca, 'o som não pode começar antes de publicar a m-line')
   })
 
   test('o sink existe mesmo sem microfone', () => {
