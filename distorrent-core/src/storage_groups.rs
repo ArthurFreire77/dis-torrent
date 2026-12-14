@@ -200,6 +200,48 @@ impl Store {
         Ok(())
     }
 
+    /// Encerra chamadas abertas que já não podem ter mídia viva. No boot
+    /// (`older_than_ms == 0`) encerra todas; a manutenção usa um corte de
+    /// horas. Sem isto um processo que caiu sem sinalizar deixava
+    /// `peer_in_active_call` verdadeiro por dias.
+    pub fn end_stale_calls(&self, older_than_ms: i64) -> Result<Vec<String>> {
+        let agora = crate::identity::now_ms();
+        let corte = if older_than_ms <= 0 {
+            agora + 1
+        } else {
+            agora.saturating_sub(older_than_ms)
+        };
+        let conn = self.locked();
+        let abertas: Vec<String> = {
+            let mut st = conn
+                .prepare("SELECT call_id FROM calls WHERE ended_at IS NULL AND created_at < ?1")?;
+            let ids = st
+                .query_map(params![corte], |r| r.get(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            ids
+        };
+        for call_id in &abertas {
+            conn.execute(
+                "UPDATE calls SET ended_at=?2 WHERE call_id=?1",
+                params![call_id, agora],
+            )?;
+            conn.execute(
+                "DELETE FROM call_participants WHERE call_id=?1",
+                params![call_id],
+            )?;
+        }
+        Ok(abertas)
+    }
+
+    /// Só para teste: envelhece o início da chamada.
+    #[doc(hidden)]
+    pub fn envelhecer_call_para_teste(&self, call_id: &str, ms: i64) {
+        let _ = self.locked().execute(
+            "UPDATE calls SET created_at = ?1 WHERE call_id = ?2",
+            params![crate::identity::now_ms() - ms, call_id],
+        );
+    }
+
     pub fn get_call_host(&self, call_id: &str) -> Result<Option<String>> {
         let conn = self.locked();
         conn.query_row(

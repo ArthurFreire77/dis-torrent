@@ -922,3 +922,46 @@ async fn invite_sem_call_id_e_recusado() {
     .await;
     assert!(r.is_err(), "call_id vazio não pode entrar no store");
 }
+
+#[test]
+fn boot_encerra_chamadas_abertas_de_execucao_anterior() {
+    let (e, _d) = mk("boot-calls");
+    let me = e.identity.fingerprint.clone();
+    let peer = "peer-b";
+    e.store
+        .create_call("call-velha", "voice", peer, &me)
+        .unwrap();
+    e.store.join_call("call-velha", peer).unwrap();
+    assert!(e.store.peer_in_active_call(&me));
+
+    let encerradas = e.store.end_stale_calls(0).unwrap();
+    assert_eq!(encerradas, vec!["call-velha".to_string()]);
+    assert!(!e.store.peer_in_active_call(&me));
+    assert!(!e.store.peer_in_active_call(peer));
+    assert!(e.store.call_participants("call-velha").unwrap().is_empty());
+    assert!(
+        e.store.end_stale_calls(0).unwrap().is_empty(),
+        "já encerradas não voltam na varredura"
+    );
+}
+
+#[test]
+fn manutencao_encerra_apenas_chamada_mais_velha_que_o_corte() {
+    let (e, _d) = mk("stale-calls-cutoff");
+    let me = e.identity.fingerprint.clone();
+    let peer = "peer-b";
+    e.store
+        .create_call("call-antiga", "voice", peer, &me)
+        .unwrap();
+    e.store
+        .envelhecer_call_para_teste("call-antiga", 25 * 60 * 60 * 1000);
+    e.store
+        .create_call("call-nova", "voice", peer, &me)
+        .unwrap();
+
+    let ids = e.store.end_stale_calls(24 * 60 * 60 * 1000).unwrap();
+    assert_eq!(ids, vec!["call-antiga".to_string()]);
+    assert!(!e.store.is_in_call("call-antiga", &me));
+    assert!(e.store.is_in_call("call-nova", &me));
+    assert!(e.store.peer_in_active_call(&me));
+}

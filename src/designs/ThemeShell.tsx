@@ -1099,6 +1099,15 @@ export default function ThemeShell({ designId }: {designId:string}){
       const fp = ev.from_fp
       if (fp && identity?.fingerprint && fp === identity.fingerprint) return
       if (incomingCall?.call_id === ev.call_id) return
+      if (callManager.isAccepting(ev.call_id)) return
+      // Ocupado não pode tocar 65 s no chamador: recusa na hora. Estado morto
+      // não conta como ocupado e é liberado no acceptInbound.
+      const bloqueio = callManager.canAccept(ev.call_id)
+      if (bloqueio) {
+        callManager.rejectIncoming(ev.call_id, fp, 'ocupado')
+        setNotice(`chamada de ${peers.find((p) => p.fp === fp)?.nickname || fp.slice(0, 8)} recusada — você já está em outra`)
+        return
+      }
       // Não-amigo só toca com a opção explícita; o motor também barra o frame.
       const emGrupoComum = conversations.some((c) => {
         if (c.kind !== 'group') return false
@@ -1829,7 +1838,13 @@ export default function ThemeShell({ designId }: {designId:string}){
     if (!incomingCall || callActionBusy) return
     if (!callsOk) { setError(getCallsUnavailableMessage()); return }
     const bloqueio = callManager.canAccept(incomingCall.call_id)
-    if (bloqueio) { setError(bloqueio); setIncomingCall(null); sfxRingStop(); return }
+    if (bloqueio) {
+      callManager.rejectIncoming(incomingCall.call_id, incomingCall.from_fp, 'ocupado')
+      setError(bloqueio)
+      setIncomingCall(null)
+      sfxRingStop()
+      return
+    }
     setCallActionBusy(true)
     try {
       await services.callAccept(incomingCall.call_id, incomingCall.from_fp)

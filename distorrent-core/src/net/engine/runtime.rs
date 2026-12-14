@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Chamada aberta há mais de 24 h não pode ser legítima: é encerramento perdido.
+const CALL_STALE_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// Par na mesma LAN/loopback não deve abrir relay só porque o TCP ainda falhou.
 fn peer_is_local(engine: &NetworkEngine, peer_fp: &str) -> bool {
     use super::adaptive_route::EndpointClass;
@@ -20,6 +23,20 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
         .clear_my_voice_states(&engine.identity.fingerprint)
     {
         tracing::debug!(error = %e, "não consegui limpar presença de voz antiga");
+    }
+
+    // Processo novo não tem mídia viva: toda chamada ainda aberta é resto de
+    // um encerramento que se perdeu (crash/queda). Encerrar no boot impede
+    // que `peer_in_active_call` e a UI fiquem presos por dias.
+    match engine.store.end_stale_calls(0) {
+        Ok(ids) if !ids.is_empty() => {
+            tracing::warn!(
+                calls = ids.len(),
+                "encerrando chamadas abertas de execução anterior"
+            )
+        }
+        Err(e) => tracing::debug!(error = %e, "não consegui encerrar chamadas antigas no boot"),
+        _ => {}
     }
 
     {
@@ -522,6 +539,7 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
     let mut community_tick = interval(Duration::from_secs(15));
     let mut presence_tick = interval(Duration::from_secs(30));
     let mut profile_tick = interval(Duration::from_secs(PROFILE_SYNC_INTERVAL_SECS));
+    let mut call_tick = interval(Duration::from_secs(60));
     loop {
         tokio::select! {
             Some(peer) = disc_rx.recv() => {
@@ -637,6 +655,17 @@ pub(super) async fn run_engine(engine: Arc<NetworkEngine>, discovery_enabled: bo
             }
             _ = profile_tick.tick() => {
                 engine.sync_profiles_with_peers();
+            }
+            _ = call_tick.tick() => {
+                // Rede de segurança para app que ficou dias aberto sem
+                // encerrar a chamada: a UI tem os próprios watchdogs, mas o
+                // store precisa parar de responder "em chamada".
+                match engine.store.end_stale_calls(CALL_STALE_MAX_AGE_MS) {
+                    Ok(ids) if !ids.is_empty() => {
+                        tracing::warn!(calls = ids.len(), "encerrando chamadas abertas há mais de 24h")
+                    }
+                    _ => {}
+                }
             }
         }
     }

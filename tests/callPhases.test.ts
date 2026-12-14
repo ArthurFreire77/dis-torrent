@@ -3,8 +3,13 @@ import assert from 'node:assert/strict'
 import {
   nextCallPhase,
   CALL_PHASE_LABELS,
+  CALL_RING_STALE_MS,
+  CALL_SETUP_STALE_MS,
+  CALL_SILENCE_STALE_MS,
   isCallPhaseActive,
   isMediaPhase,
+  staleCallReason,
+  type CallLivenessInput,
   type CallPhase,
   type CallEvent,
 } from '../src/services/callPhases.ts'
@@ -136,4 +141,97 @@ test('relay-audio-live não mexe em connected nem em terminais', () => {
   assert.equal(nextCallPhase('ended', 'relay-audio-live'), 'ended')
   assert.equal(nextCallPhase('rejected', 'relay-audio-live'), 'rejected')
   assert.equal(nextCallPhase('idle', 'relay-audio-live'), 'idle')
+})
+
+function liveness(over: Partial<CallLivenessInput> = {}): CallLivenessInput {
+  return {
+    phase: 'connected',
+    accepted: true,
+    ageMs: 60_000,
+    phaseAgeMs: 60_000,
+    remoteParticipants: 1,
+    collective: false,
+    hasMediaPair: true,
+    mediaPairLive: true,
+    lastPeerProofAt: 1_000,
+    nowMs: 6_000,
+    ...over,
+  }
+}
+
+test('stale: toque antigo sem aceite é liberado, recente não', () => {
+  assert.equal(staleCallReason(liveness({
+    phase: 'incoming', accepted: false, ageMs: CALL_RING_STALE_MS + 1, lastPeerProofAt: null,
+  })), 'toque antigo sem aceite')
+  assert.equal(staleCallReason(liveness({
+    phase: 'incoming', accepted: false, ageMs: CALL_RING_STALE_MS - 1, lastPeerProofAt: null,
+  })), null)
+})
+
+test('stale: discagem sem aceite nem participante não bloqueia para sempre', () => {
+  assert.equal(staleCallReason(liveness({
+    phase: 'outgoing', accepted: false, remoteParticipants: 0, ageMs: CALL_RING_STALE_MS + 1,
+  })), 'discagem antiga sem aceite nem participante')
+  assert.equal(staleCallReason(liveness({
+    phase: 'outgoing', accepted: false, remoteParticipants: 0, ageMs: CALL_RING_STALE_MS - 1,
+  })), null)
+  assert.equal(staleCallReason(liveness({
+    phase: 'connecting', accepted: true, remoteParticipants: 1, ageMs: CALL_RING_STALE_MS + 1,
+  })), null)
+})
+
+test('stale: sala persistente nunca é encerrada pela heurística', () => {
+  for (const phase of ['incoming', 'outgoing', 'connecting', 'connected', 'reconnecting'] as CallPhase[]) {
+    assert.equal(staleCallReason(liveness({
+      phase, collective: true, ageMs: 7 * 24 * 60 * 60_000, phaseAgeMs: 7 * 24 * 60 * 60_000,
+      lastPeerProofAt: 1,
+    })), null, `coletiva em ${phase}`)
+  }
+})
+
+test('stale: conectada sem prova do peer há muito tempo é morta; com prova recente não', () => {
+  const agora = 10 * 60_000 + 1_000
+  assert.equal(staleCallReason(liveness({
+    nowMs: agora, lastPeerProofAt: 500, phaseAgeMs: agora,
+  })), 'sem prova de vida do outro lado há muito tempo')
+  assert.equal(staleCallReason(liveness({
+    nowMs: agora, lastPeerProofAt: agora - CALL_SILENCE_STALE_MS + 1, phaseAgeMs: agora,
+  })), null)
+})
+
+test('stale: setup sem par de mídia ganha carência antes de ser considerado morto', () => {
+  for (const phase of ['connecting', 'reconnecting'] as CallPhase[]) {
+    assert.equal(staleCallReason(liveness({
+      phase, hasMediaPair: false, mediaPairLive: false,
+      phaseAgeMs: CALL_SETUP_STALE_MS - 1, lastPeerProofAt: null,
+    })), null, `${phase} dentro da carência`)
+    assert.equal(staleCallReason(liveness({
+      phase, hasMediaPair: false, mediaPairLive: false,
+      phaseAgeMs: CALL_SETUP_STALE_MS + 1, lastPeerProofAt: null,
+    })), 'sem par de mídia', `${phase} depois da carência`)
+  }
+})
+
+test('stale: conectada sem par de mídia ou sem outro participante é liberada', () => {
+  assert.equal(staleCallReason(liveness({
+    hasMediaPair: false, phaseAgeMs: CALL_SETUP_STALE_MS + 1,
+  })), 'conectada sem conexão de mídia')
+  assert.equal(staleCallReason(liveness({
+    remoteParticipants: 0, phaseAgeMs: CALL_SETUP_STALE_MS + 1,
+  })), 'conectada sem outro participante')
+})
+
+test('stale: mídia nativa não é julgada por pacotes WebRTC', () => {
+  for (const phase of ['connecting', 'connected', 'reconnecting'] as CallPhase[]) {
+    assert.equal(staleCallReason(liveness({
+      phase, nativeMedia: true, hasMediaPair: false, mediaPairLive: false,
+      phaseAgeMs: 24 * 60 * 60_000, lastPeerProofAt: 1,
+    })), null, `nativa em ${phase}`)
+  }
+})
+
+test('stale: fases inativas nunca são consideradas presas', () => {
+  for (const phase of ['idle', 'ended', 'rejected', 'failed', 'missed'] as CallPhase[]) {
+    assert.equal(staleCallReason(liveness({ phase })), null, phase)
+  }
 })

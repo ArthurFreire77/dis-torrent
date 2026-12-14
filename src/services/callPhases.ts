@@ -86,6 +86,74 @@ export function isCallPhaseActive(phase: CallPhase): boolean {
     || phase === 'connected' || phase === 'reconnecting'
 }
 
+/** Toque/discagem sem aceite não pode sobreviver ao timeout do core (65 s). */
+export const CALL_RING_STALE_MS = 90_000
+/** Setup/reconexão 1:1 sem par vivo depois desta janela é resto de chamada. */
+export const CALL_SETUP_STALE_MS = 180_000
+/** Conectada 1:1 sem nenhuma prova do peer por este tempo está morta. */
+export const CALL_SILENCE_STALE_MS = 10 * 60_000
+
+export interface CallLivenessInput {
+  phase: CallPhase
+  accepted?: boolean
+  ageMs: number
+  phaseAgeMs: number
+  remoteParticipants: number
+  collective: boolean
+  nativeMedia?: boolean
+  hasMediaPair?: boolean
+  mediaPairLive?: boolean
+  lastPeerProofAt?: number | null
+  nowMs: number
+}
+
+/**
+ * Motivo para liberar uma chamada que os watchdogs não conseguiram encerrar
+ * (timers suspensos em background, evento perdido). Só acusa quando não há
+ * prova de vida; sala persistente nunca é julgada aqui.
+ */
+export function staleCallReason(s: CallLivenessInput): string | null {
+  if (!isCallPhaseActive(s.phase) || s.collective) return null
+  const age = Math.max(0, s.ageMs)
+  const phaseAge = Math.max(0, s.phaseAgeMs)
+  const remotos = Math.max(0, s.remoteParticipants)
+  if (s.phase === 'incoming') {
+    return age > CALL_RING_STALE_MS ? 'toque antigo sem aceite' : null
+  }
+  if (s.phase === 'outgoing') {
+    return s.accepted !== true && remotos === 0 && age > CALL_RING_STALE_MS
+      ? 'discagem antiga sem aceite nem participante'
+      : null
+  }
+  if (s.phase === 'connecting' || s.phase === 'reconnecting') {
+    if (s.accepted !== true && remotos === 0 && age > CALL_RING_STALE_MS) {
+      return 'discagem antiga sem aceite nem participante'
+    }
+    if (s.nativeMedia) return null
+    if (s.hasMediaPair !== true) {
+      return phaseAge > CALL_SETUP_STALE_MS ? 'sem par de mídia' : null
+    }
+    if (s.mediaPairLive !== true) {
+      return phaseAge > CALL_SETUP_STALE_MS ? 'par de mídia sem rota' : null
+    }
+    return null
+  }
+  if (s.phase === 'connected') {
+    if (s.nativeMedia) return null
+    if (remotos === 0) {
+      return phaseAge > CALL_SETUP_STALE_MS ? 'conectada sem outro participante' : null
+    }
+    if (s.hasMediaPair !== true) {
+      return phaseAge > CALL_SETUP_STALE_MS ? 'conectada sem conexão de mídia' : null
+    }
+    const prova = s.lastPeerProofAt ?? 0
+    if (prova > 0 && s.nowMs - prova > CALL_SILENCE_STALE_MS) {
+      return 'sem prova de vida do outro lado há muito tempo'
+    }
+  }
+  return null
+}
+
 export function isMediaPhase(phase: CallPhase): boolean {
   return phase === 'connecting' || phase === 'connected' || phase === 'reconnecting'
 }

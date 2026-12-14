@@ -16,7 +16,14 @@ import { nextIceRestartDelay } from './callConnectivity'
 import { callEventTargetsMe } from './callSignalRouting'
 import { isDirectOnlyMode } from './relayMode'
 import { mergeRemoteStream, type RemoteStreamLike, type RemoteTrackLike } from './callRemoteTracks'
-import { type CallEvent, type CallPhase, nextCallPhase, isCallPhaseActive } from './callPhases'
+import {
+  type CallEvent,
+  type CallLivenessInput,
+  type CallPhase,
+  nextCallPhase,
+  isCallPhaseActive,
+  staleCallReason,
+} from './callPhases'
 import type { VoiceMediaStats } from './models'
 import {
   detectScreenEnvironment,
@@ -750,6 +757,10 @@ export class CallManager {
   private repairTimer: ReturnType<typeof setInterval> | null = null
   private badWindows = 0
   private prevLost = new Map<string, number>()
+  private healthTimer: ReturnType<typeof setInterval> | null = null
+  private phaseMark: { callId: string; phase: CallPhase; since: number } | null = null
+  private lastPeerProofAt = 0
+  private prevMediaCounters = new Map<string, number>()
   public onQualityNotice: ((msg: string) => void) | null = null
   public onCallNotice: ((msg: string) => void) | null = null
   public onIceFailed: ((info: IceFailureInfo) => void) | null = null
@@ -812,6 +823,7 @@ export class CallManager {
       this.netOff = null
     }
     this.onUpdate = (s) => {
+      try { this.noteCallPhase(s) } catch {  }
       try { this.syncCollabSession() } catch {  }
       if (s) {
         try {
@@ -1031,12 +1043,14 @@ export class CallManager {
       })
     } catch { this.iceRecoveredOff = null }
     this.ensureRelayTransport()
+    this.startCallHealthMonitor()
     try {
       if (this.state) this.onUpdate({ ...this.state } as CallState)
     } catch {  }
   }
 
   unbind() {
+    this.stopCallHealthMonitor()
     this.engineOff?.()
     try { this.netOff?.() } catch {  }
     this.netOff = null
@@ -1046,6 +1060,99 @@ export class CallManager {
     try { this.iceRecoveredOff?.() } catch {  }
     this.iceRecoveredOff = null
     this.teardownRelayTransport()
+  }
+
+  private startCallHealthMonitor() {
+    if (this.healthTimer) return
+    try {
+      this.healthTimer = setInterval(() => { void this.releaseStaleState() }, 30_000)
+    } catch { this.healthTimer = null }
+  }
+
+  private stopCallHealthMonitor() {
+    try { if (this.healthTimer) clearInterval(this.healthTimer) } catch {  }
+    this.healthTimer = null
+  }
+
+  /** Marca quando a fase atual começou; trocar de fase reinicia a carência. */
+  private noteCallPhase(st: CallState | null) {
+    if (!st) return
+    const m = this.phaseMark
+    if (!m || m.callId !== st.callId || m.phase !== st.phase) {
+      this.phaseMark = { callId: st.callId, phase: st.phase, since: Date.now() }
+      if (st.phase === 'connected' && !this.lastPeerProofAt) this.lastPeerProofAt = Date.now()
+    }
+  }
+
+  private livenessSnapshot(st: CallState): CallLivenessInput {
+    const now = Date.now()
+    this.noteCallPhase(st)
+    let hasMediaPair = false
+    let mediaPairLive = false
+    for (const pc of this.pcs.values()) {
+      hasMediaPair = true
+      if (
+        pc.connectionState === 'connected'
+        || pc.iceConnectionState === 'connected'
+        || pc.iceConnectionState === 'completed'
+      ) {
+        mediaPairLive = true
+        break
+      }
+    }
+    const mark = this.phaseMark
+    const daFase = mark && mark.callId === st.callId && mark.phase === st.phase
+      ? now - mark.since
+      : 0
+    // Relay-only não tem RTCPeerConnection: o áudio chega em chunks e também
+    // conta como par vivo (a prova é atualizada a cada chunk).
+    if (this.relayActive) {
+      hasMediaPair = true
+      mediaPairLive = true
+    }
+    return {
+      phase: st.phase,
+      accepted: st.accepted === true,
+      ageMs: now - (st.startAt || now),
+      phaseAgeMs: daFase,
+      remoteParticipants: this.outrosParticipantes(st),
+      collective: this.isCollectiveCall(st),
+      nativeMedia: st.nativeMedia === true,
+      hasMediaPair,
+      mediaPairLive,
+      lastPeerProofAt: this.lastPeerProofAt || null,
+      nowMs: now,
+    }
+  }
+
+  /**
+   * Timers podem ficar suspensos em background e deixar uma chamada morta
+   * bloqueando novas. Só libera com evidência de que não há mais mídia.
+   */
+  private async releaseStaleState(exceptCallId?: string): Promise<boolean> {
+    const st = this.state
+    if (!st || (exceptCallId && st.callId === exceptCallId)) return false
+    if (this.starting || this.leavingCalls.has(st.callId) || this.accepting.size > 0) return false
+    const motivo = staleCallReason(this.livenessSnapshot(st))
+    if (!motivo) return false
+    const callId = st.callId
+    this.setFailureCause(`chamada anterior encerrada automaticamente (${motivo})`)
+    this.onCallNotice?.(`chamada anterior sem sinal — liberando para uma nova (${motivo})`)
+    if (st.phase === 'incoming') {
+      try { this.onIncomingGone?.(callId) } catch {  }
+    }
+    await this.forceReset()
+    return true
+  }
+
+  isAccepting(callId: string): boolean {
+    return this.accepting.has(callId)
+  }
+
+  private resetCallLiveness() {
+    this.phaseMark = null
+    this.lastPeerProofAt = 0
+    this.prevMediaCounters.clear()
   }
 
   getPhase(): CallPhase {
@@ -1061,6 +1168,7 @@ export class CallManager {
       if (next !== st.phase) {
         st.phase = next
         this.lastPhase = next
+        this.noteCallPhase(st)
         if (next === 'connected') {
           st.routeLost = false
           this.setFailureCause(null)
@@ -1709,6 +1817,7 @@ export class CallManager {
   }
 
   async start(kind: CallKind, convId: string, targetFps: string[], opts?: { group?: boolean }): Promise<CallState> {
+    await this.releaseStaleState()
     if (this.state && isCallPhaseActive(this.state.phase)) {
       throw new Error('já existe uma chamada em andamento — encerre a atual antes')
     }
@@ -1754,6 +1863,7 @@ export class CallManager {
     if (nativeVoiceAvailable === true) {
       this.localStream = null
       this.screenStream = null
+      this.resetCallLiveness()
       this.resetRelayForNewCall()
       this.state = {
         callId,
@@ -1783,6 +1893,7 @@ export class CallManager {
     }
 
     // Estado antes da captura: a answer pode voltar durante o getUserMedia.
+    this.resetCallLiveness()
     this.resetRelayForNewCall()
     this.state = {
       callId,
@@ -1884,6 +1995,7 @@ export class CallManager {
     try { this.lastStats.clear() } catch {  }
     try { this.lastNativeStats = null } catch {  }
     this.prevLost.clear()
+    this.resetCallLiveness()
     this.resetRelayForNewCall()
 
     if (nativeVoiceAvailable === true) {
@@ -2190,6 +2302,7 @@ export class CallManager {
     const me = this.getIdentity()
     if (!me) throw new Error('sem identidade')
     this.myFp = me.fingerprint
+    await this.releaseStaleState(callId)
     const porquê = this.canAccept(callId)
     if (porquê) throw new Error(porquê)
     this.accepting.add(callId)
@@ -2295,6 +2408,7 @@ export class CallManager {
           : await getLocalMedia({ audio: true })
       } catch { this.localStream = null }
     }
+    this.resetCallLiveness()
     this.resetRelayForNewCall()
     this.lastFailureCause = null
     try { this.lastStats.clear() } catch {  }
@@ -2655,6 +2769,8 @@ export class CallManager {
       if (!fromFp || !callId || typeof payloadStr !== 'string') return
       if (!this.state || this.state.callId !== callId) return
       if (fromFp === this.myFp) return
+      // Áudio relay chegando é prova de que o outro lado ainda está na chamada.
+      this.lastPeerProofAt = Date.now()
       if (this.state.deafened) return
       let parsed: any = null
       try { parsed = JSON.parse(payloadStr) } catch { return }
@@ -3074,7 +3190,15 @@ export class CallManager {
             if (rep.localType || rep.remoteType) parSelecionado = true
           } catch {  }
           try { this.lastStats.set(fp, stats) } catch {  }
+          let prova = false
           stats.forEach((r: any) => {
+            if (r && (r.type === 'inbound-rtp' || r.type === 'remote-inbound-rtp')) {
+              const chave = `${fp}|${r.type}|${r.id}`
+              const recebidos = Number(r.packetsReceived ?? 0)
+              const anterior = this.prevMediaCounters.get(chave)
+              if (anterior !== undefined && recebidos > anterior) prova = true
+              this.prevMediaCounters.set(chave, recebidos)
+            }
             if (r && r.type === 'inbound-rtp') {
               const lost = Number(r.packetsLost ?? 0)
               const jitter = Number(r.jitter ?? 0)
@@ -3085,6 +3209,7 @@ export class CallManager {
               if (isBadStatsSample(delta, jitter)) bad = true
             }
           })
+          if (prova) this.lastPeerProofAt = Date.now()
         } catch {  }
       }
       if (parSelecionado && this.state && this.state.phase !== 'connected') {
@@ -3293,7 +3418,10 @@ export class CallManager {
 
   canAccept(callId: string): string | null {
     if (this.accepting.has(callId)) return 'aceitando…'
-    if (this.state && this.state.callId !== callId && isCallPhaseActive(this.state.phase)) {
+    const st = this.state
+    if (st && st.callId !== callId && isCallPhaseActive(st.phase)) {
+      // Estado sem prova de vida não pode bloquear: acceptInbound libera antes.
+      if (staleCallReason(this.livenessSnapshot(st))) return null
       return 'já existe uma chamada em andamento — encerre a atual antes de atender outra'
     }
     return null
@@ -3423,6 +3551,7 @@ export class CallManager {
       this.localStream?.getTracks().forEach((t) => { try { t.stop() } catch {  } })
       this.localStream = null
       this.resetScreenRuntime()
+      this.resetCallLiveness()
       this.resetRelayForNewCall()
       this.pendingIce.clear()
       this.localIce.clear()
@@ -5892,6 +6021,7 @@ export class CallManager {
   async enterRoom(convId: string, kind: 'voice' | 'video' = 'voice', fps: string[] = []): Promise<CallState> {
     const me = this.getIdentity()
     if (!me) throw new Error('sem identidade')
+    await this.releaseStaleState()
     if (this.state && isCallPhaseActive(this.state.phase)) {
       throw new Error('já existe uma chamada em andamento — encerre a atual antes de entrar')
     }
@@ -5918,6 +6048,7 @@ export class CallManager {
     try { this.lastStats.clear() } catch {  }
     try { this.lastNativeStats = null } catch {  }
     this.prevLost.clear()
+    this.resetCallLiveness()
     this.resetRelayForNewCall()
     this.acceptedCalls.add(callId)
     this.roomConvId = convId
@@ -6030,6 +6161,7 @@ export class CallManager {
     this.stopIncomingWatchdog()
     this.stopNativeVoiceMonitor()
     this.clearIceRestartTimers()
+    this.resetCallLiveness()
     try { this.lastStats.clear() } catch {  }
     try { this.lastNativeStats = null } catch {  }
     this.clearRelayFallbackTimer()
