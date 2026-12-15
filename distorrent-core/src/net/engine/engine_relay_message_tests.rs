@@ -421,3 +421,35 @@ async fn dm_alternadas_com_pings_no_tunel() {
     p.a.shutdown();
     p.b.shutdown();
 }
+
+#[tokio::test]
+async fn hello_novo_nao_derruba_sessao_relay_saudavel() {
+    let p = par_online().await;
+    let antes = p.a.link_since_ms(&p.fp_b).expect("sessão online");
+    let hello = crate::protocol::Hello {
+        fp: p.fp_b.clone(),
+        pubkey_hex: p.b.keypair.public_hex(),
+        nickname: "RelayMsgB".into(),
+        nonce: [91; 16],
+        eph_pub: [92; 32],
+        tcp_port: 0,
+        proto_v: crate::net::transport::PROTO_V,
+    };
+    let body = serde_json::to_vec(&HandshakeFrame::Hello(hello)).unwrap();
+    let mut frame = (body.len() as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(&body);
+    for raw in crate::net::relay::chunk_frame(&p.fp_b, &p.fp_a, "hello-forjado", &frame) {
+        p._relay.post(&relay_topic(&p.fp_a), &raw).await.unwrap();
+    }
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    assert_eq!(p.a.peer_state(&p.fp_b), NetworkState::Connected);
+    assert_eq!(
+        p.a.link_since_ms(&p.fp_b),
+        Some(antes),
+        "um Hello ainda não autenticado não pode substituir a sessão atual"
+    );
+    p.a.shutdown();
+    p.b.shutdown();
+}

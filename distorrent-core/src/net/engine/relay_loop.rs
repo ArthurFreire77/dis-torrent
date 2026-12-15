@@ -110,7 +110,11 @@ pub(super) async fn relay_manager_loop(engine: Arc<NetworkEngine>) {
                         continue;
                     }
                     if is_online(&engine, &from) {
-                        debug!(%from, "relay: redial novo com sessão viva — novo respondente");
+                        if engine.peer_alive(&from) {
+                            debug!(%from, "relay: redial ignorado — sessão atual continua saudável");
+                            continue;
+                        }
+                        debug!(%from, "relay: redial com sessão morta — novo respondente");
                         spawn_relay_responder_force(engine.clone(), from.clone(), frame.clone());
                         continue;
                     }
