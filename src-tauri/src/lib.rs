@@ -250,11 +250,9 @@ fn persist_secret(store: &Store, kp: &Keypair, identity: &Identity) -> Result<()
                 // Só apaga o segredo em claro depois de reler o keyring: um
                 // set_password "ok" que não persiste deixaria a conta órfã.
                 if entry.get_password().ok().as_deref() != Some(secret.as_str()) {
-                    return Err(
-                        "o keyring do sistema não confirmou a gravação da chave. \
+                    return Err("o keyring do sistema não confirmou a gravação da chave. \
                          Nada foi apagado; tente novamente."
-                            .into(),
-                    );
+                        .into());
                 }
                 // Metadados apenas: o segredo NÃO entra no SQLite.
                 store.save_identity_meta(identity).map_err(err)?;
