@@ -13,7 +13,7 @@ impl NetworkEngine {
     ) -> Arc<Self> {
         let identity = keypair.identity(&nickname);
         let relay_fp = identity.fingerprint.clone();
-        let (events, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(4096);
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             store: store.clone(),
@@ -111,7 +111,7 @@ impl NetworkEngine {
     ) -> Arc<Self> {
         let nickname = identity.nickname.clone();
         let relay_fp = identity.fingerprint.clone();
-        let (events, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(4096);
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             store,

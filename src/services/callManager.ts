@@ -257,7 +257,6 @@ function attachRemoteTrack(
   try {
     const p = state.participants.find(x => x.fp === fp)
     if (!p) {
-      if (state.callId.startsWith('voice-')) return
       state.participants.push({ fp, nickname: fp.slice(0, 6), stream })
       onUpdate({ ...state })
       return
@@ -687,6 +686,10 @@ export class CallManager {
   private distorrentNat: DistorrentNatEndpoint | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private static readonly RECONNECT_TIMEOUT_MS = 45_000
+  private static readonly RECONNECT_LINK_GRACE_MS = 20_000
+  private static readonly VOICE_LEFT_LINK_GRACE_MS = 20_000
+  private pendingVoiceRemovals = new Map<string, ReturnType<typeof setTimeout>>()
+  private callPeers = new Set<string>()
   private static readonly RELAY_CONNECT_GRACE_MS = 2_500
   private relayFallbackTimer: ReturnType<typeof setTimeout> | null = null
   private nativeVoiceTimer: ReturnType<typeof setInterval> | null = null
@@ -755,6 +758,8 @@ export class CallManager {
   private statsTimer: ReturnType<typeof setInterval> | null = null
   private rosterTimer: ReturnType<typeof setInterval> | null = null
   private repairTimer: ReturnType<typeof setInterval> | null = null
+  private signalRetryTimer: ReturnType<typeof setInterval> | null = null
+  private static readonly SIGNAL_RETRY_MS = 4_000
   private badWindows = 0
   private prevLost = new Map<string, number>()
   private healthTimer: ReturnType<typeof setInterval> | null = null
@@ -1258,13 +1263,25 @@ export class CallManager {
 
   /** O convidado tem link vivo/em reparo? Só a prova do próprio peer evita a desistência. */
   private async linkDoConvidadoReabrindo(): Promise<boolean> {
+    const st = this.state
+    if (!st) return false
+    const alvos = new Set(
+      (st.invited ?? []).map((i) => i.fp).filter((fp) => !!fp && fp !== this.myFp),
+    )
+    return this.linksEmReabertura(alvos)
+  }
+
+  private async linkDeParticipanteReabrindo(st: CallState): Promise<boolean> {
+    const alvos = new Set(
+      [...(st.participants ?? []).map((p) => p.fp), ...(st.invited ?? []).map((i) => i.fp)]
+        .filter((fp) => !!fp && fp !== this.myFp),
+    )
+    return this.linksEmReabertura(alvos)
+  }
+
+  private async linksEmReabertura(alvos: Set<string>): Promise<boolean> {
+    if (alvos.size === 0) return false
     try {
-      const st = this.state
-      if (!st) return false
-      const alvos = new Set(
-        (st.invited ?? []).map((i) => i.fp).filter((fp) => !!fp && fp !== this.myFp),
-      )
-      if (alvos.size === 0) return false
       const lista = await services.peersList()
       let encontrado = false
       for (const p of lista) {
@@ -1273,7 +1290,7 @@ export class CallManager {
         if (p.state === 'CONNECTING' || p.state === 'RECONNECTING') return true
       }
       if (encontrado) return false
-      // Sem entrada do convidado na lista, o estado agregado é a única pista de
+      // Sem entrada do alvo na lista, o estado agregado é a única pista de
       // que o engine ainda está reabrindo alguma rota (relay/Pong).
       const net = await services.networkStatus().catch(() => null)
       return net?.state === 'CONNECTING' || net?.state === 'RECONNECTING'
@@ -1391,11 +1408,13 @@ export class CallManager {
         const ice = pc.iceConnectionState
         if (ice === 'connected' || ice === 'completed') iceOk = true
       }
-      if (conectado) {
-        if (st.phase === 'outgoing' || st.phase === 'connecting') this.applyPhase('media-connected')
+      if (conectado || iceOk) {
+        if (st.phase === 'outgoing' || st.phase === 'connecting' || st.phase === 'reconnecting') {
+          this.applyPhase('media-connected')
+        }
         return
       }
-      if (st.phase === 'outgoing' && (temRemote || iceOk)) this.applyPhase('signal')
+      if (st.phase === 'outgoing' && temRemote) this.applyPhase('signal')
     } catch {  }
   }
 
@@ -1495,7 +1514,7 @@ export class CallManager {
     this.connectTimer = null
   }
 
-  private startReconnectWatchdog() {
+  private startReconnectWatchdog(grace = false) {
     this.stopReconnectWatchdog()
     try {
       const callId = this.state?.callId
@@ -1535,12 +1554,23 @@ export class CallManager {
             }
             return
           }
-          this.setFailureCause('reconexão P2P falhou — sem rota de mídia após 45s (ICE restarts esgotados; NAT/CGNAT)')
-          this.applyPhase('reconnect-timeout')
-          this.onCallNotice?.('reconexão falhou — sem rota de mídia após 45s')
-          void this.leave()
+          const tentar = (reabrindo: boolean) => {
+            const cur = this.state
+            if (!cur || cur.callId !== callId) return
+            if (reabrindo && !grace) {
+              this.onCallNotice?.('conexão caiu — o link ainda está reabrindo, aguardando mais 20s')
+              this.startReconnectWatchdog(true)
+              return
+            }
+            this.setFailureCause('reconexão P2P falhou — sem rota de mídia após 45s (ICE restarts esgotados; NAT/CGNAT)')
+            this.applyPhase('reconnect-timeout')
+            this.onCallNotice?.('reconexão falhou — sem rota de mídia após 45s')
+            void this.leave()
+          }
+          if (grace) tentar(false)
+          else void this.linkDeParticipanteReabrindo(st).then(tentar, () => tentar(false))
         } catch {  }
-      }, CallManager.RECONNECT_TIMEOUT_MS)
+      }, grace ? CallManager.RECONNECT_LINK_GRACE_MS : CallManager.RECONNECT_TIMEOUT_MS)
     } catch {  }
   }
 
@@ -1562,8 +1592,12 @@ export class CallManager {
       if (!st || !fp || fp === this.myFp) return
       const p = st.participants.find((x: any) => x.fp === fp)
       if (!p) return
-      if ((st as any).nativeMedia) return
+      this.rememberCallPeer(fp)
       p.disconnected = true
+      if ((st as any).nativeMedia) {
+        this.onUpdate({ ...st })
+        return
+      }
       const pc = this.pcs.get(fp)
       const midiaViva = !!pc && (
         pc.iceConnectionState === 'connected' ||
@@ -1583,12 +1617,24 @@ export class CallManager {
     try {
       const st = this.state
       if (!st || !fp || fp === this.myFp) return
-      const p = st.participants.find((x: any) => x.fp === fp)
-      if (!p) return
-      p.disconnected = false
+      this.cancelPendingVoiceRemoval(fp)
+      let p = st.participants.find((x: any) => x.fp === fp)
+      if (!p) {
+        if (
+          st.callId.startsWith('voice-')
+          || st.phase === 'incoming'
+          || !isCallPhaseActive(st.phase)
+          || !this.acceptedCalls.has(st.callId)
+          || !this.callPeers.has(fp)
+        ) return
+        addVoiceParticipant(st.participants, fp)
+        p = st.participants.find((x: any) => x.fp === fp)
+      }
+      if (p) p.disconnected = false
       const pc = this.pcs.get(fp)
       const dead = !pc
         || pc.connectionState === 'closed'
+        || pc.connectionState === 'failed'
         || pc.iceConnectionState === 'failed'
         || pc.iceConnectionState === 'closed'
       if (
@@ -1602,6 +1648,8 @@ export class CallManager {
         this.iceRestarts.delete(fp)
         this.localIce.delete(fp)
         this.lastRemoteOffer.delete(fp)
+        this.pendingIce.delete(fp)
+        this.pairStuckSince.delete(fp)
         this.createPC(fp, st.callId, this.myFp > fp).catch(() => {})
       }
       this.requestCollabSync()
@@ -1614,6 +1662,7 @@ export class CallManager {
       const st = this.state
       if (!st || st.callId !== callId) return
       if (!fp || fp === this.myFp) return
+      this.rememberCallPeer(fp)
       this.promoteFromPairEvidence(callId)
       const nativo = !!(st as any).nativeMedia
       const aceita = this.acceptedCalls.has(callId)
@@ -1646,19 +1695,41 @@ export class CallManager {
         }
         return
       }
+      this.cancelPendingVoiceRemoval(fp)
+      this.rememberCallPeer(fp)
       const added = addVoiceParticipant(st.participants, fp)
-      if (added) {
+      const participant = st.participants.find((x: any) => x.fp === fp)
+      let changed = added
+      if (participant?.disconnected) {
+        participant.disconnected = false
+        changed = true
+      }
+      if (changed) {
         this.dropInvite(fp)
         this.syncCollabSession()
         this.requestCollabSync()
         this.onUpdate({ ...st })
       }
-      if (
-        !(st as any).nativeMedia &&
-        !this.pcs.has(fp) &&
-        isCallPhaseActive(st.phase)
-      ) {
-        void this.createPC(fp, callId, this.myFp > fp).catch(() => {  })
+      if (!(st as any).nativeMedia && isCallPhaseActive(st.phase)) {
+        const pc = this.pcs.get(fp)
+        const dead = !!pc && (
+          pc.connectionState === 'closed'
+          || pc.connectionState === 'failed'
+          || pc.iceConnectionState === 'failed'
+          || pc.iceConnectionState === 'closed'
+        )
+        if (dead) {
+          try { pc?.close() } catch {  }
+          this.pcs.delete(fp)
+          this.iceRestarts.delete(fp)
+          this.localIce.delete(fp)
+          this.lastRemoteOffer.delete(fp)
+          this.pendingIce.delete(fp)
+          this.pairStuckSince.delete(fp)
+        }
+        if (!this.pcs.has(fp)) {
+          void this.createPC(fp, callId, this.myFp > fp).catch(() => {  })
+        }
       }
     } catch {  }
   }
@@ -1666,8 +1737,10 @@ export class CallManager {
   private removePeerEverywhere(callId: string, fp: string): string | null {
     const st = this.state
     if (!st || st.callId !== callId || !fp || fp === this.myFp) return null
+    this.cancelPendingVoiceRemoval(fp)
     const participant = st.participants.find(p => p.fp === fp)
     const name = participant?.nickname || fp.slice(0, 8)
+    if (participant && !participant.disconnected) this.callPeers.delete(fp)
     const removed = removeVoiceParticipant(st.participants, fp)
     this.pendingVoiceJoins.get(callId)?.delete(fp)
     this.pendingVoiceStates.get(callId)?.delete(fp)
@@ -1726,8 +1799,47 @@ export class CallManager {
         this.pendingVoiceStates.get(callId)?.delete(fp)
         return
       }
+      const p = this.state.participants.find((x: any) => x.fp === fp)
+      if (!p) return
+      if (p.disconnected) {
+        this.scheduleVoiceRemovalAfterLinkLoss(callId, fp)
+        return
+      }
       this.removePeerEverywhere(callId, fp)
     } catch {  }
+  }
+
+  private cancelPendingVoiceRemoval(fp: string): void {
+    const timer = this.pendingVoiceRemovals.get(fp)
+    if (timer) {
+      try { clearTimeout(timer) } catch {  }
+      this.pendingVoiceRemovals.delete(fp)
+    }
+  }
+
+  private stopPendingVoiceRemovals(): void {
+    for (const timer of this.pendingVoiceRemovals.values()) {
+      try { clearTimeout(timer) } catch {  }
+    }
+    this.pendingVoiceRemovals.clear()
+  }
+
+  private scheduleVoiceRemovalAfterLinkLoss(callId: string, fp: string): void {
+    this.cancelPendingVoiceRemoval(fp)
+    try {
+      const timer = setTimeout(() => {
+        this.pendingVoiceRemovals.delete(fp)
+        const st = this.state
+        if (!st || st.callId !== callId) return
+        const p = st.participants.find((x: any) => x.fp === fp)
+        if (!p || p.disconnected) this.removePeerEverywhere(callId, fp)
+      }, CallManager.VOICE_LEFT_LINK_GRACE_MS)
+      this.pendingVoiceRemovals.set(fp, timer)
+    } catch {  }
+  }
+
+  private rememberCallPeer(fp: string): void {
+    if (fp && fp !== this.myFp) this.callPeers.add(fp)
   }
 
   private onVoiceParticipantState(callId: string, fp: string, muted: boolean, deafened: boolean) {
@@ -2391,12 +2503,18 @@ export class CallManager {
       this.watchLocalMic(callId)
       await this.ensureMediaOnAllPCs()
       try {
-        const pend = this.pendingOffers.get(fromFp)
-        if (pend && pend.callId === callId) {
-          this.pendingOffers.delete(fromFp)
-          await this.handleOffer(fromFp, pend.callId, pend.sdp)
+        const alvos = [fromFp, ...this.pendingOffers.keys()].filter(
+          (fp, i, arr) => !!fp && arr.indexOf(fp) === i,
+        )
+        for (const fp of alvos) {
+          const pend = this.pendingOffers.get(fp)
+          if (!pend || pend.callId !== callId) continue
+          this.pendingOffers.delete(fp)
+          await this.handleOffer(fp, pend.callId, pend.sdp).catch(() => {  })
         }
       } catch {  }
+      this.startQualityMonitor()
+      this.startMeshRepair(callId)
       this.startCallForeground()
       this.announceSelfToRoom(callId)
       return this.state
@@ -3541,6 +3659,8 @@ export class CallManager {
       this.stopQualityMonitor()
       this.stopRosterReconcile()
       this.stopRingRetry()
+      this.stopPendingVoiceRemovals()
+      this.callPeers.clear()
       this.stopCallForeground()
       this.pcs.forEach((pc) => { try { pc.close() } catch {  } })
       this.pcs.clear()
@@ -3791,7 +3911,14 @@ export class CallManager {
           if (addVoiceParticipant(cur.participants, fp)) changed = true
           if (updateVoiceParticipantState(cur.participants, fp, !!muted, !!deafened)) changed = true
         }
-        const ausentes = cur.participants.filter(p => p.fp && p.fp !== this.myFp && !noMotor.has(p.fp))
+        const ausentes = cur.participants.filter((p) => {
+          if (!p.fp || p.fp === this.myFp || noMotor.has(p.fp)) return false
+          // Par vivo prova presença mesmo se o VoiceJoin/store ainda não sincronizou.
+          const pc = this.pcs.get(p.fp)
+          if (pc && pc.connectionState !== 'closed' && pc.connectionState !== 'failed'
+            && pc.iceConnectionState !== 'failed' && pc.iceConnectionState !== 'closed') return false
+          return true
+        })
         for (const participant of ausentes) this.removePeerEverywhere(callId, participant.fp)
         if (changed) this.onUpdate({ ...cur })
         // Entrou alguém e ainda não há PC: monta a malha (quem tem fp maior
@@ -3826,11 +3953,69 @@ export class CallManager {
         void this.repairHalfOpenPairs().catch(() => {  })
       }, 15_000)
     } catch { this.repairTimer = null }
+    this.startSignalRetry(callId)
   }
 
   private stopMeshRepair() {
     try { if (this.repairTimer) clearInterval(this.repairTimer) } catch {  }
     this.repairTimer = null
+    this.stopSignalRetry()
+  }
+
+  private startSignalRetry(callId: string) {
+    this.stopSignalRetry()
+    try {
+      this.signalRetryTimer = setInterval(() => {
+        const st = this.state
+        if (!st || st.callId !== callId) { this.stopSignalRetry(); return }
+        if (!isCallPhaseActive(st.phase)) return
+        if ((st as any).nativeMedia || this.relayActive) return
+        void this.retryCallSignaling(callId).catch(() => {  })
+      }, CallManager.SIGNAL_RETRY_MS)
+    } catch { this.signalRetryTimer = null }
+  }
+
+  private stopSignalRetry() {
+    try { if (this.signalRetryTimer) clearInterval(this.signalRetryTimer) } catch {  }
+    this.signalRetryTimer = null
+  }
+
+  /** Offer/answer/ICE são best-effort: reenvia o que ainda não virou par vivo. */
+  private async retryCallSignaling(callId: string): Promise<void> {
+    const st = this.state
+    if (!st || st.callId !== callId || !isCallPhaseActive(st.phase)) return
+    if (!this.acceptedCalls.has(callId) || !this.myFp) return
+    for (const p of st.participants) {
+      const fp = p.fp
+      if (!fp || fp === this.myFp || this.pcs.has(fp) || (p as any).disconnected) continue
+      await this.createPC(fp, callId, this.myFp > fp).catch(() => {  })
+    }
+    for (const [fp, pc] of [...this.pcs]) {
+      try {
+        if (this.state?.callId !== callId || this.pcs.get(fp) !== pc) continue
+        if (pc.signalingState === 'closed' || pc.connectionState === 'closed') continue
+        const vivo = pc.connectionState === 'connected'
+          || pc.iceConnectionState === 'connected'
+          || pc.iceConnectionState === 'completed'
+        if (vivo) continue
+        if (pc.signalingState === 'have-local-offer') {
+          const desc = pc.localDescription
+          if (desc?.sdp && desc.type === 'offer') {
+            await services.callOffer(fp, callId, this.serializeDescription(pc, desc)).catch(() => {  })
+            this.replayLocalIce(fp, pc, callId)
+          }
+          await this.flushPendingAnswer(fp, pc, callId).catch(() => {  })
+          continue
+        }
+        if (pc.signalingState === 'stable' && pc.remoteDescription) {
+          const local = pc.localDescription
+          if (local?.type === 'answer' && local.sdp) {
+            await services.callAnswer(fp, callId, this.serializeDescription(pc, local)).catch(() => {  })
+          }
+          this.replayLocalIce(fp, pc, callId)
+        }
+      } catch {  }
+    }
   }
 
   private stopRosterReconcile() {
@@ -4982,7 +5167,7 @@ export class CallManager {
         if (ehFx) {
           if (st.getVideoTracks().length > 0) return
           let participant = this.state?.participants.find(p => p.fp === fp)
-          if (!participant && !callId.startsWith('voice-')) {
+          if (!participant) {
             this.markJoined(fp)
             participant = this.state?.participants.find(p => p.fp === fp)
           }
@@ -4992,14 +5177,15 @@ export class CallManager {
           }
           return
         }
-        if (this.state) attachRemoteTrack(this.state, (s) => this.onUpdate(s), fp, st)
+        if (this.state) {
+          this.markJoined(fp)
+          attachRemoteTrack(this.state, (s) => this.onUpdate(s), fp, st)
+        }
       } catch {  }
       try {
         const st2 = this.state
         if (st2 && st2.callId === callId) {
-          const connOk = (pc as any).connectionState === 'connected'
-          if (connOk) this.applyPhase('media-connected')
-          else this.promoteOnSignal(callId)
+          this.promoteFromPairEvidence(callId)
         }
       } catch {  }
     }
@@ -5017,7 +5203,7 @@ export class CallManager {
           if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
             try {
               const st = this.state
-              if (st && st.callId === callId) this.promoteOnSignal(callId)
+              if (st && st.callId === callId) this.promoteFromPairEvidence(callId)
             } catch {  }
           }
         } catch {  }
@@ -5029,7 +5215,7 @@ export class CallManager {
           const cs = (pc as any).connectionState
           if (cs === 'connected') {
             const st = this.state
-            if (st && st.callId === callId) this.applyPhase('media-connected')
+            if (st && st.callId === callId) this.promoteFromPairEvidence(callId)
           } else if (cs === 'failed') {
             void this.tryIceRestart(fp, pc, callId)
           }
@@ -5493,6 +5679,7 @@ export class CallManager {
   private markJoined(fp: string) {
     try {
       if (!this.state || !fp || fp === this.myFp) return
+      this.rememberCallPeer(fp)
       // Prova de par vivo também tira o chamador de "Discando…".
       this.state.accepted = true
       if (this.state.phase === 'outgoing') this.applyPhase('signal')
@@ -5560,9 +5747,7 @@ export class CallManager {
       }
       return
     }
-    if (!callId.startsWith('voice-') || this.state.participants.some(p => p.fp === fromFp)) {
-      this.markJoined(fromFp)
-    }
+    this.markJoined(fromFp)
 
     let pc = this.pcs.get(fromFp)
     if (pc && (pc.connectionState === 'closed' || pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed')) {
@@ -5673,7 +5858,15 @@ export class CallManager {
     const previousFxTrack = this.remoteFxTrackIds.get(fromFp)
     try {
       if (pc.signalingState !== 'have-local-offer') {
-        if (pc.signalingState !== 'stable') this.marcarRenegociacaoPendente(fromFp)
+        if (pc.signalingState === 'stable') {
+          // Duplicata de answer já aplicada é inofensiva; answer para offer
+          // antiga/revertida não pode ser guardada e aplicada numa offer nova.
+          if (pc.remoteDescription?.type === 'answer' && pc.remoteDescription.sdp === ans.sdp) {
+            this.pendingAnswers.delete(fromFp)
+          }
+          return
+        }
+        this.marcarRenegociacaoPendente(fromFp)
         return
       }
       if (ans.fxStreamId) this.remoteFxStreamIds.set(fromFp, ans.fxStreamId)
@@ -5682,9 +5875,7 @@ export class CallManager {
       else this.remoteFxTrackIds.delete(fromFp)
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fromFp) !== pc) return
-      if (!callId.startsWith('voice-') || this.state.participants.some(p => p.fp === fromFp)) {
-        this.markJoined(fromFp)
-      }
+      this.markJoined(fromFp)
       this.pendingAnswers.delete(fromFp)
       this.renegociacaoPendente.delete(fromFp)
       await this.flushPendingIce(fromFp, pc, callId)
@@ -5704,8 +5895,8 @@ export class CallManager {
   private async flushPendingAnswer(fp: string, pc: RTCPeerConnection, callId: string): Promise<void> {
     const pend = this.pendingAnswers.get(fp)
     if (!pend || pend.callId !== callId) return
-    this.pendingAnswers.delete(fp)
     if (pc.signalingState !== 'have-local-offer') return
+    this.pendingAnswers.delete(fp)
     const ans = parseWireSdp(pend.sdp, 'answer')
     if (!ans) return
     const previousFx = this.remoteFxStreamIds.get(fp)
@@ -5717,9 +5908,7 @@ export class CallManager {
       else this.remoteFxTrackIds.delete(fp)
       await pc.setRemoteDescription(ans as RTCSessionDescriptionInit)
       if (this.state?.callId !== callId || this.pcs.get(fp) !== pc) return
-      if (!callId.startsWith('voice-') || this.state.participants.some(p => p.fp === fp)) {
-        this.markJoined(fp)
-      }
+      this.markJoined(fp)
       this.renegociacaoPendente.delete(fp)
       await this.flushPendingIce(fp, pc, callId)
     } catch (e) {
@@ -5754,6 +5943,7 @@ export class CallManager {
         }
       }
     } catch {  }
+    if (this.state && this.acceptedCalls.has(callId)) this.markJoined(fromFp)
     const pc = this.pcs.get(fromFp)
     const cand = parseWireCandidate(candidateStr, mid)
     if (!cand) return
@@ -6160,6 +6350,8 @@ export class CallManager {
     this.stopOutgoingWatchdog()
     this.stopIncomingWatchdog()
     this.stopNativeVoiceMonitor()
+    this.stopPendingVoiceRemovals()
+    this.callPeers.clear()
     this.clearIceRestartTimers()
     this.resetCallLiveness()
     try { this.lastStats.clear() } catch {  }
